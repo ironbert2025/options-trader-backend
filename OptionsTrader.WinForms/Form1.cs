@@ -4349,19 +4349,18 @@ public partial class Form1 : Form
         // low/high the live ticks never saw.
         UpdatePnLMinMax(row, pnlPctVal, nowStr);
 
-        // A DEMO (or Simulation) trade closing moves the demo balance by its PnL — every instance working in
-        // Demo mode picks the new value up through the file watcher. Real trades leave the balances alone.
-        // Demo trades also pay the broker commission (1.30 x contracts, win or lose); Simulation ones do not. A Refuerzo's
+        // A DEMO trade closing moves the demo balance by its net PnL — every instance working in Demo mode picks the
+        // new value up through the file watcher. Real and Simulation trades leave every balance alone (a simulation
+        // affects nothing else). Demo trades pay the broker commission (1.30 x contracts, win or lose). A Refuerzo's
         // combined result row is bookkeeping only — its two legs already moved the balance by the same PnL — so it moves nothing.
         var tradeKind = row.Cells["colTradeDemoReal"].Value?.ToString();
         decimal commission = 0m;
         int commissionContracts = 0;
         decimal? netPnl = null;
-        if (!string.Equals(tradeKind, "Real", StringComparison.OrdinalIgnoreCase)
+        if (string.Equals(tradeKind, "Demo", StringComparison.OrdinalIgnoreCase)
             && !(row.Tag is TradeRowTag { IsReinforcementResult: true }))
         {
-            if (string.Equals(tradeKind, "Demo", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(row.Cells["colTradeContracts"].Value?.ToString(), out commissionContracts))
+            if (int.TryParse(row.Cells["colTradeContracts"].Value?.ToString(), out commissionContracts))
             {
                 commission = Math.Round(BrokerCommissionPerContract * commissionContracts, 2);
                 netPnl = pnlVal - commission;
