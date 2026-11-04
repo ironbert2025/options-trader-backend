@@ -187,6 +187,11 @@ public partial class Form1 : Form
         chkSaveDumps.Checked = DumpSettingsStore.Load();
         chkShowOrderConfirmation.Checked = OrderConfirmationSettingsStore.Load();
         grpOptionsChainNext.Visible = !chkHideNextExpDate.Checked;
+        // The Options Quotes tab no longer shows the option values (performance): the grids stay alive — the Charts tab opens its
+        // trades by replaying a click on their rows, and the Counts / Call-Put filters still shape the lists — but hidden grids are
+        // never painted or formatted. The Charts tab keeps showing the values as before.
+        dgvQuotes.Visible = false;
+        dgvQuotesNext.Visible = false;
         if (BrokerSettingsStore.Load() == BrokerName.Schwab)
             LoadSchwabCredentials();
         LoadAwsSettings();
