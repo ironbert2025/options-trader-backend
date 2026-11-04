@@ -2666,11 +2666,9 @@ public partial class Form1 : Form
         {
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OptionsTrader", "perf_populate.csv");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            if (!File.Exists(path)) File.AppendAllText(path, "Time,Grid,Symbol,ListsMs,RowsMs,Rows
-");
+            if (!File.Exists(path)) File.AppendAllText(path, "Time,Grid,Symbol,ListsMs,RowsMs,Rows" + Environment.NewLine);
             File.AppendAllText(path, string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{DateTime.Now:HH:mm:ss.fff},{grid.Name},{symbol},{listsMs:F2},{rowsMs:F2},{grid.Rows.Count}
-"));
+                $"{DateTime.Now:HH:mm:ss.fff},{grid.Name},{symbol},{listsMs:F2},{rowsMs:F2},{grid.Rows.Count}{Environment.NewLine}"));
         }
         catch { /* measuring must never get in the way */ }
     }
