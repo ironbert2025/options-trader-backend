@@ -5,9 +5,9 @@ namespace OptionsTrader.WinForms;
 public enum BalanceMode { Demo, Real }
 
 // Account balance, one per trading mode: balance_demo.json and balance_real.json next to the other local
-// settings. The balance sizes the positions (Position Size % of it). Demo trades add their PnL to the demo
-// balance when they close; real trades do not touch anything for now. Shared between app instances through
-// the files themselves, so the read-modify-write of the demo balance is guarded by a mutex that works across
+// settings. The balance sizes the positions (Position Size % of it). Demo and Real trades add their net PnL to
+// their own balance when they close (Simulation trades touch nothing). Shared between app instances through
+// the files themselves, so every read-modify-write is guarded by a per-mode mutex that works across
 // processes.
 //
 // The old single balance.json is only a seed: the first time either file is missing it is copied into it.
@@ -34,72 +34,68 @@ public static class BalanceStore
     public static void Save(BalanceMode mode, decimal balance)
     {
         Directory.CreateDirectory(Folder);
-        if (mode != BalanceMode.Demo)
-        {
-            File.WriteAllText(PathFor(mode), JsonSerializer.Serialize(balance));
-            return;
-        }
-        WithDemoLock(() => File.WriteAllText(PathFor(mode), JsonSerializer.Serialize(balance)));
+        WithLock(mode, () => File.WriteAllText(PathFor(mode), JsonSerializer.Serialize(balance)));
     }
 
-    // Demo trade closed: demo balance += pnl (re-read under the lock, so two instances closing at nearly
-    // the same time both land). Returns the new balance.
-    public static decimal AddToDemo(decimal pnl)
+    // Trade closed: the balance of its mode += net result (re-read under the lock, so two instances closing at
+    // nearly the same time both land). Returns the new balance.
+    public static decimal AddToBalance(BalanceMode mode, decimal net)
     {
         Directory.CreateDirectory(Folder);
         decimal result = 0m;
-        WithDemoLock(() =>
+        WithLock(mode, () =>
         {
-            EnsureSeeded(BalanceMode.Demo);
-            result = ReadFile(PathFor(BalanceMode.Demo)) + pnl;
-            File.WriteAllText(PathFor(BalanceMode.Demo), JsonSerializer.Serialize(result));
+            EnsureSeeded(mode);
+            result = ReadFile(PathFor(mode)) + net;
+            File.WriteAllText(PathFor(mode), JsonSerializer.Serialize(result));
         });
         return result;
     }
 
-    // ---- Reinvestment fund (Premium mode): net results of Demo trades that are NOT added to the balance but to the position amount ----
-    public const string PremiumFileName = "premium_demo.json";
-    private static string PremiumPath => Path.Combine(Folder, PremiumFileName);
+    // ---- Reinvestment fund (Premium mode), one per mode: net results of trades that are NOT added to the balance but to the position amount ----
+    public const string PremiumDemoFileName = "premium_demo.json";
+    public const string PremiumRealFileName = "premium_real.json";
+    private static string PremiumPath(BalanceMode mode) => Path.Combine(Folder, mode == BalanceMode.Demo ? PremiumDemoFileName : PremiumRealFileName);
 
-    public static decimal LoadPremiumFund() => ReadFile(PremiumPath);
+    public static decimal LoadPremiumFund(BalanceMode mode) => ReadFile(PremiumPath(mode));
 
     // fund = max(0, fund + net): gains build it, losses and commissions eat it, never below zero (the balance is not touched).
-    public static decimal AddToPremiumFund(decimal net)
+    public static decimal AddToPremiumFund(BalanceMode mode, decimal net)
     {
         Directory.CreateDirectory(Folder);
         decimal result = 0m;
-        WithDemoLock(() =>
+        WithLock(mode, () =>
         {
-            result = Math.Max(0m, ReadFile(PremiumPath) + net);
-            File.WriteAllText(PremiumPath, JsonSerializer.Serialize(result));
+            result = Math.Max(0m, ReadFile(PremiumPath(mode)) + net);
+            File.WriteAllText(PremiumPath(mode), JsonSerializer.Serialize(result));
         });
         return result;
     }
 
-    public static void ResetPremiumFund()
+    public static void ResetPremiumFund(BalanceMode mode)
     {
         Directory.CreateDirectory(Folder);
-        WithDemoLock(() => File.WriteAllText(PremiumPath, JsonSerializer.Serialize(0m)));
+        WithLock(mode, () => File.WriteAllText(PremiumPath(mode), JsonSerializer.Serialize(0m)));
     }
 
-    // The fund goes into the demo balance and is emptied. Returns the new balance.
-    public static decimal MovePremiumFundToBalance()
+    // The fund goes into the balance of its mode and is emptied. Returns the new balance.
+    public static decimal MovePremiumFundToBalance(BalanceMode mode)
     {
         Directory.CreateDirectory(Folder);
         decimal balance = 0m;
-        WithDemoLock(() =>
+        WithLock(mode, () =>
         {
-            EnsureSeeded(BalanceMode.Demo);
-            balance = ReadFile(PathFor(BalanceMode.Demo)) + ReadFile(PremiumPath);
-            File.WriteAllText(PathFor(BalanceMode.Demo), JsonSerializer.Serialize(balance));
-            File.WriteAllText(PremiumPath, JsonSerializer.Serialize(0m));
+            EnsureSeeded(mode);
+            balance = ReadFile(PathFor(mode)) + ReadFile(PremiumPath(mode));
+            File.WriteAllText(PathFor(mode), JsonSerializer.Serialize(balance));
+            File.WriteAllText(PremiumPath(mode), JsonSerializer.Serialize(0m));
         });
         return balance;
     }
 
-    // Money a position may use: balance x Position Size %, plus the reinvestment fund in Premium mode (Demo only).
+    // Money a position may use: balance x Position Size %, plus the reinvestment fund of that mode in Premium mode.
     public static decimal PositionAmount(BalanceMode mode, decimal balance, decimal pct) =>
-        balance * pct / 100m + (mode == BalanceMode.Demo && ReinvestModeStore.Load() == ReinvestMode.Premium ? LoadPremiumFund() : 0m);
+        balance * pct / 100m + (ReinvestModeStore.Load() == ReinvestMode.Premium ? LoadPremiumFund(mode) : 0m);
 
     private static void EnsureSeeded(BalanceMode mode)
     {
@@ -125,9 +121,9 @@ public static class BalanceStore
         return 0m;
     }
 
-    private static void WithDemoLock(Action action)
+    private static void WithLock(BalanceMode mode, Action action)
     {
-        using var mutex = new Mutex(false, @"Local\OptionsTrader_BalanceDemo");
+        using var mutex = new Mutex(false, $@"Local\OptionsTrader_Balance{mode}");
         var acquired = false;
         try
         {

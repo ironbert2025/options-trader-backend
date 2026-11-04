@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace OptionsTrader.WinForms;
 
-// Where the net result (PnL minus commission) of a closed Demo / Simulation trade goes:
+// Where the net result (PnL minus commission) of a closed Demo or Real trade goes:
 //  Balance - into the demo balance, so the position size (a % of it) grows or shrinks with it;
 //  Premium - into a separate reinvestment fund that is ADDED to the position amount (balance x % + fund),
 //            leaving the balance untouched. Gains build the fund; losses and commissions eat it, never below 0.

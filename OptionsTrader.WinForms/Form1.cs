@@ -1294,16 +1294,20 @@ public partial class Form1 : Form
             _balanceReloadTimer.Tick += (s, e) =>
             {
                 _balanceReloadTimer!.Stop();
-                if (CurrentBalanceMode == BalanceMode.Demo) LoadBalance();
+                LoadBalance(); // the balance (and fund) of the mode this instance works in
             };
 
-            _balanceWatcher = new FileSystemWatcher(BalanceStore.DirectoryPath, "*_demo.json") // balance_demo.json and premium_demo.json
+            _balanceWatcher = new FileSystemWatcher(BalanceStore.DirectoryPath, "*.json") // balance_*.json and premium_*.json (the handler below only reloads for this mode's files)
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
                 EnableRaisingEvents = true
             };
             FileSystemEventHandler onChange = (s, e) =>
             {
+                // Only this mode's balance / fund files matter (balance_demo.json, premium_demo.json | ..._real.json).
+                var suffix = CurrentBalanceMode == BalanceMode.Demo ? "_demo.json" : "_real.json";
+                if (e.Name == null || !e.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    || !(e.Name.StartsWith("balance_", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("premium_", StringComparison.OrdinalIgnoreCase))) return;
                 // Several events per write — debounce on the UI thread.
                 if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { _balanceReloadTimer?.Stop(); _balanceReloadTimer?.Start(); });
             };
@@ -1332,7 +1336,7 @@ public partial class Form1 : Form
 
     private void BuildReinvestGroup()
     {
-        var grp = new GroupBox { Text = "Demo trade result", Location = new Point(525, 345), Size = new Size(265, 125) };
+        var grp = new GroupBox { Text = "Trade result (Demo / Real)", Location = new Point(525, 345), Size = new Size(265, 125) };
         _rbReinvestBalance = new RadioButton { Text = "Add to balance", Location = new Point(10, 20), AutoSize = true };
         _rbReinvestPremium = new RadioButton { Text = "Add to premium (reinvest)", Location = new Point(10, 42), AutoSize = true };
         _lblPremiumFund = new Label { Location = new Point(10, 66), AutoSize = true };
@@ -1354,14 +1358,14 @@ public partial class Form1 : Form
         };
         _rbReinvestBalance.CheckedChanged += onMode;
         _rbReinvestPremium.CheckedChanged += onMode;
-        btnReset.Click += (s, e) => { BalanceStore.ResetPremiumFund(); UpdatePositionAmount(); };
-        btnMove.Click += (s, e) => { BalanceStore.MovePremiumFundToBalance(); LoadBalance(); };
+        btnReset.Click += (s, e) => { BalanceStore.ResetPremiumFund(CurrentBalanceMode); UpdatePositionAmount(); };
+        btnMove.Click += (s, e) => { BalanceStore.MovePremiumFundToBalance(CurrentBalanceMode); LoadBalance(); };
     }
 
     private void RefreshReinvestUi()
     {
         if (_lblPremiumFund == null) return;
-        _lblPremiumFund.Text = $"Reinvested fund: {BalanceStore.LoadPremiumFund():N2}";
+        _lblPremiumFund.Text = $"Reinvested fund: {BalanceStore.LoadPremiumFund(CurrentBalanceMode):N2}";
     }
 
     private void UpdatePositionAmount()
@@ -4349,17 +4353,19 @@ public partial class Form1 : Form
         // low/high the live ticks never saw.
         UpdatePnLMinMax(row, pnlPctVal, nowStr);
 
-        // A DEMO trade closing moves the demo balance by its net PnL — every instance working in Demo mode picks the
-        // new value up through the file watcher. Real and Simulation trades leave every balance alone (a simulation
-        // affects nothing else). Demo trades pay the broker commission (1.30 x contracts, win or lose). A Refuerzo's
-        // combined result row is bookkeeping only — its two legs already moved the balance by the same PnL — so it moves nothing.
+        // A DEMO or REAL trade closing moves the balance of its own mode by its net PnL (or feeds that mode's reinvestment fund) —
+        // every instance working in that mode picks the new value up through the file watcher. Both pay the broker commission
+        // (1.30 x contracts, win or lose). Simulation trades leave every balance alone (a simulation affects nothing else).
+        // A Refuerzo's combined result row is bookkeeping only — its two legs already moved the balance by the same PnL — so it moves nothing.
         var tradeKind = row.Cells["colTradeDemoReal"].Value?.ToString();
         decimal commission = 0m;
         int commissionContracts = 0;
         decimal? netPnl = null;
-        if (string.Equals(tradeKind, "Demo", StringComparison.OrdinalIgnoreCase)
+        var isDemoKind = string.Equals(tradeKind, "Demo", StringComparison.OrdinalIgnoreCase);
+        if ((isDemoKind || string.Equals(tradeKind, "Real", StringComparison.OrdinalIgnoreCase))
             && !(row.Tag is TradeRowTag { IsReinforcementResult: true }))
         {
+            var balanceMode = isDemoKind ? BalanceMode.Demo : BalanceMode.Real;
             if (int.TryParse(row.Cells["colTradeContracts"].Value?.ToString(), out commissionContracts))
             {
                 commission = Math.Round(BrokerCommissionPerContract * commissionContracts, 2);
@@ -4368,8 +4374,8 @@ public partial class Form1 : Form
             try
             {
                 // Net result: into the balance, or (Premium mode) into the reinvestment fund that grows the position amount.
-                if (ReinvestModeStore.Load() == ReinvestMode.Premium) BalanceStore.AddToPremiumFund(pnlVal - commission);
-                else BalanceStore.AddToDemo(pnlVal - commission);
+                if (ReinvestModeStore.Load() == ReinvestMode.Premium) BalanceStore.AddToPremiumFund(balanceMode, pnlVal - commission);
+                else BalanceStore.AddToBalance(balanceMode, pnlVal - commission);
             }
             catch { /* balance bookkeeping must never get in the way of closing a trade */ }
         }
