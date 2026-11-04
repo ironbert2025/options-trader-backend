@@ -2513,6 +2513,7 @@ public partial class Form1 : Form
         IEnumerable<(string Type, decimal Strike)>? forcedStrikes = null,
         HashSet<(string Type, decimal Strike)>? highlightedStrikes = null)
     {
+        var perfWatch = System.Diagnostics.Stopwatch.StartNew(); // TEMP PERF (stage 0): how long the lists vs the grid rows take
         decimal.TryParse(ticker.Low,  out var rangeLow);
         decimal.TryParse(ticker.High, out var rangeHigh);
         var rangeText = $"{ticker.Low} - {ticker.High}";
@@ -2600,6 +2601,8 @@ public partial class Form1 : Form
             if (putOnly)  otmCalls = new List<OptionQuoteDto>();
         }
 
+        var perfListsMs = perfWatch.Elapsed.TotalMilliseconds;
+
         // Always rebuild rows so strikes that move ITM/OTM are reflected immediately — but
         // Rows.Clear() resets the grid's scroll position to the top, so every poll cycle (every
         // ~6s) was yanking the view back up if the user had scrolled down. Save it here and
@@ -2650,7 +2653,26 @@ public partial class Form1 : Form
         if (scrollRowToRestore >= 0 && grid.Rows.Count > 0)
             grid.FirstDisplayedScrollingRowIndex = Math.Min(scrollRowToRestore, grid.Rows.Count - 1);
 
+        PerfLogPopulate(grid, ticker.Symbol, perfListsMs, perfWatch.Elapsed.TotalMilliseconds - perfListsMs);
         return (otmCalls, otmPuts);
+    }
+
+    // TEMP PERF (stage 0): one CSV line per fill of the Options Quotes grids — ms spent building the OTM lists (needed by the
+    // Charts tab anyway) and ms spent rebuilding the grid rows (what removing those grids would save). Remove once measured.
+    private static void PerfLogPopulate(DataGridView grid, string symbol, double listsMs, double rowsMs)
+    {
+        if (grid.Name != "dgvQuotes" && grid.Name != "dgvQuotesNext") return; // the simulators' own grids are not measured
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OptionsTrader", "perf_populate.csv");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            if (!File.Exists(path)) File.AppendAllText(path, "Time,Grid,Symbol,ListsMs,RowsMs,Rows
+");
+            File.AppendAllText(path, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{DateTime.Now:HH:mm:ss.fff},{grid.Name},{symbol},{listsMs:F2},{rowsMs:F2},{grid.Rows.Count}
+"));
+        }
+        catch { /* measuring must never get in the way */ }
     }
 
     // Single-column-set variant of PopulateQuotesGrid, used by MultiChartForm's live options grid
