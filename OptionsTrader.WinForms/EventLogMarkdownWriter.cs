@@ -20,6 +20,7 @@ internal static class EventLogMarkdownWriter
     // its own) pass null and just get the text entry, no image line.
     public static void AppendEvent(string symbol, string caption, string? imagePath = null)
     {
+        if (!MarkdownLogs.EventLogs) return;
         try
         {
             var dateStr = DateTime.Now.ToString("yyyy_MM_dd");

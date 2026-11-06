@@ -16,6 +16,7 @@ internal static class SimEventLogMarkdownWriter
 
     public static void AppendEvent(string symbol, DateOnly runDate, DateOnly dataDate, DateTime simulatedTime, string caption, DateOnly? exp = null)
     {
+        if (!MarkdownLogs.SimulatorLogs) return;
         try
         {
             var runDateStr = runDate.ToString("yyyy_MM_dd");

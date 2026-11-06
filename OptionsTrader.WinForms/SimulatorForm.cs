@@ -1382,8 +1382,10 @@ public class SimulatorForm : Form
             var e = EasternTime(c.Time);
             return DateOnly.FromDateTime(e) == _simDate && e.TimeOfDay >= PrRthStart && e.TimeOfDay < PrRthEnd;
         });
-        _prRun = _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateRun(_symbol, _simDate, _simExp) : null;
-        _setupRun = _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateSetupRun(_symbol, _simDate, _simExp) : null;
+        // With the simulator logs off there is no run: every price-action hook below returns on "_prRun == null" /
+        // "_setupRun == null", so no .md is written and no screenshot is taken.
+        _prRun = MarkdownLogs.SimulatorLogs && _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateRun(_symbol, _simDate, _simExp) : null;
+        _setupRun = MarkdownLogs.SimulatorLogs && _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateSetupRun(_symbol, _simDate, _simExp) : null;
         _setupNoted.Clear();
     }
 
