@@ -130,6 +130,21 @@ internal static class SimPriceActionMarkdownWriter
             ? $"**{timeLabel}**\n\n{ImagesBlock(imagePath, externalImagePath, tradeLogPath)}"
             : $"**{timeLabel}** _({noteWhenNoImage ?? "sin imagen: captura no disponible"})_\n\n{ImagesBlock(null, externalImagePath, tradeLogPath)}");
 
+    // 1-minute note entry: label, then a two-column table — LEFT the combined panel 1 + 2 image with the options-grid image
+    // (Hoy / Próxima tabs) right below it, RIGHT the external screen. Any image may be missing.
+    public static void AppendOneMinute(SimPriceActionRun run, string label, string? chartPath, string? optionsPath, string? externalPath, string? noteWhenNoImage)
+    {
+        var left = chartPath != null && optionsPath != null ? $"{ImageMarkdown(chartPath)}<br>{ImageMarkdown(optionsPath)}"
+            : chartPath != null ? ImageMarkdown(chartPath)
+            : optionsPath != null ? ImageMarkdown(optionsPath) : null;
+        var head = chartPath != null ? $"**{label}**" : $"**{label}** _({noteWhenNoImage ?? "sin imagen: captura no disponible"})_";
+        string body;
+        if (left != null && externalPath != null) body = $"| | |\n|---|---|\n| {left} | {ImageMarkdown(externalPath)} |\n\n";
+        else if (left != null) body = $"{left}\n\n";
+        else body = externalPath != null ? $"{ImageMarkdown(externalPath)}\n\n" : string.Empty;
+        Append(run, $"{head}\n\n{body}");
+    }
+
     // Event: label (time + description) + image, indented. note replaces the image when there is none.
     public static void AppendEvent(SimPriceActionRun run, string label, string? imagePath, string? noteWhenNoImage) =>
         Append(run, imagePath != null

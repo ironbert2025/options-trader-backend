@@ -485,6 +485,7 @@ public class TwoPanelChartsControl : UserControl
     internal static bool OneMinEnabled { get; set; } = true; // Settings tab checkbox; not persisted: every launch starts checked
     private SimPriceActionRun? _omRun;
     private DateOnly _omRunDay;
+    private TabControl? _tabOptions; // the Hoy / Próxima options grid, photographed in the 1-minute note
     private (DateOnly Day, int Minute) _omLastKey;
     private int _omRunGeneration;
     private bool _omWorking;
@@ -501,7 +502,10 @@ public class TwoPanelChartsControl : UserControl
         if (key == _omLastKey) return;
         if (!IsPriceActionVisible() || !EnsurePriceActionClaim()) return; // not the symbol on screen: nothing, not even a note
         _omLastKey = key;
-        _ = CaptureOneMinuteAsync(key.Item1, now.ToString("HH:mm:00"), $"{now:HHmm}.png");
+        // "1 - 12/15": the 15-minute candle of the day (1 = 9:30-9:45) and the minute inside it, counted by the clock (9:41 = 12/15).
+        var sinceOpen = key.Item2 - (int)OneMinStart.ToTimeSpan().TotalMinutes;
+        var label = $"{now:HH:mm:00} · {sinceOpen / 15 + 1} - {sinceOpen % 15 + 1}/15";
+        _ = CaptureOneMinuteAsync(key.Item1, label, $"{now:HHmm}.png");
     }
 
     private async Task CaptureOneMinuteAsync(DateOnly day, string label, string fileName)
@@ -517,7 +521,7 @@ public class TwoPanelChartsControl : UserControl
                 _omRunGeneration = generation;
             }
             var run = _omRun;
-            string? imagePath = null, externalPath = null, note = null;
+            string? imagePath = null, externalPath = null, optionsPath = null, note = null;
             try
             {
                 await Task.Delay(PriceActionPaintDelay);
@@ -538,12 +542,25 @@ public class TwoPanelChartsControl : UserControl
                             imagePath = Path.Combine(run.ImageFolder, fileName);
                             img.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
                         }
+                        // The options grid exactly as on screen (the selected Hoy / Próxima tab); best-effort, never blocks the rest.
+                        try
+                        {
+                            if (_tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+                            {
+                                using var bmp = new Bitmap(tabs.Width, tabs.Height);
+                                tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
+                                Directory.CreateDirectory(run.ImageFolder);
+                                optionsPath = Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_opts.png");
+                                bmp.Save(optionsPath, System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                        }
+                        catch { optionsPath = null; }
                     }
                 }
             }
             catch { imagePath = null; }
             if (generation != _omGeneration) return; // deleted meanwhile
-            SimPriceActionMarkdownWriter.AppendCandleClose(run, label, imagePath, note, externalPath);
+            SimPriceActionMarkdownWriter.AppendOneMinute(run, label, imagePath, optionsPath, externalPath, note);
         }
         finally { _omWorking = false; }
     }
@@ -2040,6 +2057,7 @@ public class TwoPanelChartsControl : UserControl
         var tabNext = new TabPage("Próxima") { Padding = new Padding(2) };
         tabNext.Controls.Add(_dgvOptionsNext);
         var tabOptions = new TabControl { Dock = DockStyle.Fill, DrawMode = TabDrawMode.OwnerDrawFixed };
+        _tabOptions = tabOptions;
         tabOptions.TabPages.Add(tabToday);
         tabOptions.DrawItem += (s, e) =>
         {
