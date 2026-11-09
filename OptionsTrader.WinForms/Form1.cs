@@ -1375,7 +1375,10 @@ public partial class Form1 : Form
         var chk = new CheckBox { Text = "Create 1m MD", Location = new Point(10, 22), AutoSize = true, Checked = TwoPanelChartsControl.OneMinEnabled };
         chk.CheckedChanged += (s, e) => TwoPanelChartsControl.OneMinEnabled = chk.Checked;
         var btn = new Button { Text = "Delete today's 1m MD + images", Location = new Point(10, 46), Size = new Size(220, 26) };
-        btn.Click += (s, e) => TwoPanelChartsControl.DeleteOneMinuteNotesToday(this, TickerSettingsStore.Load().Select(x => x.Symbol).ToList());
+        btn.Click += (s, e) =>
+        {
+            if (_selectedTicker != null) TwoPanelChartsControl.DeleteOneMinuteNoteToday(this, _selectedTicker.Symbol); // selected symbol only, no confirmation
+        };
         grp.Controls.AddRange(new Control[] { chk, btn });
         tabSettings.Controls.Add(grp);
     }

@@ -548,31 +548,18 @@ public class TwoPanelChartsControl : UserControl
         finally { _omWorking = false; }
     }
 
-    // Settings tab "Delete 1m MD": today's 1-minute note of each given symbol and its images (every note's image folder is
-    // exclusive to it), to the Recycle Bin, after a confirmation that shows what will go.
-    internal static void DeleteOneMinuteNotesToday(IWin32Window owner, IEnumerable<string> symbols)
+    // Settings tab "Delete 1m MD": today's 1-minute note of the selected symbol and its images (the image folder is exclusive
+    // to the note), no confirmation. They go to the Recycle Bin, so a mistaken click can still be undone from there.
+    internal static void DeleteOneMinuteNoteToday(IWin32Window owner, string symbol)
     {
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
-        var runs = symbols.Select(sym => SimPriceActionMarkdownWriter.CreateOneMinuteRun(sym, day))
-            .Where(r => File.Exists(r.MdPath) || Directory.Exists(r.ImageFolder)).ToList();
-        if (runs.Count == 0)
-        {
-            MessageBox.Show(owner, "No 1-minute notes or images found for today.", "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        var lines = runs.Select(r => $"{r.Symbol}: {(File.Exists(r.MdPath) ? "note" : "no note")}, " +
-            $"{(Directory.Exists(r.ImageFolder) ? Directory.GetFiles(r.ImageFolder, "*", SearchOption.AllDirectories).Length : 0)} image(s)");
-        var ask = $"Delete today's ({day:yyyy-MM-dd}) 1-minute notes and their images?\n\n{string.Join("\n", lines)}\n\nThey go to the Recycle Bin.";
-        if (MessageBox.Show(owner, ask, "1m MD", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        _omGeneration++; // a capture in flight will not write
+        var run = SimPriceActionMarkdownWriter.CreateOneMinuteRun(symbol, day);
+        _omGeneration++; // a capture in flight will not write, and the next entry starts a fresh note (with its header)
         try
         {
             const Microsoft.VisualBasic.FileIO.RecycleOption bin = Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin;
-            foreach (var run in runs)
-            {
-                if (File.Exists(run.MdPath)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(run.MdPath, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
-                if (Directory.Exists(run.ImageFolder)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(run.ImageFolder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
-            }
+            if (File.Exists(run.MdPath)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(run.MdPath, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+            if (Directory.Exists(run.ImageFolder)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(run.ImageFolder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
         }
         catch (Exception ex)
         {
