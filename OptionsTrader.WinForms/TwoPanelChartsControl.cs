@@ -477,6 +477,104 @@ public class TwoPanelChartsControl : UserControl
 
     private sealed record PrLiveRequest(DateOnly Day, string Label, string FileName, bool IsEvent, string? TradeLogPath = null);
 
+    // ===== 1-minute note (Charts tab): the same two images as the candle closes (combined panel 1 + 2 and the external screen),
+    // once per minute from 9:30 to 11:00 Eastern, while the "1m MD" checkbox is checked (global: every symbol, every control).
+    // Only the symbol on screen is captured — CapturePreview needs the chart composited — and the others write nothing.
+    private static readonly TimeOnly OneMinStart = new(9, 30);
+    private static readonly TimeOnly OneMinEnd = new(11, 0);
+    private static bool _oneMinEnabled = true; // not persisted: every launch starts checked
+    private static event Action<bool>? OneMinEnabledChanged;
+    private SimPriceActionRun? _omRun;
+    private DateOnly _omRunDay;
+    private (DateOnly Day, int Minute) _omLastKey;
+    private bool _omWorking;
+    private int _omGeneration; // bumped by the delete button so a capture already in flight does not recreate the note
+
+    private void OneMinuteTick()
+    {
+        if (!_oneMinEnabled || IsDisposed || _omWorking) return;
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        if (now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
+        var t = TimeOnly.FromDateTime(now);
+        if (t < OneMinStart || t >= OneMinEnd.AddMinutes(1)) return;
+        var key = (DateOnly.FromDateTime(now), (int)t.ToTimeSpan().TotalMinutes);
+        if (key == _omLastKey) return;
+        if (!IsPriceActionVisible() || !EnsurePriceActionClaim()) return; // not the symbol on screen: nothing, not even a note
+        _omLastKey = key;
+        _ = CaptureOneMinuteAsync(key.Item1, now.ToString("HH:mm:00"), $"{now:HHmm}.png");
+    }
+
+    private async Task CaptureOneMinuteAsync(DateOnly day, string label, string fileName)
+    {
+        _omWorking = true;
+        var generation = _omGeneration;
+        try
+        {
+            if (_omRun == null || _omRunDay != day)
+            {
+                _omRun = SimPriceActionMarkdownWriter.CreateOneMinuteRun(_symbol, day);
+                _omRunDay = day;
+            }
+            var run = _omRun;
+            string? imagePath = null, externalPath = null, note = null;
+            try
+            {
+                await Task.Delay(PriceActionPaintDelay);
+                if (IsDisposed) return;
+                if (DateTime.UtcNow - (_rthPanel?.LastTickUtc ?? DateTime.UtcNow) > LateCandleTolerance)
+                    note = "sin imagen: sin ticks";
+                else
+                {
+                    externalPath = ExternalScreenCapture.CaptureToFile(_symbol,
+                        Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_ext.png"));
+                    if (!IsPriceActionVisible()) note = "sin imagen: chart no visible";
+                    else
+                    {
+                        using var img = await CaptureCombinedChartImageAsync();
+                        if (img != null)
+                        {
+                            Directory.CreateDirectory(run.ImageFolder);
+                            imagePath = Path.Combine(run.ImageFolder, fileName);
+                            img.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                    }
+                }
+            }
+            catch { imagePath = null; }
+            if (generation != _omGeneration) return; // deleted meanwhile
+            SimPriceActionMarkdownWriter.AppendCandleClose(run, label, imagePath, note, externalPath);
+        }
+        finally { _omWorking = false; }
+    }
+
+    // "Del 1m MD": today's 1-minute note of THIS symbol and its images (the folder is exclusive to this note), to the Recycle Bin.
+    private void DeleteOneMinuteNote()
+    {
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
+        var run = SimPriceActionMarkdownWriter.CreateOneMinuteRun(_symbol, day);
+        var hasMd = File.Exists(run.MdPath);
+        var images = Directory.Exists(run.ImageFolder) ? Directory.GetFiles(run.ImageFolder, "*", SearchOption.AllDirectories).Length : 0;
+        if (!hasMd && images == 0)
+        {
+            MessageBox.Show(this, $"No 1-minute note or images found for {_symbol} today.", "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var ask = $"Delete the {_symbol} 1-minute note of {day:yyyy-MM-dd} and its {images} image(s)?\n\n{run.MdPath}\n{run.ImageFolder}\n\nThey go to the Recycle Bin.";
+        if (MessageBox.Show(this, ask, "1m MD", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        _omGeneration++; // a capture in flight will not write
+        _omRun = null;
+        try
+        {
+            const Microsoft.VisualBasic.FileIO.RecycleOption bin = Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin;
+            if (hasMd) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(run.MdPath, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+            if (Directory.Exists(run.ImageFolder)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(run.ImageFolder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not delete everything: " + ex.Message, "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void ClaimPriceAction()
     {
         lock (PriceActionClaims) _recordsPriceAction = PriceActionClaims.Add(_symbol);
@@ -1641,6 +1739,25 @@ public class TwoPanelChartsControl : UserControl
         foreach (Control c in toolbarLeftRow2.Controls) c.Margin = new Padding(1, 3, 1, 3);
         toolbarLeft.Controls.Add(chkDayDividers);
         toolbarLeft.Controls.Add(AthCheckBox);
+
+        // 1-minute note: global checkbox (kept in sync across every symbol's control) + delete button.
+        var chkOneMin = new CheckBox { Text = "1m MD", AutoSize = true, Checked = _oneMinEnabled, Margin = new Padding(6, 4, 3, 3) };
+        chkOneMin.CheckedChanged += (s, e) =>
+        {
+            if (_oneMinEnabled == chkOneMin.Checked) return;
+            _oneMinEnabled = chkOneMin.Checked;
+            OneMinEnabledChanged?.Invoke(_oneMinEnabled);
+        };
+        Action<bool> syncOneMin = on => { if (chkOneMin.Checked != on) chkOneMin.Checked = on; };
+        OneMinEnabledChanged += syncOneMin;
+        var btnDelOneMin = new Button { Text = "Del 1m MD", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
+        btnDelOneMin.Click += (s, e) => DeleteOneMinuteNote();
+        var oneMinTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        oneMinTimer.Tick += (s, e) => OneMinuteTick();
+        oneMinTimer.Start();
+        Disposed += (s, e) => { OneMinEnabledChanged -= syncOneMin; oneMinTimer.Stop(); oneMinTimer.Dispose(); };
+        toolbarLeft.Controls.Add(chkOneMin);
+        toolbarLeft.Controls.Add(btnDelOneMin);
 
         // Panel 2 group, per explicit request/order: H-Line, T-Line, Text, Arrow, BB edges, AWS, Telegram.
         toolbarRight.Controls.Add(HLineButton);

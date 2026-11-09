@@ -91,6 +91,23 @@ internal static class SimPriceActionMarkdownWriter
         };
     }
 
+    // Live Charts tab, 1-minute note: one entry per minute between 9:30 and 11:00 Eastern ({date}_{PC}_{SYMBOL}_RTH_1Min.md),
+    // with its own image folder so deleting the note can delete exactly its images (see TwoPanelChartsControl).
+    public static SimPriceActionRun CreateOneMinuteRun(string symbol, DateOnly day)
+    {
+        var dayStr = day.ToString("yyyy_MM_dd");
+        return new SimPriceActionRun
+        {
+            Symbol = symbol,
+            DataDate = day,
+            Started = DateTime.Now,
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_RTH_1Min.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "OneMin", day.ToString("yyyyMMdd")),
+            HeaderLine = $"# {symbol} — 1 minuto 9:30–11:00 — {day:yyyy-MM-dd}",
+            ReloadLabel = "Reinicio"
+        };
+    }
+
     private static string ImageMarkdown(string imagePath) => $"![]({new Uri(imagePath).AbsoluteUri})";
 
     // The external-screen screenshot, when there is one, goes to the RIGHT of the combined image: a two-column table, so
