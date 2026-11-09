@@ -549,7 +549,7 @@ public class TwoPanelChartsControl : UserControl
     }
 
     // Settings tab "Delete 1m MD": today's 1-minute note of the selected symbol and its images (the image folder is exclusive
-    // to the note), no confirmation. They go to the Recycle Bin, so a mistaken click can still be undone from there.
+    // to the note), no confirmation and permanently (not to the Recycle Bin).
     internal static void DeleteOneMinuteNoteToday(IWin32Window owner, string symbol)
     {
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
@@ -557,9 +557,8 @@ public class TwoPanelChartsControl : UserControl
         _omGeneration++; // a capture in flight will not write, and the next entry starts a fresh note (with its header)
         try
         {
-            const Microsoft.VisualBasic.FileIO.RecycleOption bin = Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin;
-            if (File.Exists(run.MdPath)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(run.MdPath, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
-            if (Directory.Exists(run.ImageFolder)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(run.ImageFolder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+            if (File.Exists(run.MdPath)) File.Delete(run.MdPath);
+            if (Directory.Exists(run.ImageFolder)) Directory.Delete(run.ImageFolder, recursive: true);
         }
         catch (Exception ex)
         {
