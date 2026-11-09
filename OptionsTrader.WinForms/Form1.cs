@@ -197,6 +197,7 @@ public partial class Form1 : Form
         LoadAwsSettings();
         LoadCoordsButtons();
         BuildReinvestGroup();
+        BuildOneMinuteGroup();
         LoadBalance();
         StartBalanceWatcher();
         LoadTickerButtons();
@@ -1365,6 +1366,18 @@ public partial class Form1 : Form
         _rbReinvestPremium.CheckedChanged += onMode;
         btnReset.Click += (s, e) => { BalanceStore.ResetPremiumFund(CurrentBalanceMode); UpdatePositionAmount(); };
         btnMove.Click += (s, e) => { BalanceStore.MovePremiumFundToBalance(CurrentBalanceMode); LoadBalance(); };
+    }
+
+    // Settings tab: the 1-minute price-action note of the Charts tab (9:30-11:00 ET) — on/off (global, starts on) and delete today's.
+    private void BuildOneMinuteGroup()
+    {
+        var grp = new GroupBox { Text = "1-minute note (9:30-11:00 ET)", Location = new Point(800, 390), Size = new Size(310, 80) };
+        var chk = new CheckBox { Text = "Create 1m MD", Location = new Point(10, 22), AutoSize = true, Checked = TwoPanelChartsControl.OneMinEnabled };
+        chk.CheckedChanged += (s, e) => TwoPanelChartsControl.OneMinEnabled = chk.Checked;
+        var btn = new Button { Text = "Delete today's 1m MD + images", Location = new Point(10, 46), Size = new Size(220, 26) };
+        btn.Click += (s, e) => TwoPanelChartsControl.DeleteOneMinuteNotesToday(this, TickerSettingsStore.Load().Select(x => x.Symbol).ToList());
+        grp.Controls.AddRange(new Control[] { chk, btn });
+        tabSettings.Controls.Add(grp);
     }
 
     private void RefreshReinvestUi()

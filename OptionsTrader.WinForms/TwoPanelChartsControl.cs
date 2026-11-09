@@ -478,21 +478,21 @@ public class TwoPanelChartsControl : UserControl
     private sealed record PrLiveRequest(DateOnly Day, string Label, string FileName, bool IsEvent, string? TradeLogPath = null);
 
     // ===== 1-minute note (Charts tab): the same two images as the candle closes (combined panel 1 + 2 and the external screen),
-    // once per minute from 9:30 to 11:00 Eastern, while the "1m MD" checkbox is checked (global: every symbol, every control).
+    // once per minute from 9:30 to 11:00 Eastern, while the "1m MD" checkbox of the Settings tab is checked (global: every symbol, every control).
     // Only the symbol on screen is captured — CapturePreview needs the chart composited — and the others write nothing.
     private static readonly TimeOnly OneMinStart = new(9, 30);
     private static readonly TimeOnly OneMinEnd = new(11, 0);
-    private static bool _oneMinEnabled = true; // not persisted: every launch starts checked
-    private static event Action<bool>? OneMinEnabledChanged;
+    internal static bool OneMinEnabled { get; set; } = true; // Settings tab checkbox; not persisted: every launch starts checked
     private SimPriceActionRun? _omRun;
     private DateOnly _omRunDay;
     private (DateOnly Day, int Minute) _omLastKey;
+    private int _omRunGeneration;
     private bool _omWorking;
-    private int _omGeneration; // bumped by the delete button so a capture already in flight does not recreate the note
+    private static int _omGeneration; // bumped by the Settings delete button so a capture already in flight does not recreate the note
 
     private void OneMinuteTick()
     {
-        if (!_oneMinEnabled || IsDisposed || _omWorking) return;
+        if (!OneMinEnabled || IsDisposed || _omWorking) return;
         var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
         if (now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
         var t = TimeOnly.FromDateTime(now);
@@ -510,10 +510,11 @@ public class TwoPanelChartsControl : UserControl
         var generation = _omGeneration;
         try
         {
-            if (_omRun == null || _omRunDay != day)
+            if (_omRun == null || _omRunDay != day || _omRunGeneration != generation)
             {
-                _omRun = SimPriceActionMarkdownWriter.CreateOneMinuteRun(_symbol, day);
+                _omRun = SimPriceActionMarkdownWriter.CreateOneMinuteRun(_symbol, day); // fresh run = the note gets its header again
                 _omRunDay = day;
+                _omRunGeneration = generation;
             }
             var run = _omRun;
             string? imagePath = null, externalPath = null, note = null;
@@ -547,31 +548,35 @@ public class TwoPanelChartsControl : UserControl
         finally { _omWorking = false; }
     }
 
-    // "Del 1m MD": today's 1-minute note of THIS symbol and its images (the folder is exclusive to this note), to the Recycle Bin.
-    private void DeleteOneMinuteNote()
+    // Settings tab "Delete 1m MD": today's 1-minute note of each given symbol and its images (every note's image folder is
+    // exclusive to it), to the Recycle Bin, after a confirmation that shows what will go.
+    internal static void DeleteOneMinuteNotesToday(IWin32Window owner, IEnumerable<string> symbols)
     {
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
-        var run = SimPriceActionMarkdownWriter.CreateOneMinuteRun(_symbol, day);
-        var hasMd = File.Exists(run.MdPath);
-        var images = Directory.Exists(run.ImageFolder) ? Directory.GetFiles(run.ImageFolder, "*", SearchOption.AllDirectories).Length : 0;
-        if (!hasMd && images == 0)
+        var runs = symbols.Select(sym => SimPriceActionMarkdownWriter.CreateOneMinuteRun(sym, day))
+            .Where(r => File.Exists(r.MdPath) || Directory.Exists(r.ImageFolder)).ToList();
+        if (runs.Count == 0)
         {
-            MessageBox.Show(this, $"No 1-minute note or images found for {_symbol} today.", "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(owner, "No 1-minute notes or images found for today.", "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var ask = $"Delete the {_symbol} 1-minute note of {day:yyyy-MM-dd} and its {images} image(s)?\n\n{run.MdPath}\n{run.ImageFolder}\n\nThey go to the Recycle Bin.";
-        if (MessageBox.Show(this, ask, "1m MD", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        var lines = runs.Select(r => $"{r.Symbol}: {(File.Exists(r.MdPath) ? "note" : "no note")}, " +
+            $"{(Directory.Exists(r.ImageFolder) ? Directory.GetFiles(r.ImageFolder, "*", SearchOption.AllDirectories).Length : 0)} image(s)");
+        var ask = $"Delete today's ({day:yyyy-MM-dd}) 1-minute notes and their images?\n\n{string.Join("\n", lines)}\n\nThey go to the Recycle Bin.";
+        if (MessageBox.Show(owner, ask, "1m MD", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         _omGeneration++; // a capture in flight will not write
-        _omRun = null;
         try
         {
             const Microsoft.VisualBasic.FileIO.RecycleOption bin = Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin;
-            if (hasMd) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(run.MdPath, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
-            if (Directory.Exists(run.ImageFolder)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(run.ImageFolder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+            foreach (var run in runs)
+            {
+                if (File.Exists(run.MdPath)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(run.MdPath, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+                if (Directory.Exists(run.ImageFolder)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(run.ImageFolder, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, bin);
+            }
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Could not delete everything: " + ex.Message, "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(owner, "Could not delete everything: " + ex.Message, "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -1740,24 +1745,12 @@ public class TwoPanelChartsControl : UserControl
         toolbarLeft.Controls.Add(chkDayDividers);
         toolbarLeft.Controls.Add(AthCheckBox);
 
-        // 1-minute note: global checkbox (kept in sync across every symbol's control) + delete button.
-        var chkOneMin = new CheckBox { Text = "1m MD", AutoSize = true, Checked = _oneMinEnabled, Margin = new Padding(6, 4, 3, 3) };
-        chkOneMin.CheckedChanged += (s, e) =>
-        {
-            if (_oneMinEnabled == chkOneMin.Checked) return;
-            _oneMinEnabled = chkOneMin.Checked;
-            OneMinEnabledChanged?.Invoke(_oneMinEnabled);
-        };
-        Action<bool> syncOneMin = on => { if (chkOneMin.Checked != on) chkOneMin.Checked = on; };
-        OneMinEnabledChanged += syncOneMin;
-        var btnDelOneMin = new Button { Text = "Del 1m MD", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
-        btnDelOneMin.Click += (s, e) => DeleteOneMinuteNote();
+        // 1-minute note clock (9:30-11:00 ET, see OneMinuteTick); the on/off checkbox and the delete button live in the Settings tab.
         var oneMinTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         oneMinTimer.Tick += (s, e) => OneMinuteTick();
         oneMinTimer.Start();
-        Disposed += (s, e) => { OneMinEnabledChanged -= syncOneMin; oneMinTimer.Stop(); oneMinTimer.Dispose(); };
-        toolbarLeft.Controls.Add(chkOneMin);
-        toolbarLeft.Controls.Add(btnDelOneMin);
+        Disposed += (s, e) => { oneMinTimer.Stop(); oneMinTimer.Dispose(); };
+
 
         // Panel 2 group, per explicit request/order: H-Line, T-Line, Text, Arrow, BB edges, AWS, Telegram.
         toolbarRight.Controls.Add(HLineButton);
