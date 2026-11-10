@@ -3191,6 +3191,20 @@ public partial class Form1 : Form
             SetMoneyness(newRow, rowType, strikeForMoneyness, _lastSpotPrice);
         newRow.Cells["colTradeDemoReal"].Value = isSimulation ? "Simulation" : (isDemo ? "Demo" : "Real");
 
+        // PnL from the very first moment: entry is the ask, the exit value is the bid, so a new trade starts at the spread (negative),
+        // not at 0.00 until the next poll (UpdateTradesPnL, same formula). Min starts there too. Closing is still decided only by the polls.
+        if (decimal.TryParse(contracts, out var initContracts) && ask > 0)
+        {
+            var initPnl = Math.Round((bid - ask) * initContracts * 100, 2);
+            var initPct = Math.Round((bid - ask) / ask * 100, 1);
+            newRow.Cells["colTradePnL"].Value        = initPnl.ToString("F2");
+            newRow.Cells["colTradePnLPercent"].Value = initPct.ToString("F1");
+            newRow.Cells["colTradePnL"].Style.ForeColor        = initPnl >= 0 ? Color.Green : Color.Red;
+            newRow.Cells["colTradePnLPercent"].Style.ForeColor = initPct >= 0 ? Color.Green : Color.Red;
+            newRow.Cells["colTradePnLPercent"].Style.Font      = new Font(dgvTrades.Font, FontStyle.Bold);
+            UpdatePnLMinMax(newRow, initPct, now);
+        }
+
         // Pin this strike so it keeps showing in dgvQuotes for the rest of the session, regardless
         // of the "Counts"/"In Range" filter or OTM/ITM — same mechanism DgvTrades_CellClick already
         // triggers manually on an existing trade's Strike cell, now applied automatically the
