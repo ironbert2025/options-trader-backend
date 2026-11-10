@@ -598,7 +598,7 @@ public class TwoPanelChartsControl : UserControl
     }
 
     // Settings tab "Delete 1m MD": today's 1-minute note of the selected symbol and its images (the image folder is exclusive
-    // to the note), no confirmation and permanently (not to the Recycle Bin).
+    // to the note) and the PDF made from it, no confirmation and permanently (not to the Recycle Bin).
     internal static void DeleteOneMinuteNoteToday(IWin32Window owner, string symbol)
     {
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
@@ -607,6 +607,8 @@ public class TwoPanelChartsControl : UserControl
         try
         {
             if (File.Exists(run.MdPath)) File.Delete(run.MdPath);
+            var pdfPath = Path.ChangeExtension(run.MdPath, ".pdf");
+            if (File.Exists(pdfPath)) File.Delete(pdfPath); // the PDF made from that note goes too
             if (Directory.Exists(run.ImageFolder)) Directory.Delete(run.ImageFolder, recursive: true);
         }
         catch (Exception ex)
