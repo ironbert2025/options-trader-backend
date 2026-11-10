@@ -20,7 +20,7 @@ internal static class OneMinutePdfExporter
     private static readonly TimeZoneInfo EasternZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
     private static readonly TimeSpan TodayReadyAfter = new(11, 1, 30);
     private const int DaysBack = 7;
-    private const double PagePx = 1400, MarginPx = 18; // wide square pages (two entries each), 96 dpi
+    private const double PageWidthPx = 1750, PageHeightPx = 1400, MarginPx = 18; // wide pages (two entries each), 96 dpi
 
     private static System.Windows.Forms.Timer? _timer;
     private static bool _busy;
@@ -134,9 +134,14 @@ internal static class OneMinutePdfExporter
             {
                 var cells = ln.Trim().Trim('|').Split('|').Select(c => c.Trim()).ToList();
                 if (cells.All(c => c.Length == 0 || c.All(ch => ch == '-'))) continue; // header / separator row of the table
+                // The note's table is [chart + options grid (+ trade caption + trades grid)] | ThinkOrSwim. In the PDF the entry is one row:
+                // chart (2 panels) | options grid | ThinkOrSwim, and the trade caption + trades grid, when there are, go below the row.
+                var left = cells[0].Split(new[] { "<br>" }, StringSplitOptions.None).Select(c => c.Trim()).ToList();
+                var rowParts = left.Take(2).Concat(cells.Skip(1)).ToList();
                 body.Append("<div class=\"row\">");
-                foreach (var c in cells) body.Append("<div class=\"cell\">").Append(Inline(c)).Append("</div>");
+                foreach (var c in rowParts) body.Append("<div class=\"cell\">").Append(Inline(c)).Append("</div>");
                 body.Append("</div>");
+                if (left.Count > 2) body.Append("<div class=\"extra\">").Append(string.Join("<br>", left.Skip(2).Select(Inline))).Append("</div>");
             }
             else body.Append("<p>").Append(Inline(ln)).Append("</p>");
         }
@@ -151,6 +156,8 @@ p { margin: 2px 0; }
 .entry { page-break-inside: avoid; margin: 0 0 14px; padding-top: 8px; border-top: 1px solid #bbb; }
 .row { display: flex; gap: 10px; align-items: flex-start; }
 .cell img { display: block; margin-bottom: 4px; max-width: 100%; }
+.extra { margin-top: 4px; }
+.extra img { display: block; max-width: 100%; }
 em { color: #444; }";
         return "<!doctype html><meta charset=\"utf-8\"><style>" + css + "</style>" + body;
     }
@@ -193,8 +200,8 @@ em { color: #444; }";
             finally { core.NavigationCompleted -= OnDone; }
 
             var settings = core.Environment.CreatePrintSettings();
-            settings.PageWidth = PagePx / 96.0;
-            settings.PageHeight = PagePx / 96.0;
+            settings.PageWidth = PageWidthPx / 96.0;
+            settings.PageHeight = PageHeightPx / 96.0;
             settings.MarginTop = settings.MarginBottom = settings.MarginLeft = settings.MarginRight = MarginPx / 96.0;
             settings.ShouldPrintBackgrounds = true;
             settings.ShouldPrintHeaderAndFooter = false;
