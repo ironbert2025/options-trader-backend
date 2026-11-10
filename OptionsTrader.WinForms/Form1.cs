@@ -3307,7 +3307,11 @@ public partial class Form1 : Form
                 await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab);
             await _chartsTabForm.MarkEntrySpotOnRthChartAsync(entrySpot, entrySpotColor, pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
             // RTH_PriceAction note: the Open of this trade (a Refuerzo's combined row is not a new open — its 2nd leg already was).
-            if (entryLabel != "Trade Refuerzo") _chartsTabForm.RecordTradeInPriceAction(isOpen: true, entryTime);
+            if (entryLabel != "Trade Refuerzo")
+            {
+                _chartsTabForm.RecordTradeInPriceAction(isOpen: true, entryTime);
+                if (!isSimulation) _chartsTabForm.NoteTradeForOneMinute(isOpen: true, entryTime, rowType, strike); // 1-minute note: Demo / Real only
+            }
         }
 
         if (!isSimulation)
@@ -4541,7 +4545,11 @@ public partial class Form1 : Form
         // writes the entry, not its 2 source legs.
         if (_chartsTabForm != null && _chartsTabForm.Symbol == symbol
             && !(tag is { ReinforcementGroupId: not null, IsReinforcementResult: false }))
+        {
             _chartsTabForm.RecordTradeInPriceAction(isOpen: false, now, tradeLogPath);
+            if (!string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Simulation", StringComparison.OrdinalIgnoreCase))
+                _chartsTabForm.NoteTradeForOneMinute(isOpen: false, now, type, strike); // 1-minute note: Demo / Real only
+        }
         // LogLine($"{nowStr} Screenshot: {tradeLogPath}", Color.DimGray);
 
         // Simulation trades stop here for S3/TradeHistoryStore — the Telegram push above is one

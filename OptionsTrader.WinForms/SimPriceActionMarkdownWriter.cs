@@ -132,11 +132,20 @@ internal static class SimPriceActionMarkdownWriter
 
     // 1-minute note entry: label, then a two-column table — LEFT the combined panel 1 + 2 image with the options-grid image
     // (Hoy / Próxima tabs) right below it, RIGHT the external screen. Any image may be missing.
-    public static void AppendOneMinute(SimPriceActionRun run, string label, string? chartPath, string? optionsPath, string? externalPath, string? noteWhenNoImage)
+    // When a trade opened/closed since the previous entry, the trades grid as it is at THIS minute (live PnL) goes below the
+    // options grid, with a caption line per event ("Open 10:41:12 · PUT 185").
+    public static void AppendOneMinute(SimPriceActionRun run, string label, string? chartPath, string? optionsPath, string? externalPath, string? noteWhenNoImage,
+        string? tradesPath = null, string? tradeCaption = null)
     {
-        var left = chartPath != null && optionsPath != null ? $"{ImageMarkdown(chartPath)}<br>{ImageMarkdown(optionsPath)}"
-            : chartPath != null ? ImageMarkdown(chartPath)
-            : optionsPath != null ? ImageMarkdown(optionsPath) : null;
+        var parts = new List<string>();
+        if (chartPath != null) parts.Add(ImageMarkdown(chartPath));
+        if (optionsPath != null) parts.Add(ImageMarkdown(optionsPath));
+        if (tradesPath != null)
+        {
+            if (!string.IsNullOrEmpty(tradeCaption)) parts.Add(tradeCaption);
+            parts.Add(ImageMarkdown(tradesPath));
+        }
+        var left = parts.Count > 0 ? string.Join("<br>", parts) : null;
         var head = chartPath != null ? $"**{label}**" : $"**{label}** _({noteWhenNoImage ?? "sin imagen: captura no disponible"})_";
         string body;
         if (left != null && externalPath != null) body = $"| | |\n|---|---|\n| {left} | {ImageMarkdown(externalPath)} |\n\n";

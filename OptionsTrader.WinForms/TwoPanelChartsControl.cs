@@ -486,6 +486,18 @@ public class TwoPanelChartsControl : UserControl
     private SimPriceActionRun? _omRun;
     private DateOnly _omRunDay;
     private TabControl? _tabOptions; // the Hoy / Próxima options grid, photographed in the 1-minute note
+    // Demo / Real trades opened or closed since the last 1-minute entry: that entry also gets the trades grid as it is AT ITS MINUTE.
+    private readonly List<(bool IsOpen, DateTime LocalTime, string Type, string Strike)> _omPendingTrades = new();
+
+    // Called by Form1 when a Demo / Real trade of this symbol opens or closes (Simulation never calls it). Only while the 1-minute
+    // note is on and inside its 9:30-11:00 window; the grid itself is photographed by the next minute entry, not now.
+    public void NoteTradeForOneMinute(bool isOpen, DateTime localTime, string type, string strike)
+    {
+        if (!OneMinEnabled || IsDisposed || !EnsurePriceActionClaim()) return;
+        var t = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
+        if (t < OneMinStart || t >= OneMinEnd.AddMinutes(1)) return;
+        _omPendingTrades.Add((isOpen, localTime, type, strike));
+    }
     private (DateOnly Day, int Minute) _omLastKey;
     private int _omRunGeneration;
     private bool _omWorking;
@@ -497,6 +509,7 @@ public class TwoPanelChartsControl : UserControl
         var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
         if (now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
         var t = TimeOnly.FromDateTime(now);
+        if (t >= OneMinEnd.AddMinutes(1)) _omPendingTrades.Clear(); // no later entry to carry them
         if (t < OneMinStart || t >= OneMinEnd.AddMinutes(1)) return;
         var key = (DateOnly.FromDateTime(now), (int)t.ToTimeSpan().TotalMinutes);
         if (key == _omLastKey) return;
@@ -521,7 +534,7 @@ public class TwoPanelChartsControl : UserControl
                 _omRunGeneration = generation;
             }
             var run = _omRun;
-            string? imagePath = null, externalPath = null, optionsPath = null, note = null;
+            string? imagePath = null, externalPath = null, optionsPath = null, tradesPath = null, tradeCaption = null, note = null;
             try
             {
                 await Task.Delay(PriceActionPaintDelay);
@@ -555,12 +568,31 @@ public class TwoPanelChartsControl : UserControl
                             }
                         }
                         catch { optionsPath = null; }
+                        // A trade opened/closed since the last entry: the trades grid right now (its live PnL), with one caption per event.
+                        if (_omPendingTrades.Count > 0)
+                        {
+                            try
+                            {
+                                if (_dgvTrades is { IsHandleCreated: true, Width: > 0, Height: > 0 } grid)
+                                {
+                                    using var bmp = new Bitmap(grid.Width, grid.Height);
+                                    grid.DrawToBitmap(bmp, new Rectangle(Point.Empty, grid.Size));
+                                    Directory.CreateDirectory(run.ImageFolder);
+                                    tradesPath = Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_trades.png");
+                                    bmp.Save(tradesPath, System.Drawing.Imaging.ImageFormat.Png);
+                                    tradeCaption = string.Join("<br>", _omPendingTrades.Select(p =>
+                                        $"_{(p.IsOpen ? "Open" : "Close")} {TimeZoneInfo.ConvertTime(p.LocalTime, EasternZone):HH:mm:ss} · {p.Type} {p.Strike}_"));
+                                    _omPendingTrades.Clear();
+                                }
+                            }
+                            catch { tradesPath = null; tradeCaption = null; }
+                        }
                     }
                 }
             }
             catch { imagePath = null; }
             if (generation != _omGeneration) return; // deleted meanwhile
-            SimPriceActionMarkdownWriter.AppendOneMinute(run, label, imagePath, optionsPath, externalPath, note);
+            SimPriceActionMarkdownWriter.AppendOneMinute(run, label, imagePath, optionsPath, externalPath, note, tradesPath, tradeCaption);
         }
         finally { _omWorking = false; }
     }
