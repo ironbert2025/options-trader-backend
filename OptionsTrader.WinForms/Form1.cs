@@ -1382,14 +1382,14 @@ public partial class Form1 : Form
     }
 
     // Settings tab: stop the polling for good at 11:00 AM ET when no trade is open (instead of only slowing it to 1/min).
-    // Unchecked by default and not remembered between runs. It never stops a poll with an open trade, never the 3:55 PM
+    // Checked by default (every run starts with it on) and not remembered between runs. It never stops a poll with an open trade, never the 3:55 PM
     // auto-capture session, and not a poll the user started by hand after 11:00 (that one runs until the market closes).
     private CheckBox? _chkStopPollingAt11;
     private bool _stopAt11Suppressed;
 
     private void BuildStopPollingAt11Checkbox()
     {
-        _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true };
+        _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true, Checked = true };
         tabSettings.Controls.Add(_chkStopPollingAt11);
     }
 
