@@ -116,36 +116,61 @@ internal static class OneMinutePdfExporter
         return sb.ToString();
     }
 
+    // Pages: the 9:30:00 entry alone on page 1 (its label is just the time), then exactly two entries per page in order, each with
+    // "time · 15-min candle - minute/15". Without a 9:30:00 entry there is no special page: the entries go two per page from page 1.
+    // Every page is its own <section> with a forced page break, so a pair is never split, whatever the entries carry.
     internal static string BuildHtml(IEnumerable<string> lines)
     {
-        var body = new StringBuilder();
-        var inEntry = false;
-        foreach (var ln in lines)
+        var header = new StringBuilder();
+        var entries = new List<StringBuilder>();
+        var isOpen = new List<bool>(); // entry of the 9:30:00 capture
+        StringBuilder? cur = null;
+        foreach (var rawLn in lines)
         {
-            if (ln.StartsWith("# ")) body.Append("<h1>").Append(WebUtility.HtmlEncode(ln[2..])).Append("</h1>");
+            var ln = rawLn;
+            if (ln.StartsWith("# ")) header.Append("<h1>").Append(WebUtility.HtmlEncode(ln[2..])).Append("</h1>");
             else if (string.IsNullOrWhiteSpace(ln) || ln.Trim() == "---") continue;
             else if (ln.StartsWith("**"))
             {
-                if (inEntry) body.Append("</div>");
-                body.Append("<div class=\"entry\"><h2>").Append(Inline(ln)).Append("</h2>");
-                inEntry = true;
+                var open = ln.StartsWith("**09:30:00");
+                if (open) ln = Regex.Replace(ln, @"^(\*\*\d{2}:\d{2}:\d{2}) · \d+ - \d+/15(\*\*)", "$1$2"); // 9:30: just the time
+                cur = new StringBuilder();
+                cur.Append("<div class=\"entry\"><h2>").Append(Inline(ln)).Append("</h2>");
+                entries.Add(cur);
+                isOpen.Add(open);
             }
             else if (ln.StartsWith("|"))
             {
+                if (cur == null) continue;
                 var cells = ln.Trim().Trim('|').Split('|').Select(c => c.Trim()).ToList();
                 if (cells.All(c => c.Length == 0 || c.All(ch => ch == '-'))) continue; // header / separator row of the table
                 // The note's table is [chart + options grid (+ trade caption + trades grid)] | ThinkOrSwim. In the PDF the entry is one row:
                 // chart (2 panels) | options grid | ThinkOrSwim, and the trade caption + trades grid, when there are, go below the row.
                 var left = cells[0].Split(new[] { "<br>" }, StringSplitOptions.None).Select(c => c.Trim()).ToList();
                 var rowParts = left.Take(2).Concat(cells.Skip(1)).ToList();
-                body.Append("<div class=\"row\">");
-                foreach (var c in rowParts) body.Append("<div class=\"cell\">").Append(Inline(c)).Append("</div>");
-                body.Append("</div>");
-                if (left.Count > 2) body.Append("<div class=\"extra\">").Append(string.Join("<br>", left.Skip(2).Select(Inline))).Append("</div>");
+                cur.Append("<div class=\"row\">");
+                foreach (var c in rowParts) cur.Append("<div class=\"cell\">").Append(Inline(c)).Append("</div>");
+                cur.Append("</div>");
+                if (left.Count > 2) cur.Append("<div class=\"extra\">").Append(string.Join("<br>", left.Skip(2).Select(Inline))).Append("</div>");
             }
-            else body.Append("<p>").Append(Inline(ln)).Append("</p>");
+            else (cur ?? header).Append("<p>").Append(Inline(ln)).Append("</p>");
         }
-        if (inEntry) body.Append("</div>");
+        foreach (var e in entries) e.Append("</div>");
+
+        var pages = new List<List<StringBuilder>>();
+        var start = 0;
+        if (entries.Count > 0 && isOpen[0]) { pages.Add(new List<StringBuilder> { entries[0] }); start = 1; }
+        for (var i = start; i < entries.Count; i += 2) pages.Add(entries.Skip(i).Take(2).ToList());
+
+        var body = new StringBuilder();
+        for (var i = 0; i < pages.Count; i++)
+        {
+            body.Append("<section class=\"page\">");
+            if (i == 0) body.Append(header);
+            foreach (var e in pages[i]) body.Append(e);
+            body.Append("</section>");
+        }
+        if (pages.Count == 0) body.Append(header);
 
         const string css = @"
 @page { margin: 0; }
@@ -153,7 +178,9 @@ body { font-family: Segoe UI, Arial, sans-serif; font-size: 15px; color: #111; m
 h1 { font-size: 22px; margin: 0 0 6px; }
 h2 { font-size: 17px; margin: 0 0 4px; }
 p { margin: 2px 0; }
-.entry { page-break-inside: avoid; margin: 0 0 14px; padding-top: 8px; border-top: 1px solid #bbb; }
+.page { break-after: page; page-break-after: always; }
+.page:last-child { break-after: auto; page-break-after: auto; }
+.entry { margin: 0 0 14px; padding-top: 8px; border-top: 1px solid #bbb; }
 .row { display: flex; gap: 10px; align-items: flex-start; }
 .cell img { display: block; margin-bottom: 4px; max-width: 100%; }
 .extra { margin-top: 4px; }
