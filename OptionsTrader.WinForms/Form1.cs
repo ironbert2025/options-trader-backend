@@ -1093,27 +1093,29 @@ public partial class Form1 : Form
     }
 
     // Own state, independent of the Charts tab/popup toolbar's "ATH" checkbox (which only shows
-    // the line when the price is also near it — see chart.html's athNear). This is a plain force
-    // override: bold+green while forced on, regular+gray while off.
-    private bool _athForceVisible;
+    // the line when the price is also near it — see chart.html's athNear). Three modes, one click each step:
+    //   0 Auto     - gray, regular: the checkbox + proximity rule (the default; not remembered between runs),
+    //   1 Armed    - green, bold: the line is always shown,
+    //   2 Disarmed - gray, struck through: the line is always hidden, even close to the ATH.
+    private int _athMode;
 
     private void SetAllTimeHighLabelStyle()
     {
-        lblAllTimeHigh.ForeColor = _athForceVisible ? Color.Green : SystemColors.GrayText;
-        lblAllTimeHigh.Font = new Font(statusStrip1.Font, _athForceVisible ? FontStyle.Bold : FontStyle.Regular);
+        lblAllTimeHigh.ForeColor = _athMode == 1 ? Color.Green : SystemColors.GrayText;
+        lblAllTimeHigh.Font = new Font(statusStrip1.Font, _athMode == 1 ? FontStyle.Bold : _athMode == 2 ? FontStyle.Strikeout : FontStyle.Regular);
     }
 
-    // Clicking "ATH: xxx.xx" in the status bar force-shows/hides the ATH line on whichever of
+    // Clicking "ATH: xxx.xx" in the status bar steps Auto -> Armed -> Disarmed -> Auto on whichever of
     // panel 1/2 (Charts tab) and panel 3 (Live Chart popup) are currently open for this symbol —
-    // independent of the "ATH" checkbox's own on/off + proximity-gated behavior. No-op (state
-    // still flips for next time) if neither is open — nothing to actually push it to yet.
+    // independent of the "ATH" checkbox, which only matters in Auto. No-op (state still steps for
+    // next time) if neither is open — nothing to actually push it to yet.
     private void LblAllTimeHigh_Click(object? sender, EventArgs e)
     {
-        _athForceVisible = !_athForceVisible;
+        _athMode = (_athMode + 1) % 3;
         SetAllTimeHighLabelStyle();
-        if (_chartsTabForm != null) _ = _chartsTabForm.SetAllTimeHighForceVisibleAsync(_athForceVisible);
+        if (_chartsTabForm != null) _ = _chartsTabForm.SetAllTimeHighModeAsync(_athMode);
         if (_selectedTicker != null && _liveChartForms.TryGetValue(_selectedTicker.Symbol, out var liveChart) && !liveChart.IsDisposed)
-            _ = liveChart.SetAllTimeHighForceVisibleAsync(_athForceVisible);
+            _ = liveChart.SetAllTimeHighModeAsync(_athMode);
     }
 
     private void RestoreOpenTrades(string symbol)

@@ -823,10 +823,10 @@ public class TwoPanelChartsControl : UserControl
     // Independent from AthCheckBox above — Form1's status-bar "ATH: xxx" label calls this directly
     // (not a UI control here) to force the ATH line to show on panel 1/2 regardless of price
     // proximity. MultiChartForm exposes its own wrapper to also relay this onto panel 3.
-    public async Task SetAllTimeHighForceVisibleAsync(bool force)
+    public async Task SetAllTimeHighModeAsync(int mode)
     {
-        if (_hourlyPanel != null) await _hourlyPanel.SetAllTimeHighForceVisibleAsync(force);
-        if (_rthPanel != null) await _rthPanel.SetAllTimeHighForceVisibleAsync(force);
+        if (_hourlyPanel != null) await _hourlyPanel.SetAllTimeHighModeAsync(mode);
+        if (_rthPanel != null) await _rthPanel.SetAllTimeHighModeAsync(mode);
     }
     public Button HLineButton { get; }
     public Button TextButton { get; }

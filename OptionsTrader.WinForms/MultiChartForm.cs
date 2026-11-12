@@ -588,10 +588,10 @@ public class MultiChartForm : Form
     // Form1.BtnDaily_Click/BtnLiveChart_Click. Just delegates to the panel 1/2 control, which owns
     // the actual mirroring logic (and the SMA-watch buttons it also keeps in sync).
     // Form1's status-bar "ATH: xxx" label calls this (via _liveChartForms) to also force panel 3's
-    // ATH line, alongside TwoPanelChartsControl.SetAllTimeHighForceVisibleAsync for panel 1/2.
-    public async Task SetAllTimeHighForceVisibleAsync(bool force)
+    // ATH line, alongside TwoPanelChartsControl.SetAllTimeHighModeAsync for panel 1/2.
+    public async Task SetAllTimeHighModeAsync(int mode)
     {
-        if (_overnightPanel != null) await _overnightPanel.SetAllTimeHighForceVisibleAsync(force);
+        if (_overnightPanel != null) await _overnightPanel.SetAllTimeHighModeAsync(mode);
     }
 
     public void AttachDailyMirroring(DailyChartForm dailyForm)

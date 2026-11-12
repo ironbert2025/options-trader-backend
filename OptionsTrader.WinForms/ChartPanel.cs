@@ -1189,12 +1189,12 @@ public class ChartPanel : Panel
         await _webView.CoreWebView2.ExecuteScriptAsync($"setAllTimeHighVisible({(show ? "true" : "false")});");
     }
 
-    // Independent from SetAllTimeHighVisibleAsync above (the toolbar checkbox) — forces the ATH
-    // line to show regardless of price proximity, driven by Form1's status-bar "ATH: xxx" label.
-    public async Task SetAllTimeHighForceVisibleAsync(bool force)
+    // Independent from SetAllTimeHighVisibleAsync above (the toolbar checkbox), driven by Form1's status-bar "ATH: xxx" label:
+    // mode 0 = Auto (checkbox + proximity), 1 = Armed (always shown), 2 = Disarmed (always hidden).
+    public async Task SetAllTimeHighModeAsync(int mode)
     {
         if (_webView.CoreWebView2 == null) return;
-        await _webView.CoreWebView2.ExecuteScriptAsync($"setAllTimeHighForceVisible({(force ? "true" : "false")});");
+        await _webView.CoreWebView2.ExecuteScriptAsync($"setAllTimeHighMode({mode});");
     }
 
     // Finviz analyst Target Price text, top-right of this panel (see FinvizTargetPriceService.cs

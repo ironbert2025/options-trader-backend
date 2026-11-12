@@ -2268,11 +2268,12 @@
   // otherwise silently reset a user's "hidden"/"far away" state back to visible.
   let athVisible = true;
   let athNear = false;
-  // Independent force-show, driven by Form1's status-bar "ATH: xxx" label (separate from the
-  // toolbar checkbox above) — per explicit request, this one ignores proximity entirely and just
-  // shows the line regardless of athNear, without touching the checkbox's own on/off state.
-  let athForceVisible = false;
-  function athComputeVisible() { return athForceVisible || (athVisible && athNear); }
+  // Manual mode, driven by Form1's status-bar "ATH: xxx" label (separate from the toolbar checkbox above):
+  //   0 = Auto  - the checkbox + proximity rule above (the default),
+  //   1 = Armed - the line is always shown, ignoring proximity and the checkbox,
+  //   2 = Disarmed - the line is always hidden, even close to the ATH with the checkbox on.
+  let athMode = 0;
+  function athComputeVisible() { return athMode === 1 ? true : athMode === 2 ? false : (athVisible && athNear); }
 
   function markAllTimeHigh(price) {
     if (athPriceLine) candleSeries.removePriceLine(athPriceLine);
@@ -2300,8 +2301,8 @@
     athPriceLine.applyOptions({ lineVisible: visible, axisLabelVisible: visible });
   }
 
-  function setAllTimeHighForceVisible(force) {
-    athForceVisible = force;
+  function setAllTimeHighMode(mode) {
+    athMode = mode;
     if (!athPriceLine) return;
     const visible = athComputeVisible();
     athPriceLine.applyOptions({ lineVisible: visible, axisLabelVisible: visible });
