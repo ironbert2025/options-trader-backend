@@ -515,9 +515,11 @@ public class TwoPanelChartsControl : UserControl
         if (key == _omLastKey) return;
         if (!IsPriceActionVisible() || !EnsurePriceActionClaim()) return; // not the symbol on screen: nothing, not even a note
         _omLastKey = key;
-        // "1 - 12/15": the 15-minute candle of the day (1 = 9:30-9:45) and the minute inside it, counted by the clock (9:41 = 12/15).
-        var sinceOpen = key.Item2 - (int)OneMinStart.ToTimeSpan().TotalMinutes;
-        var label = $"{now:HH:mm:00} · {sinceOpen / 15 + 1} - {sinceOpen % 15 + 1}/15";
+        // "1 - 1/15": the 15-minute candle of the day (1 = 9:30-9:45) and the minute inside it of the 1-minute candle that has JUST
+        // CLOSED at this time (9:31:00 = the 9:30 candle = 1/15, 9:45:00 = the 9:44 candle = 15/15 of candle 1). The 9:30:00 entry has no
+        // closed candle yet: just the time.
+        var closedMinute = key.Item2 - (int)OneMinStart.ToTimeSpan().TotalMinutes - 1; // 0-based minute of the closed candle; -1 at 9:30
+        var label = closedMinute < 0 ? $"{now:HH:mm:00}" : $"{now:HH:mm:00} · {closedMinute / 15 + 1} - {closedMinute % 15 + 1}/15";
         _ = CaptureOneMinuteAsync(key.Item1, label, $"{now:HHmm}.png");
     }
 
