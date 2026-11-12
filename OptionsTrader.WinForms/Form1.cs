@@ -198,6 +198,7 @@ public partial class Form1 : Form
         LoadCoordsButtons();
         BuildReinvestGroup();
         BuildOneMinuteGroup();
+        BuildStopPollingAt11Checkbox();
         LoadBalance();
         StartBalanceWatcher();
         LoadTickerButtons();
@@ -954,11 +955,19 @@ public partial class Form1 : Form
     // (any kind: Demo, Real, Simulation, with or without target) the poll runs at the textbox rhythm so its PnL
     // keeps refreshing at that pace; with none it sits at 1/min. Before 11 AM, and in the 3:55 PM auto-capture
     // session, nothing changes. Called on every tick and when a trade opens or closes.
-    private void UpdatePollingCadence()
+    // allowStop (only from the poll's own tick, never from a trade open/close): with the Settings checkbox on and no open trade
+    // it stops the poll. Returns true when it did, so the tick does not fetch once more.
+    private bool UpdatePollingCadence(bool allowStop = false)
     {
-        if (_pollingTimer == null || _autoCaptureSession || !MarketHours.IsPastStopTime) return;
+        if (_pollingTimer == null || _autoCaptureSession || !MarketHours.IsPastStopTime) return false;
         var hasOpenTrade = dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
             r.Tag is TradeRowTag && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
+        if (allowStop && _chkStopPollingAt11?.Checked == true && !hasOpenTrade && !_stopAt11Suppressed)
+        {
+            LogLine($"{DateTime.Now:HH:mm:ss} [Polling] 11:00 AM sin trades abiertos: polling detenido", Color.Gray);
+            StopPolling();
+            return true;
+        }
         var seconds = Math.Max(1, _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6);
 
         if (hasOpenTrade && _throttledAfter11)
@@ -973,6 +982,7 @@ public partial class Form1 : Form
             _pollingTimer.Interval = 60000;
             LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Sin trades abiertos: polling a 60 s", Color.Gray);
         }
+        return false;
     }
 
     // True only for the VERY FIRST ticker selection of this run — the auto-select
@@ -1371,6 +1381,18 @@ public partial class Form1 : Form
         btnMove.Click += (s, e) => { BalanceStore.MovePremiumFundToBalance(CurrentBalanceMode); LoadBalance(); };
     }
 
+    // Settings tab: stop the polling for good at 11:00 AM ET when no trade is open (instead of only slowing it to 1/min).
+    // Unchecked by default and not remembered between runs. It never stops a poll with an open trade, never the 3:55 PM
+    // auto-capture session, and not a poll the user started by hand after 11:00 (that one runs until the market closes).
+    private CheckBox? _chkStopPollingAt11;
+    private bool _stopAt11Suppressed;
+
+    private void BuildStopPollingAt11Checkbox()
+    {
+        _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true };
+        tabSettings.Controls.Add(_chkStopPollingAt11);
+    }
+
     // Settings tab: the 1-minute price-action note of the Charts tab (9:30-11:00 ET) — on/off (global, starts on) and delete today's.
     private void BuildOneMinuteGroup()
     {
@@ -1763,6 +1785,7 @@ public partial class Form1 : Form
         // Fetch immediately then every N seconds — per-symbol, configurable (default 6), see
         // GetPollingIntervalFor/SetPollingIntervalFor. The 11 AM throttle below still always drops
         // to a fixed 60s regardless of this base interval.
+        _stopAt11Suppressed = MarketHours.IsPastStopTime; // started by hand after 11:00: it runs until the market closes
         _ = FetchAndUpdateQuotesAsync();
 
         var intervalSeconds = _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6;
@@ -1775,10 +1798,10 @@ public partial class Form1 : Form
                 return;
             }
 
-            // After 11 AM, downshift from 6s to 1-minute polling (still saving to CSV) instead of
-            // stopping — applies whether "Stop at 11:00 AM" is checked or not. The 3:55 PM
+            // After 11 AM, downshift from 6s to 1-minute polling (still saving to CSV) — or, with the Settings
+            // checkbox "Stop polling at 11:00 AM" on and no open trade, stop it altogether. The 3:55 PM
             // auto-capture session is exempt so it keeps running at full cadence to close.
-            UpdatePollingCadence();
+            if (UpdatePollingCadence(allowStop: true)) return;
 
             await FetchAndUpdateQuotesAsync();
         };
@@ -1787,6 +1810,7 @@ public partial class Form1 : Form
 
     private void StopPolling()
     {
+        _stopAt11Suppressed = false;
         _isPolling = false;
         _autoCaptureSession = false;
         _pollingTimer?.Stop();
