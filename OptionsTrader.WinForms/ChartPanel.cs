@@ -3984,7 +3984,9 @@ public class ChartPanel : Panel
                 ApplyPreMarketPrice(price, tickEastern);
             }
         }
-        FeedBbMomentum(price, utcTime); // panel 2 only, ticks only
+        // DISABLED: the Bollinger momentum events (Validación / Toque) are switched off — no detector, no log 2 lines. Uncomment together
+        // with the OnBbMomentumEvent handler in TwoPanelChartsControl to bring them back.
+        // FeedBbMomentum(price, utcTime); // panel 2 only, ticks only
         UpdateLivePriceFromExternalSource(price, utcTime, decidesBucket: true);
     }
 

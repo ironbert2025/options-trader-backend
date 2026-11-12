@@ -1287,12 +1287,14 @@ public class SimulatorForm : Form
             var tick = _intradayCandles[i];
             // FeedOpenRevisit(i, tick); // DISABLED: the Open revisit analysis is switched off
             if (_chkSetup.Checked && _setupDetector?.OnTick(tick.Time, tick.Close) is { } setupEvent) HandleSetup(setupEvent, i);
-            var events = _bbDetector.OnTick(tick.Time, tick.Close);
-            if (i > _bbLoggedHighWater)
-            {
-                foreach (var ev in events) LogBbEvent(ev, prefix: string.Empty, recordPriceAction: true);
-                _bbLoggedHighWater = i;
-            }
+            // DISABLED: the Bollinger momentum events (Validación / Toque) are switched off — not detected, not logged. The PUT / CALL
+            // signals above keep working; _bbDetector is still created (it gates this walk) but never fed.
+            // var events = _bbDetector.OnTick(tick.Time, tick.Close);
+            // if (i > _bbLoggedHighWater)
+            // {
+            //     foreach (var ev in events) LogBbEvent(ev, prefix: string.Empty, recordPriceAction: true);
+            //     _bbLoggedHighWater = i;
+            // }
             _bbCursor = i;
         }
     }
@@ -1316,20 +1318,22 @@ public class SimulatorForm : Form
     {
         if (!_bbAvailable || _bbFirstIdx < 0) return;
         PausePlay();
-        var det = new BollingerMomentumDetector(BuildBbContextCloses(), _bbRearm, BbMovingWindow);
-        var all = new List<BbMomentumEvent>();
-        for (var i = _bbFirstIdx; i < _intradayCandles.Count; i++)
-        {
-            var tick = _intradayCandles[i];
-            if (DateOnly.FromDateTime(EasternTime(tick.Time)) != _simDate) break;
-            all.AddRange(det.OnTick(tick.Time, tick.Close));
-        }
+        // DISABLED: the Bollinger momentum part of the quick scan (validaciones / toques / perdidas and their lines) is switched off;
+        // the PUT / CALL signals below still run.
+        // var det = new BollingerMomentumDetector(BuildBbContextCloses(), _bbRearm, BbMovingWindow);
+        // var all = new List<BbMomentumEvent>();
+        // for (var i = _bbFirstIdx; i < _intradayCandles.Count; i++)
+        // {
+        // var tick = _intradayCandles[i];
+        // if (DateOnly.FromDateTime(EasternTime(tick.Time)) != _simDate) break;
+        // all.AddRange(det.OnTick(tick.Time, tick.Close));
+        // }
 
-        int Count(BbMomentumEventKind k, bool bull) => all.Count(e => e.Kind == k && e.Bullish == bull);
-        LogSimEvent($"[Escaneo rápido BB] re-armado {_cmbBbRearm.SelectedItem} — " +
-                    $"Alcista: {Count(BbMomentumEventKind.Validation, true)} validaciones / {Count(BbMomentumEventKind.Touch, true)} toques / {Count(BbMomentumEventKind.Lost, true)} perdidas · " +
-                    $"Bajista: {Count(BbMomentumEventKind.Validation, false)} validaciones / {Count(BbMomentumEventKind.Touch, false)} toques / {Count(BbMomentumEventKind.Lost, false)} perdidas");
-        foreach (var ev in all) LogBbEvent(ev, prefix: "[Escaneo] ");
+        // int Count(BbMomentumEventKind k, bool bull) => all.Count(e => e.Kind == k && e.Bullish == bull);
+        // LogSimEvent($"[Escaneo rápido BB] re-armado {_cmbBbRearm.SelectedItem} — " +
+        // $"Alcista: {Count(BbMomentumEventKind.Validation, true)} validaciones / {Count(BbMomentumEventKind.Touch, true)} toques / {Count(BbMomentumEventKind.Lost, true)} perdidas · " +
+        // $"Bajista: {Count(BbMomentumEventKind.Validation, false)} validaciones / {Count(BbMomentumEventKind.Touch, false)} toques / {Count(BbMomentumEventKind.Lost, false)} perdidas");
+        // foreach (var ev in all) LogBbEvent(ev, prefix: "[Escaneo] ");
 
         // The PUT / CALL setup over the same day, with a fresh detector.
         var setupDet = new BbDirectionalSetupDetector(BuildBbContextCloses(), BbMovingWindow);
