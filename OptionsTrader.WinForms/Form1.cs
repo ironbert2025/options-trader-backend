@@ -795,7 +795,7 @@ public partial class Form1 : Form
     {
         var tickers = TickerSettingsStore.Load();
         var entry = tickers.FirstOrDefault(t => t.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
-        return entry?.TelegramEnabled ?? true;
+        return entry?.TelegramEnabled ?? false;
     }
 
     // Per-ticker toggle: MultiChartForm's "AWS" checkbox — controls whether a trade opened from

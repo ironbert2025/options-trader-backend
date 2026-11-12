@@ -40,4 +40,4 @@ internal static class TickerSettingsStore
 // endpoint — was a single hardcoded 40 for every symbol regardless of how much that symbol
 // actually moves in a day, per explicit request now tunable per symbol. Default 40 keeps existing
 // tickers' behavior unchanged until explicitly set.
-internal record TickerEntry(string Symbol, string Low, string High, string ExpDate, bool TelegramEnabled = true, bool AwsEnabled = true, int PollingIntervalSeconds = 6, bool DailyPmLineEnabled = true, List<int>? DailySmaLinesEnabled = null, int StrikeCount = 40);
+internal record TickerEntry(string Symbol, string Low, string High, string ExpDate, bool TelegramEnabled = false, bool AwsEnabled = true, int PollingIntervalSeconds = 6, bool DailyPmLineEnabled = true, List<int>? DailySmaLinesEnabled = null, int StrikeCount = 40);
