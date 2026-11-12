@@ -4092,8 +4092,11 @@ public class ChartPanel : Panel
         _liveBucket.Low   = Math.Min(_liveBucket.Low, price);
         _liveBucket.Close = price;
 
-        if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH)
-            FeedOpenRevisit(utcTime, _liveBucket); // after the candle took this tick: the alert reads the drawn candle
+        // DISABLED: the Open revisit analysis is switched off (no detection, no OPEN line on the chart, no log, no flash, and no
+        // background read of the tick files for its wick floor). Uncomment to bring it back, together with the handler in
+        // TwoPanelChartsControl (rthPanel.OnOpenRevisitEvent) and the Simulator's twin (SimulatorForm.FeedOpenRevisit).
+        // if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH)
+        //     FeedOpenRevisit(utcTime, _liveBucket); // after the candle took this tick: the alert reads the drawn candle
 
         var toSend = _liveBucket;
         var liveJs = hourlyNewDayFirstBucket ? "resetToNewDayCandle" : "updateLastCandle";

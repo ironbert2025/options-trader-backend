@@ -1582,15 +1582,16 @@ public class TwoPanelChartsControl : UserControl
             // Open revisit (first 15m candle): the price left the open, came back through it and the body is now >= 40 %
             // of the wick. Log line and taskbar flash (no Telegram). The chart line is drawn by the
             // panel itself (ChartPanel.FeedOpenRevisit -> markOpenRevisit).
-            rthPanel.OnOpenRevisitEvent += ev =>
-            {
-                if (IsDisposed) return;
-                var arrow = ev.BodyUp ? "▲" : "▼";
-                var message = $"{_symbol}: Open revisitado {arrow} — wick {ev.Wick:F2}, body {ev.Body:F2} ({ev.Body / ev.Wick:P0}), precio {ev.Price:F2}, open {ev.Open:F2}";
-                AppendLog($"{DateTime.Now:HH:mm:ss}  [Open] {message}{Environment.NewLine}");
-                WindowFlasher.FlashUntilForeground(FindForm());
-                // No Telegram for this alert (per explicit request): line on the chart, log and taskbar flash only.
-            };
+            // DISABLED (the Open revisit analysis is switched off, see ChartPanel.FeedOpenRevisit's call): no log line, no taskbar flash.
+            // rthPanel.OnOpenRevisitEvent += ev =>
+            // {
+            // if (IsDisposed) return;
+            // var arrow = ev.BodyUp ? "▲" : "▼";
+            // var message = $"{_symbol}: Open revisitado {arrow} — wick {ev.Wick:F2}, body {ev.Body:F2} ({ev.Body / ev.Wick:P0}), precio {ev.Price:F2}, open {ev.Open:F2}";
+            // AppendLog($"{DateTime.Now:HH:mm:ss}  [Open] {message}{Environment.NewLine}");
+            // WindowFlasher.FlashUntilForeground(FindForm());
+            // // No Telegram for this alert (per explicit request): line on the chart, log and taskbar flash only.
+            // };
 
             rthPanel.OnBbMomentumEvent += ev =>
             {
@@ -1878,28 +1879,30 @@ public class TwoPanelChartsControl : UserControl
             // AND both panels' Bollinger Bands currently widening in that same direction. Logged
             // once per alignment episode (only on the false→true transition), not every tick while
             // it holds, so it doesn't spam the log.
-            bool? hourlyBbBullish = null; // null = BB not currently shown on that panel
-            bool? rthBbBullish = null;
-            var pmBbAligned = false;
+            // DISABLED (the "PM + BB alineados en ..." log line is not wanted any more): the alignment check below only wrote that
+            // log line. The PM / BB labels on the charts and RedrawPuntoMedio above are untouched. Uncomment the whole block to bring it back.
+            // bool? hourlyBbBullish = null; // null = BB not currently shown on that panel
+            // bool? rthBbBullish = null;
+            // var pmBbAligned = false;
 
-            void CheckPmBbAlignment()
-            {
-                var aligned = hourlyPmBullish != null && hourlyPmBullish == rthPmBullish
-                    && hourlyBbBullish != null && hourlyBbBullish == rthBbBullish
-                    && hourlyPmBullish == hourlyBbBullish;
+            // void CheckPmBbAlignment()
+            // {
+            // var aligned = hourlyPmBullish != null && hourlyPmBullish == rthPmBullish
+            // && hourlyBbBullish != null && hourlyBbBullish == rthBbBullish
+            // && hourlyPmBullish == hourlyBbBullish;
 
-                if (aligned && !pmBbAligned)
-                {
-                    var direction = hourlyPmBullish!.Value ? "Alza (verde)" : "Baja (rojo)";
-                    AppendLog($"{DateTime.Now:HH:mm:ss}  PM + BB alineados en {direction} (1h y 15m RTH){Environment.NewLine}");
-                }
-                pmBbAligned = aligned;
-            }
+            // if (aligned && !pmBbAligned)
+            // {
+            // var direction = hourlyPmBullish!.Value ? "Alza (verde)" : "Baja (rojo)";
+            // AppendLog($"{DateTime.Now:HH:mm:ss}  PM + BB alineados en {direction} (1h y 15m RTH){Environment.NewLine}");
+            // }
+            // pmBbAligned = aligned;
+            // }
 
-            hourlyPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
-            rthPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
-            hourlyPanel.OnBollingerWideningLevelEvent += (show, bullish) => { hourlyBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
-            rthPanel.OnBollingerWideningLevelEvent += (show, bullish) => { rthBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
+            // hourlyPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
+            // rthPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
+            // hourlyPanel.OnBollingerWideningLevelEvent += (show, bullish) => { hourlyBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
+            // rthPanel.OnBollingerWideningLevelEvent += (show, bullish) => { rthBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
         }
 
         // Continuous RTH Piso/Techo invalidation, per explicit request: only panel 2's (Fifteen_RTH)

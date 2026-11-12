@@ -1211,8 +1211,10 @@ public class SimulatorForm : Form
     {
         _rthChart.ClearOpenRevisit();
         // the Simulator only loads 3 context days, so the floor comes from the saved tick files (up to 20 days)
-        var median = TickFileMinuteCandles.MedianFirstCandleRange(_symbol, _simDate);
-        _openRevisit = median == null ? null : new OpenRevisitDetector(median.Value);
+        // DISABLED: the Open revisit analysis is switched off (this read up to 20 days of tick files on every load).
+        // var median = TickFileMinuteCandles.MedianFirstCandleRange(_symbol, _simDate);
+        // _openRevisit = median == null ? null : new OpenRevisitDetector(median.Value);
+        _openRevisit = null;
     }
 
     private void FeedOpenRevisit(int tickIndex, CandleData tick)
@@ -1283,7 +1285,7 @@ public class SimulatorForm : Form
         for (var i = Math.Max(_bbCursor + 1, _bbFirstIdx); i <= last; i++)
         {
             var tick = _intradayCandles[i];
-            FeedOpenRevisit(i, tick);
+            // FeedOpenRevisit(i, tick); // DISABLED: the Open revisit analysis is switched off
             if (_chkSetup.Checked && _setupDetector?.OnTick(tick.Time, tick.Close) is { } setupEvent) HandleSetup(setupEvent, i);
             var events = _bbDetector.OnTick(tick.Time, tick.Close);
             if (i > _bbLoggedHighWater)
