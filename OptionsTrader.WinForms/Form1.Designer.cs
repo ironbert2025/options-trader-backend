@@ -752,8 +752,8 @@ partial class Form1
         // chkHideNextExpDate
         //
         chkHideNextExpDate.AutoSize = true;
-        chkHideNextExpDate.Checked = false;
-        chkHideNextExpDate.CheckState = CheckState.Unchecked;
+        chkHideNextExpDate.Checked = true;
+        chkHideNextExpDate.CheckState = CheckState.Checked;
         chkHideNextExpDate.Location = new Point(800, 166);
         chkHideNextExpDate.Name = "chkHideNextExpDate";
         chkHideNextExpDate.Size = new Size(115, 19);
