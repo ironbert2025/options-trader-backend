@@ -37,18 +37,35 @@ public class SimulatedChartPanel : Panel
         _mode = mode;
         _header = new Label
         {
-            Dock      = DockStyle.Top,
-            Height    = 22,
+            Dock      = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.White,
             BackColor = Color.FromArgb(19, 23, 34),
             Text      = title
         };
 
+        // "Largo - Corto" trend words (Alcista - Alcista, ...) at the left of the title, same as the Charts tab panel
+        // (ChartPanel._trendHost). Hidden until the page reports the first trend_state.
+        _trendHost = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Left, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight,
+            BackColor = Color.FromArgb(19, 23, 34), Margin = Padding.Empty, Padding = new Padding(6, 0, 0, 0), Visible = false
+        };
+        _trendLongLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        var trendDashLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.Silver, BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Text = " - " };
+        _trendShortLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        _trendHost.Controls.Add(_trendLongLabel);
+        _trendHost.Controls.Add(trendDashLabel);
+        _trendHost.Controls.Add(_trendShortLabel);
+
+        var headerRow = new Panel { Dock = DockStyle.Top, Height = 22, BackColor = Color.FromArgb(19, 23, 34) };
+        headerRow.Controls.Add(_header);
+        headerRow.Controls.Add(_trendHost);
+
         _webView = new WebView2 { Dock = DockStyle.Fill };
 
         Controls.Add(_webView);
-        Controls.Add(_header);
+        Controls.Add(headerRow);
 
         HandleCreated += async (s, e) => await InitializeAsync();
     }
@@ -954,8 +971,10 @@ public class SimulatedChartPanel : Panel
     public event Action? OnOpenRevisitDeleted;
 
     // Last trend state seen from the page + the header title, for the combined images' header strip
-    // (CombinedChartHeader) — this panel's own header shows only the title, the trend words reach the log.
+    // (CombinedChartHeader); the trend words also show in this panel's own header (_trendHost) and, when both trends agree, the reminder lines go to the log.
     private string? _trendShortDir, _trendLongDir;
+    private readonly FlowLayoutPanel _trendHost;
+    private readonly Label _trendLongLabel, _trendShortLabel;
     internal string HeaderTitle => _header.Text;
     internal IReadOnlyList<(string Text, Color Color)>? TrendHeaderSegments() =>
         CombinedChartHeader.TrendSegments(_trendShortDir, _trendLongDir);
@@ -1189,6 +1208,14 @@ public class SimulatedChartPanel : Panel
                 var longDir = root.TryGetProperty("longDir", out var ld) && ld.ValueKind == JsonValueKind.String ? ld.GetString() : null;
                 _trendShortDir = shortDir;
                 _trendLongDir = longDir;
+                var trendSegs = ChartPanel.TrendLogSegments(shortDir, longDir);
+                if (trendSegs == null) _trendHost.Visible = false;
+                else
+                {
+                    _trendLongLabel.Text = trendSegs[0].Text; _trendLongLabel.ForeColor = trendSegs[0].Color ?? Color.White;
+                    _trendShortLabel.Text = trendSegs[2].Text; _trendShortLabel.ForeColor = trendSegs[2].Color ?? Color.White;
+                    _trendHost.Visible = true;
+                }
                 OnTrendStateChanged?.Invoke(shortDir, longDir);
                 return;
             }
