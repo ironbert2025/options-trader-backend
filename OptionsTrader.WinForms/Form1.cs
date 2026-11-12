@@ -776,8 +776,8 @@ public partial class Form1 : Form
         }
     }
 
-    // Per-ticker toggle: only gates "event" Telegram pushes (Piso/Techo, T-Line, Abriendo la
-    // Volatilidad, Demand/Supply Zone, auto-push) — trade open/close pushes are unaffected.
+    // Per-ticker toggle: gates the "event" Telegram pushes (Piso/Techo, T-Line, Abriendo la
+    // Volatilidad, Demand/Supply Zone, auto-push) AND the trade close / simulation-expired pushes.
     // The checkbox itself lives on MultiChartForm (the live chart window), not here — this is
     // just the shared persistence helper both Form1's ticker list and MultiChartForm read/write.
     internal static void SetTelegramEnabledFor(string symbol, bool enabled)
@@ -4677,6 +4677,7 @@ public partial class Form1 : Form
         try
         {
             if (imagePath == null) return; // no Live Chart open for this symbol — nothing to attach
+            if (!IsTelegramEnabledFor(symbol)) return; // the symbol's Telegram checkbox is off: no pushes at all
 
             var (botToken, chatId) = TelegramSettingsStore.Load();
             if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
@@ -4709,6 +4710,7 @@ public partial class Form1 : Form
         try
         {
             if (entryImagePath == null && closeImagePath == null) return; // nothing to attach
+            if (!IsTelegramEnabledFor(symbol)) return; // the symbol's Telegram checkbox is off: no pushes at all
 
             var (botToken, chatId) = TelegramSettingsStore.Load();
             if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
