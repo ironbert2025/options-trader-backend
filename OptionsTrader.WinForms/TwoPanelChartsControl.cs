@@ -1274,10 +1274,34 @@ public class TwoPanelChartsControl : UserControl
         // effect — purely "I clicked this because something happened, save it for me to look at".
         async void SaveManualSnapshot(string subFolder, string fileName)
         {
+            // The external (ThinkOrSwim) screen region is taken first, right at the click — it is instant, while the combined
+            // image takes ~250 ms — so both show nearly the same moment. Only for a symbol with saved screen coordinates.
+            Bitmap? external = null;
+            if (ExternalScreenCapture.RectFor(_symbol) is { } rect)
+            {
+                try
+                {
+                    external = new Bitmap(rect.Width, rect.Height);
+                    using var g = Graphics.FromImage(external);
+                    g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
+                }
+                catch { external?.Dispose(); external = null; }
+            }
             using var combined = await CaptureCombinedChartImageAsync();
-            if (combined == null) return;
+            if (combined == null) { external?.Dispose(); return; }
             var imagePath = ManualChartMarkdownStore.SaveImage(subFolder, _symbol, combined);
-            ManualChartMarkdownStore.AppendEntry(fileName, _symbol, imagePath);
+            string? externalPath = null;
+            if (external != null && imagePath != null)
+            {
+                try
+                {
+                    externalPath = ManualChartMarkdownStore.ExternalPathFor(imagePath);
+                    external.Save(externalPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                catch { externalPath = null; }
+            }
+            external?.Dispose();
+            ManualChartMarkdownStore.AppendEntry(fileName, _symbol, imagePath, externalPath);
         }
 
         var btnExpEn3 = new Button { Text = "Exp en 3", Size = new Size(66, 24) }; // 5% narrower than the original 70
