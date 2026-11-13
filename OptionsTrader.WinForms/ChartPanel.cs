@@ -1101,7 +1101,7 @@ public class ChartPanel : Panel
         // in CoreWebView2_WebMessageReceived) — without this, EvaluateTLineSignal would still fire
         // the eventual breakout correctly (it reloads TLineStore fresh every candle close), but the
         // on-screen hint that tells the user the analysis is "armed" never appeared.
-        UpdateTLineHint(p1, p2);
+        UpdateTLineHint(t1, p1, t2, p2);
         if (_webView.CoreWebView2 == null) return;
         var p1Str = p1.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var p2Str = p2.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -1455,14 +1455,18 @@ public class ChartPanel : Panel
     }
 
     // Sets the "Potencial CT al Alza/Baja" hint right after a T-Line finishes drawing — direction
-    // comes from how the line itself was drawn (technical-analysis convention: a descending line
-    // acts as resistance, so breaking it is a bullish signal; an ascending line acts as support,
-    // so breaking it is bearish):
-    //   drawn top-to-bottom (1st click's price ABOVE the 2nd's) → descending → "al Alza"
-    //   drawn bottom-to-top (1st click's price BELOW the 2nd's) → ascending  → "a la Baja"
-    private void UpdateTLineHint(decimal p1, decimal p2)
+    // comes from the slope of the line over TIME, whichever end was clicked first (technical-analysis
+    // convention: a descending line acts as resistance, so breaking it is a bullish signal; an ascending
+    // line acts as support, so breaking it is bearish):
+    //   earlier point ABOVE the later one → descending → "al Alza"
+    //   earlier point BELOW the later one → ascending  → "a la Baja"
+    private void UpdateTLineHint(long t1, decimal p1, long t2, decimal p2)
     {
-        var text = p1 > p2 ? "Potencial CT al Alza" : "Potencial CT a la Baja";
+        // Read the line left to right in TIME, whichever end was clicked first: from the earlier point to the later one,
+        // descending = resistance = "al Alza"; ascending = support = "a la Baja". (It used to compare the click order, so a line
+        // drawn right to left got the opposite text.) Same time on both points: fall back to the click order.
+        var (leftPrice, rightPrice) = t1 <= t2 ? (p1, p2) : (p2, p1);
+        var text = leftPrice > rightPrice ? "Potencial CT al Alza" : "Potencial CT a la Baja";
         _ = _webView.CoreWebView2?.ExecuteScriptAsync($"setTLineHint({JsonSerializer.Serialize(text)});");
     }
 
@@ -1497,7 +1501,7 @@ public class ChartPanel : Panel
 
         var linesJson = JsonSerializer.Serialize(savedLines.Select(l => new { t1 = l.T1, p1 = l.P1, t2 = l.T2, p2 = l.P2 }));
         await _webView.CoreWebView2!.ExecuteScriptAsync($"loadTLines({linesJson});");
-        UpdateTLineHint(savedLines[^1].P1, savedLines[^1].P2);
+        UpdateTLineHint(savedLines[^1].T1, savedLines[^1].P1, savedLines[^1].T2, savedLines[^1].P2);
     }
 
     // Receives T-Line and vertical-arrow events from the 1h panel (window.chrome.webview.
@@ -1526,7 +1530,7 @@ public class ChartPanel : Panel
                         // Multiple T-Lines per panel are allowed now — each evaluated
                         // independently by EvaluateTLineSignal (see _tLineSignalFiredFor).
                         TLineStore.Append(_symbol, TLineModeTag, t1, p1, t2, p2);
-                        UpdateTLineHint(p1, p2);
+                        UpdateTLineHint(t1, p1, t2, p2);
                         // "Pendiente" CT record the moment the line is drawn — per explicit
                         // request, this is what proves the analysis was actually armed, separate
                         // from whether it later breaks or not (see EvaluateTLineSignal's own
