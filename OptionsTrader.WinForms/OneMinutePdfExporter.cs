@@ -42,8 +42,51 @@ internal static class OneMinutePdfExporter
         _timer.Start();
     }
 
+    // Once the PDF of a note exists (and is not empty) the note and its images are no longer needed: they are deleted RetainDays after the PDF was
+    // made — a few days of margin, during which a PDF that is deleted (or came out wrong) is made again from the note by the pass below.
+    // Checked at the first pass of a run and then at most once an hour.
+    private const int RetainDays = 3;
+    private const string ImagesRoot = @"C:\OptionsData\ChartSnapshots";
+    private static DateTime _lastCleanupUtc = DateTime.MinValue;
+
+    private static void CleanupOldNotesIfDue()
+    {
+        if (DateTime.UtcNow - _lastCleanupUtc < TimeSpan.FromHours(1)) return;
+        _lastCleanupUtc = DateTime.UtcNow;
+        try
+        {
+            if (!Directory.Exists(VaultFolder)) return;
+            foreach (var dayFolder in Directory.GetDirectories(VaultFolder))
+            {
+                if (!DateTime.TryParseExact(Path.GetFileName(dayFolder), "yyyy_MM_dd", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var day)) continue;
+                foreach (var md in Directory.GetFiles(dayFolder, "*_RTH_1Min.md"))
+                {
+                    var pdf = Path.ChangeExtension(md, ".pdf");
+                    var info = new FileInfo(pdf);
+                    if (!info.Exists || info.Length == 0 || DateTime.UtcNow - info.LastWriteTimeUtc < TimeSpan.FromDays(RetainDays)) continue;
+
+                    // "{yyyy_MM_dd}_{PC}_{SYMBOL}_RTH_1Min.md": the symbol is the last token before "_RTH_1Min" (the PC name may have underscores).
+                    var stem = Path.GetFileNameWithoutExtension(md);
+                    var cut = stem.LastIndexOf("_RTH_1Min", StringComparison.Ordinal);
+                    var head = cut > 0 ? stem[..cut] : string.Empty;
+                    var symbol = head.Contains('_') ? head[(head.LastIndexOf('_') + 1)..] : string.Empty;
+
+                    File.Delete(md);
+                    if (symbol.Length > 0)
+                    {
+                        var images = Path.Combine(ImagesRoot, symbol, "OneMin", day.ToString("yyyyMMdd"));
+                        if (Directory.Exists(images)) Directory.Delete(images, recursive: true);
+                    }
+                }
+            }
+        }
+        catch { /* best-effort: a failed cleanup is tried again in an hour */ }
+    }
+
     private static async Task RunPassAsync()
     {
+        CleanupOldNotesIfDue();
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
         var todayEt = DateOnly.FromDateTime(nowEt);
         var pending = new List<string>();
