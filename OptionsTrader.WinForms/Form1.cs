@@ -272,6 +272,13 @@ public partial class Form1 : Form
         var tabHistory = new TabPage("History") { Padding = new Padding(8) };
         tabHistory.Controls.Add(new HistoryTabPanel());
         tabControl.TabPages.Add(tabHistory);
+
+        // "Balance" tab — account-balance summary of the closed Demo / Real trades, with a line for every hand-set balance
+        // (see BalanceTabPanel / BalanceLedger / BalanceEventsStore).
+        var tabBalance = new TabPage("Balance") { Padding = new Padding(8) };
+        tabBalance.Controls.Add(new BalanceTabPanel());
+        tabControl.TabPages.Add(tabBalance);
+        WireBalanceEditLog();
     }
 
     private async void BtnDeleteTelegramPushes_Click(object? sender, EventArgs e)
@@ -1338,6 +1345,30 @@ public partial class Form1 : Form
         {
             // No live sync if the watcher cannot start — the balance still loads at startup and on mode change.
         }
+    }
+
+    // The Balance box writes the file on every keystroke, so a hand edit is logged for the Balance tab ONCE, when the user finishes
+    // (leaves the box or presses Enter) and only if the value changed since they entered it. What the box loads from the file
+    // (mode change, another instance) never counts: that fills it with _loadingBalance on.
+    private decimal? _balanceAtEnter;
+
+    private void WireBalanceEditLog()
+    {
+        txtBalance.Enter += (s, e) => _balanceAtEnter = decimal.TryParse(txtBalance.Text, out var v) ? v : null;
+        txtBalance.Leave += (s, e) => CommitBalanceEdit();
+        txtBalance.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            CommitBalanceEdit();
+            e.SuppressKeyPress = true;
+        };
+    }
+
+    private void CommitBalanceEdit()
+    {
+        if (_loadingBalance || !decimal.TryParse(txtBalance.Text, out var value) || value == _balanceAtEnter) return;
+        _balanceAtEnter = value;
+        BalanceEventsStore.Add(CurrentBalanceMode == BalanceMode.Demo ? "Demo" : "Real", DateTime.Now, value);
     }
 
     private void TxtBalance_TextChanged(object? sender, EventArgs e)
