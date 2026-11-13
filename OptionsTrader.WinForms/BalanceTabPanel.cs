@@ -90,6 +90,54 @@ internal sealed class BalanceModePanel : Panel
         _cmbYear.SelectedIndexChanged += (s, e) => { if (!_filling) Render(); };
         _cmbMonth.SelectedIndexChanged += (s, e) => { if (!_filling) Render(); };
         VisibleChanged += (s, e) => { if (Visible) Reload(); };
+        StartWatching();
+    }
+
+    // Live update across app instances (one process per ticker, all writing the same two files): a change to the trade history or to the
+    // balance lines reloads the grid, after a short pause to gather the burst of writes of one save — and only while this page is on
+    // screen (when it is not, VisibleChanged reloads it the next time it is shown).
+    private FileSystemWatcher? _watcher;
+    private System.Windows.Forms.Timer? _reloadTimer;
+
+    private void StartWatching()
+    {
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OptionsTrader");
+            Directory.CreateDirectory(folder);
+            _reloadTimer = new System.Windows.Forms.Timer { Interval = 600 };
+            _reloadTimer.Tick += (s, e) =>
+            {
+                _reloadTimer!.Stop();
+                if (Visible && IsHandleCreated && !IsDisposed) Reload();
+            };
+            _watcher = new FileSystemWatcher(folder, "*.json") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName };
+            FileSystemEventHandler onChange = (s, e) =>
+            {
+                if (!string.Equals(e.Name, "trade_history.json", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(e.Name, "balance_events.json", StringComparison.OrdinalIgnoreCase)) return;
+                if (IsDisposed || !IsHandleCreated) return;
+                try { BeginInvoke(() => { _reloadTimer?.Stop(); _reloadTimer?.Start(); }); } catch { /* closing */ }
+            };
+            _watcher.Changed += onChange;
+            _watcher.Created += onChange;
+            _watcher.Renamed += (s, e) => onChange(s, e);
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            // No live refresh if the watcher cannot start — Refresh and showing the page still reload it.
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _watcher?.Dispose();
+            _reloadTimer?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     // The amount + date of "Add balance": a back-dated line (e.g. the starting balance on the first day of the data) or one for today.
