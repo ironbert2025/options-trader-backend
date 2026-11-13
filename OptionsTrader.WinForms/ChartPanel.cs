@@ -285,6 +285,7 @@ public class ChartPanel : Panel
         var day = DateOnly.FromDateTime(eastern);
         if (day != _lastRthBucketDay)
         {
+            if (!_closing && IsHandleCreated) BeginInvoke(async () => await PurgeExpiredTLinesAsync()); // a new day: the T-Lines that just expired go
             _lastRthBucketDay = day; _lastRthBucket = bucket;
             if (bucket == 0 && !_closing && IsHandleCreated) BeginInvoke(() => OnRthOpenEvent?.Invoke(utcTime)); // first tick ever, already in RTH
             return;                                                                                         // new session / first tick ever
@@ -1093,9 +1094,9 @@ public class ChartPanel : Panel
     // those replicate onto the live chart (one-way: Daily -> live only, and it should survive the
     // live chart being closed/reopened on its own, unlike AddMirroredHLineAsync above which is
     // visual-only since H-Lines aren't stored per-panel).
-    public async Task AddMirroredTLineAsync(long t1, decimal p1, long t2, decimal p2)
+    public async Task AddMirroredTLineAsync(long t1, decimal p1, long t2, decimal p2, DateOnly? created = null)
     {
-        TLineStore.Append(_symbol, TLineModeTag, t1, p1, t2, p2);
+        TLineStore.Append(_symbol, TLineModeTag, t1, p1, t2, p2, created);
         // Same "Potencial CT al Alza/Baja" hint a directly-drawn T-Line gets (see the "tline" case
         // in CoreWebView2_WebMessageReceived) — without this, EvaluateTLineSignal would still fire
         // the eventual breakout correctly (it reloads TLineStore fresh every candle close), but the
@@ -1168,6 +1169,16 @@ public class ChartPanel : Panel
         var p1Str = p1.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var p2Str = p2.ToString(System.Globalization.CultureInfo.InvariantCulture);
         await _webView.CoreWebView2.ExecuteScriptAsync($"removeMirroredTLine({t1}, {p1Str}, {t2}, {p2Str});");
+    }
+
+    // Panel 2 (the "RTH" store): removes from the file AND from this chart the T-Lines that expired (see TLineStore.IsExpired).
+    // Called when a new trading day starts with the app open; at chart open LoadSavedTLinesAsync already cleans the file.
+    private async Task PurgeExpiredTLinesAsync()
+    {
+        if (TLineModeTag != "RTH") return;
+        var today = TLineStore.TodayEastern();
+        foreach (var l in TLineStore.LoadWithCreated(_symbol, TLineModeTag).Where(l => TLineStore.IsExpired(l.Created, l.T2, today)).ToList())
+            await RemoveMirroredTLineAsync(l.T1, l.P1, l.T2, l.P2);
     }
 
     // Draws/updates this panel's All-Time High reference line — called on chart open (loaded from
@@ -1467,12 +1478,19 @@ public class ChartPanel : Panel
 
     private async Task LoadSavedTLinesAsync()
     {
+        // Panel 2 (the "RTH" store) only: a T-Line lives the day it was drawn and the next trading day (see TLineStore.IsExpired) —
+        // the expired ones leave the file now, and the ones that still sit in the Daily 15Min store are not copied back.
+        var expiring = TLineModeTag == "RTH";
+        if (expiring) TLineStore.RemoveExpired(_symbol, TLineModeTag);
+        var today = TLineStore.TodayEastern();
         var savedLines = TLineStore.Load(_symbol, TLineModeTag);
-        var dailyLines = TLineStore.Load(_symbol, DailyTLineTag);
-        foreach (var line in dailyLines)
+        var dailyLines = TLineStore.LoadWithCreated(_symbol, DailyTLineTag);
+        foreach (var dl in dailyLines)
         {
+            var line = (dl.T1, dl.P1, dl.T2, dl.P2);
             if (savedLines.Contains(line)) continue;
-            TLineStore.Append(_symbol, TLineModeTag, line.T1, line.P1, line.T2, line.P2);
+            if (expiring && TLineStore.IsExpired(dl.Created, dl.T2, today)) continue;
+            TLineStore.Append(_symbol, TLineModeTag, line.T1, line.P1, line.T2, line.P2, dl.Created);
             savedLines.Add(line);
         }
         if (savedLines.Count == 0) return;

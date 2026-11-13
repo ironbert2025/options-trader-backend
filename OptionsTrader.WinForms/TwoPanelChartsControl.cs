@@ -2707,12 +2707,16 @@ public class TwoPanelChartsControl : UserControl
     private void BackfillMirroredTLines(string dailyTag, string liveTag, ChartPanel? panel)
     {
         if (panel == null) return;
-        var dailyLines = TLineStore.Load(_symbol, dailyTag);
+        var dailyLines = TLineStore.LoadWithCreated(_symbol, dailyTag);
         if (dailyLines.Count == 0) return;
         var alreadyMirrored = new HashSet<(long T1, decimal P1, long T2, decimal P2)>(TLineStore.Load(_symbol, liveTag));
+        var today = TLineStore.TodayEastern();
         foreach (var line in dailyLines)
-            if (!alreadyMirrored.Contains(line))
-                _ = panel.AddMirroredTLineAsync(line.T1, line.P1, line.T2, line.P2);
+        {
+            if (alreadyMirrored.Contains((line.T1, line.P1, line.T2, line.P2))) continue;
+            if (liveTag == "RTH" && TLineStore.IsExpired(line.Created, line.T2, today)) continue; // panel 2: expired lines are not copied back
+            _ = panel.AddMirroredTLineAsync(line.T1, line.P1, line.T2, line.P2, line.Created);
+        }
     }
 
     // Feeds a fresh spot price (from Form1's ~6s options-chain polling, not the streaming feed)
