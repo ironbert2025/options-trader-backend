@@ -198,7 +198,7 @@ internal sealed class BalanceModePanel : Panel
                 r.PnlPct?.ToString("F1") ?? string.Empty,
                 r.Final.ToString("N2"));
             var row = _grid.Rows[idx];
-            if (r.Kind == BalanceRowKind.Day || r.Kind is BalanceRowKind.MonthTotal or BalanceRowKind.YearTotal)
+            if (r.Kind == BalanceRowKind.Trade || r.Kind is BalanceRowKind.MonthTotal or BalanceRowKind.YearTotal)
             {
                 var color = r.Pnl > 0 ? Color.Green : r.Pnl < 0 ? Color.Red : SystemColors.ControlText;
                 row.Cells["colPnl"].Style.ForeColor = color;
