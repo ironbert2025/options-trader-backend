@@ -5,10 +5,10 @@ namespace OptionsTrader.WinForms;
 
 // "Tendencias del día": at 9:29:45 ET each symbol takes the initial state of the day — the two trend words of the 1h header and whether the
 // price is exposed (outside the Bollinger(20,2) of the 15m RTH chart). When both words are Alcista or both Bajista, one row goes to
-// Alcista-Alcista.csv / Bajista-Bajista.csv (Fecha, Simbolo, Expuesto, Estrategia). When the "CT 15Min" / "Sal BB Vol" button is touched the
-// row's Estrategia is filled; if the initial state was NOT one of those two pairs, the row goes to General.csv instead (button touched only).
-// The CSVs sit in the 12-DailyTrades folder next to CT15Min.md and open in Excel. One process per symbol writes the same files, so a write
-// is a read-modify-replace under a cross-process mutex; if Excel has the file open the write is retried every 30 s (up to 10 minutes).
+// Alcista-Alcista.md / Bajista-Bajista.md (Fecha, Simbolo, Expuesto, Estrategia). When the "CT 15Min" / "Sal BB Vol" button is touched the
+// row's Estrategia is filled; if the initial state was NOT one of those two pairs, the row goes to General.md instead (button touched only).
+// The notes sit in the 12-DailyTrades folder next to CT15Min.md as Markdown tables (Obsidian renders them). One process per symbol writes the
+// same files, so a write is a read-modify-replace under a cross-process mutex; if the file is in use the write is retried every 30 s (up to 10 minutes).
 internal static class TrendDayRecorder
 {
     private const string Folder = @"C:\ObsidianVault\RobertVault\0010-Options\12-DailyTrades";
@@ -135,13 +135,13 @@ internal static class TrendDayRecorder
         string file; string[] header, row;
         if (pair)
         {
-            file = st.LongText == "Alcista" ? "Alcista-Alcista.csv" : "Bajista-Bajista.csv";
+            file = st.LongText == "Alcista" ? "Alcista-Alcista.md" : "Bajista-Bajista.md";
             header = new[] { "Fecha", "Simbolo", "Expuesto", "Estrategia" };
             row = new[] { date, symbol, expuesto, estrategia };
         }
         else
         {
-            file = "General.csv";
+            file = "General.md";
             header = new[] { "Fecha", "Simbolo", "Expuesto", "Estrategia", "Tendencia" };
             row = new[] { date, symbol, expuesto, estrategia, $"{Describe(st.LongText, st.LongStruck)} - {Describe(st.ShortText, st.ShortStruck)}" };
         }
@@ -154,7 +154,7 @@ internal static class TrendDayRecorder
     private static void Enqueue(Pending item)
     {
         Queue.Add(item);
-        _log?.Invoke($"Tendencias: {item.File} no se pudo escribir (¿abierto en Excel?) — reintento cada 30 s.");
+        _log?.Invoke($"Tendencias: {item.File} no se pudo escribir (¿archivo en uso?) — reintento cada 30 s.");
         _retryTimer ??= new System.Threading.Timer(_ => Retry(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
@@ -171,6 +171,8 @@ internal static class TrendDayRecorder
         }
     }
 
+    private static string MdRow(string[] cells) => "| " + string.Join(" | ", cells) + " |";
+
     // Replaces the row of the same date + symbol or appends a new one; the file is rewritten whole (it is tiny) through a temp file.
     private static bool TryUpsert(Pending item)
     {
@@ -183,7 +185,6 @@ internal static class TrendDayRecorder
             try { owned = mutex.WaitOne(5000); } catch (AbandonedMutexException) { owned = true; }
             if (!owned) return false;
 
-            var sep = CultureInfo.CurrentCulture.TextInfo.ListSeparator;
             Directory.CreateDirectory(Folder);
             var path = Path.Combine(Folder, item.File);
             var lines = new List<string>();
@@ -194,18 +195,23 @@ internal static class TrendDayRecorder
                 for (string? line; (line = reader.ReadLine()) != null;)
                     if (line.Length > 0) lines.Add(line);
             }
-            if (lines.Count == 0) lines.Add(string.Join(sep, item.Header));
-            var newLine = string.Join(sep, item.Row);
-            var idx = lines.FindIndex(1, l =>
+            if (lines.Count < 2)
             {
-                var f = l.Split(sep);
-                return f.Length >= 2 && f[0] == item.Row[0] && f[1] == item.Row[1];
+                lines.Clear();
+                lines.Add(MdRow(item.Header));
+                lines.Add("|" + string.Concat(item.Header.Select(_ => "---|")));
+            }
+            var newLine = MdRow(item.Row);
+            var idx = lines.FindIndex(2, l =>
+            {
+                var f = l.Trim().Trim('|').Split('|');
+                return f.Length >= 2 && f[0].Trim() == item.Row[0] && f[1].Trim() == item.Row[1];
             });
-            if (idx >= 1) lines[idx] = newLine; else lines.Add(newLine);
+            if (idx >= 2) lines[idx] = newLine; else lines.Add(newLine);
 
             tmp = path + ".tmp";
-            File.WriteAllLines(tmp, lines, new UTF8Encoding(true));
-            File.Move(tmp, path, overwrite: true); // fails while Excel has the file open
+            File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
+            File.Move(tmp, path, overwrite: true); // fails while something holds the file open
             tmp = null;
             return true;
         }
