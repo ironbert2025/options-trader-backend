@@ -4186,6 +4186,13 @@ public class ChartPanel : Panel
               }
             : null;
 
+    // The two trend words as the header shows them right now (the calculated word or the user's "Lateral", and whether it is struck out);
+    // null while the header shows no trend. Used by TrendDayRecorder (9:29:45 initial state).
+    internal ((string Text, bool Struck) Long, (string Text, bool Struck) Short)? CurrentTrendWords() =>
+        _trendHost.Visible
+            ? ((_trendLongLabel.Text, _trendLongLabel.Struck), (_trendShortLabel.Text, _trendShortLabel.Struck))
+            : null;
+
     private string NormalHeaderText() => _mode == ChartPanelMode.Fifteen_Full
         ? $"{_symbol} — {_intervalMinutes}m RTH+Overnight"
         : $"{_symbol} — {ModeLabel(_mode)}";

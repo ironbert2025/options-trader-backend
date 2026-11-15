@@ -503,6 +503,30 @@ public class TwoPanelChartsControl : UserControl
     private bool _omWorking;
     private static int _omGeneration; // bumped by the Settings delete button so a capture already in flight does not recreate the note
 
+    // Trend CSVs (see TrendDayRecorder): from 9:29:45 to 9:30:30 ET, with live ticks, the initial state of the day is taken (once).
+    private static readonly TimeOnly TrendSnapshotAt = new(9, 29, 45);
+
+    private void TrendDayTick()
+    {
+        if (IsDisposed || _hourlyPanel == null || _rthPanel == null) return;
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        if (now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
+        var t = TimeOnly.FromDateTime(now);
+        if (t < TrendSnapshotAt || t >= new TimeOnly(9, 30, 30)) return;
+        if (!EnsurePriceActionClaim()) return;               // one control per symbol records
+        if (_lastLiveSpotPrice is not { } price) return;      // no price yet
+        if (DateTime.UtcNow - _rthPanel.LastTickUtc > LateCandleTolerance) return; // no ticks: market closed
+        if (_hourlyPanel.CurrentTrendWords() is not { } words) return;
+        var exposed = _rthPanel.GetBollingerDirection(price) != BollingerDirection.None; // outside the 15m RTH Bollinger(20,2)
+        TrendDayRecorder.TakeSnapshot(_symbol, words.Long, words.Short, exposed, TrendLog);
+    }
+
+    private void TrendLog(string message)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(() => AppendLog($"{DateTime.Now:HH:mm:ss}  {message}{Environment.NewLine}")); } catch { /* closing */ }
+    }
+
     private void OneMinuteTick()
     {
         if (!OneMinEnabled || IsDisposed || _omWorking) return;
@@ -1420,10 +1444,10 @@ public class TwoPanelChartsControl : UserControl
         btnCtHora.Click += (s, e) => SaveManualSnapshot("CTHora", "CTHora.md");
 
         var btnCt15Min = new Button { Text = "CT 15Min", Size = new Size(70, 24) };
-        btnCt15Min.Click += (s, e) => SaveManualSnapshot("CT15Min", "CT15Min.md");
+        btnCt15Min.Click += (s, e) => { SaveManualSnapshot("CT15Min", "CT15Min.md"); TrendDayRecorder.NoteStrategy(_symbol, "CT15Min", TrendLog); };
 
         var btnSalBbVol = new Button { Text = "Sal BB Vol", Size = new Size(70, 24) };
-        btnSalBbVol.Click += (s, e) => SaveManualSnapshot("SalBBVol", "SalBBVol.md");
+        btnSalBbVol.Click += (s, e) => { SaveManualSnapshot("SalBBVol", "SalBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "SalBBVol", TrendLog); };
 
         // "Stk Call"/"Stk Put" — panel 2 only. Toggle: ON captures the grid's closest 4 Call/Put
         // strikes to spot (Level 1-4) and draws them as short dashed reference lines pinned to
@@ -1919,7 +1943,7 @@ public class TwoPanelChartsControl : UserControl
 
         // 1-minute note clock (9:30-11:00 ET, see OneMinuteTick); the on/off checkbox and the delete button live in the Settings tab.
         var oneMinTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        oneMinTimer.Tick += (s, e) => OneMinuteTick();
+        oneMinTimer.Tick += (s, e) => { OneMinuteTick(); TrendDayTick(); };
         oneMinTimer.Start();
         Disposed += (s, e) => { oneMinTimer.Stop(); oneMinTimer.Dispose(); };
 
