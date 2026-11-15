@@ -141,12 +141,15 @@ internal static class SimPriceActionMarkdownWriter
         catch { return 1; }
     }
 
-    // heading: the "## Práctica #n — ..." line, only for an Open. Images go one under the other, in the order given (null = skipped).
-    public static void AppendPractice(SimPriceActionRun run, string? heading, string caption, bool closes, params string?[] imagePaths)
+    // heading: the "## Práctica #n — ..." line, only for an Open. Same layout as the 1-minute note: LEFT the charts with the options grid
+    // right below, RIGHT the external screen (any image may be missing).
+    public static void AppendPractice(SimPriceActionRun run, string? heading, string caption, bool closes, string? chartPath, string? optionsPath, string? externalPath)
     {
         var text = (heading != null ? $"{heading}\n\n" : string.Empty) + $"{caption}\n\n";
-        foreach (var p in imagePaths)
-            if (p != null) text += $"{ImageMarkdown(p)}\n\n";
+        var left = string.Join("<br>", new[] { chartPath, optionsPath }.Where(p => p != null).Select(p => ImageMarkdown(p!)));
+        if (left.Length > 0 && externalPath != null) text += $"| | |\n|---|---|\n| {left} | {ImageMarkdown(externalPath)} |\n\n";
+        else if (left.Length > 0) text += $"{left}\n\n";
+        else if (externalPath != null) text += $"{ImageMarkdown(externalPath)}\n\n";
         if (closes) text += "---\n\n";
         Append(run, text);
     }
