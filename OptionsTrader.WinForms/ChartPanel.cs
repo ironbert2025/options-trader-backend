@@ -99,7 +99,30 @@ public class ChartPanel : Panel
     // per explicit request. Hidden (Visible=false) reserves no space for the other 2 panels/modes.
     private readonly Label _targetPriceHeaderLabel;
     private FlowLayoutPanel _trendHost = null!;
-    private Label _trendLongLabel = null!, _trendDashLabel = null!, _trendShortLabel = null!;
+    private StrikeLabel _trendLongLabel = null!, _trendShortLabel = null!;
+    private Label _trendDashLabel = null!;
+    // Header trend words the user can click: 0 = automatic, 1 = struck out (white line), 2 = "Lateral"; valid for today only (TrendLabelOverrideStore).
+    private int _trendLongMode, _trendShortMode;
+    private (string Text, Color? Color)? _autoLong, _autoShort; // the last calculated words (what "automatic" shows)
+
+    private void CycleTrendLabel(bool isLong)
+    {
+        if (isLong) _trendLongMode = (_trendLongMode + 1) % 3; else _trendShortMode = (_trendShortMode + 1) % 3;
+        ApplyTrendLabels();
+        TrendLabelOverrideStore.Save(_symbol, _mode.ToString(), _trendLongMode, _trendShortMode);
+    }
+
+    private void ApplyTrendLabels()
+    {
+        static void Set(StrikeLabel label, int mode, (string Text, Color? Color)? auto)
+        {
+            if (mode == 2) { label.Text = "Lateral"; label.ForeColor = Color.Gray; label.Struck = false; return; }
+            if (auto is not { } a) { label.Struck = false; return; }
+            label.Text = a.Text; label.ForeColor = a.Color ?? Color.White; label.Struck = mode == 1;
+        }
+        Set(_trendLongLabel, _trendLongMode, _autoLong);
+        Set(_trendShortLabel, _trendShortMode, _autoShort);
+    }
     private WebView2 _webView = null!;
     private bool _closing;
 
@@ -626,9 +649,12 @@ public class ChartPanel : Panel
             Dock = DockStyle.Left, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight,
             BackColor = Color.FromArgb(19, 23, 34), Margin = Padding.Empty, Padding = new Padding(6, 0, 0, 0), Visible = false
         };
-        _trendLongLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        _trendLongLabel = new StrikeLabel { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Cursor = Cursors.Hand };
         _trendDashLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.Silver, BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Text = " - " };
-        _trendShortLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        _trendShortLabel = new StrikeLabel { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Cursor = Cursors.Hand };
+        (_trendLongMode, _trendShortMode) = TrendLabelOverrideStore.Load(symbol, mode.ToString()); // today's choice, if any
+        _trendLongLabel.Click += (s, e) => CycleTrendLabel(isLong: true);
+        _trendShortLabel.Click += (s, e) => CycleTrendLabel(isLong: false);
         _trendHost.Controls.Add(_trendLongLabel);
         _trendHost.Controls.Add(_trendDashLabel);
         _trendHost.Controls.Add(_trendShortLabel);
@@ -1710,8 +1736,8 @@ public class ChartPanel : Panel
                     }
                     else
                     {
-                        _trendLongLabel.Text = segs[0].Text; _trendLongLabel.ForeColor = segs[0].Color ?? Color.White;
-                        _trendShortLabel.Text = segs[2].Text; _trendShortLabel.ForeColor = segs[2].Color ?? Color.White;
+                        _autoLong = segs[0]; _autoShort = segs[2];
+                        ApplyTrendLabels(); // the calculated words, unless the user struck them out / set "Lateral" today
                         _trendHost.Visible = true;
                     }
                     OnTrendStateChanged?.Invoke(shortDir, longDir);
@@ -4154,9 +4180,9 @@ public class ChartPanel : Panel
         _trendHost.Visible
             ? new List<(string, Color)>
               {
-                  (_trendLongLabel.Text, _trendLongLabel.ForeColor),
+                  ((_trendLongLabel.Struck ? CombinedChartHeader.StrikeMark : string.Empty) + _trendLongLabel.Text, _trendLongLabel.ForeColor),
                   (" - ", Color.Silver),
-                  (_trendShortLabel.Text, _trendShortLabel.ForeColor)
+                  ((_trendShortLabel.Struck ? CombinedChartHeader.StrikeMark : string.Empty) + _trendShortLabel.Text, _trendShortLabel.ForeColor)
               }
             : null;
 
