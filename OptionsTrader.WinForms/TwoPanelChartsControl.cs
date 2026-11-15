@@ -653,6 +653,113 @@ public class TwoPanelChartsControl : UserControl
     private bool IsPriceActionVisible() =>
         IsHandleCreated && Visible && FindForm() is { Visible: true, WindowState: not FormWindowState.Minimized };
 
+    // ---- Practice (Hoy options grid only): click an Ask = Open of a pretend trade (that Ask turns orange), click the Bid of the SAME row =
+    // Close. Each click saves charts + options grid + external screen (one under the other) to the "_Practice.md" note of the symbol.
+    // It is not a trade: nothing reaches history, balance, Premium or Telegram. One practice at a time; the pending one lives in memory only
+    // (its Open stays in the note if the Close never comes).
+    private sealed record PracticeState(string Type, decimal Strike, decimal Ask, SimPriceActionRun Run);
+    private PracticeState? _practice;
+    private bool _practiceBusy;
+
+    private bool IsPracticeRow(string? rowType, decimal strike) =>
+        _practice is { } p && string.Equals(p.Type, rowType, StringComparison.OrdinalIgnoreCase) && p.Strike == strike;
+
+    private async void OnPracticeCellClick(int rowIndex, int columnIndex)
+    {
+        try { await HandlePracticeClickAsync(rowIndex, columnIndex); }
+        catch { _practiceBusy = false; /* a practice must never disturb the grid */ }
+    }
+
+    private async Task HandlePracticeClickAsync(int rowIndex, int columnIndex)
+    {
+        if (rowIndex < 0 || _practiceBusy || IsDisposed) return;
+        var isAsk = columnIndex == _dgvOptions.Columns["colAskLive"]!.Index;
+        var isBid = columnIndex == _dgvOptions.Columns["colBidLive"]!.Index;
+        if (!isAsk && !isBid) return;
+        var row = _dgvOptions.Rows[rowIndex];
+        if (row.Tag is not string rowType || rowType == "SEPARATOR") return;
+        if (!decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var strike)) return;
+        var type = rowType.ToUpperInvariant();
+
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        var day = DateOnly.FromDateTime(nowEt);
+
+        if (isAsk)
+        {
+            if (_practice != null) return; // one practice at a time: other Asks do nothing while one is active
+            if (!decimal.TryParse(row.Cells["colAskLive"].Value?.ToString(), out var ask) || ask <= 0m) return;
+            _practiceBusy = true;
+            try
+            {
+                var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
+                var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
+                _practice = new PracticeState(type, strike, ask, run);
+                _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
+                var (chart, grid, external) = await CapturePracticeImagesAsync(run, $"{nowEt:HHmmssfff}_open{number}");
+                var exp = _todayExpiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty;
+                var spot = _lastLiveSpotPrice is { } sp ? string.Create(inv, $" · Spot {sp:0.00}") : string.Empty;
+                SimPriceActionMarkdownWriter.AppendPractice(run,
+                    string.Create(inv, $"## Práctica #{number} — {type} {strike:0.##}{exp}"),
+                    string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}"),
+                    closes: false, chart, grid, external);
+            }
+            finally { _practiceBusy = false; }
+            return;
+        }
+
+        // Bid: closes only the practice's own row (same type + strike); anything else does nothing.
+        if (_practice is not { } p || !IsPracticeRow(type, strike)) return;
+        if (!decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid) || bid < 0m) return;
+        _practiceBusy = true;
+        try
+        {
+            _practice = null;
+            _dgvOptions.Refresh(); // orange off before the screenshot
+            var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close");
+            var diff = bid - p.Ask;
+            var pct = diff / p.Ask * 100m;
+            SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
+                string.Create(inv, $"**Close {nowEt:HH:mm:ss} ET** · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato"),
+                closes: true, chart, grid, external);
+        }
+        finally { _practiceBusy = false; }
+    }
+
+    // The 3 pictures of a practice click, same ones as the 1-minute note: the charts (panel 1 + 2), the options grid as on screen, the external screen.
+    private async Task<(string? Chart, string? Grid, string? External)> CapturePracticeImagesAsync(SimPriceActionRun run, string baseName)
+    {
+        string? chart = null, grid = null, external = null;
+        try { Directory.CreateDirectory(run.ImageFolder); } catch { return (null, null, null); }
+        try
+        {
+            if (_tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+            {
+                using var bmp = new Bitmap(tabs.Width, tabs.Height);
+                tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
+                grid = Path.Combine(run.ImageFolder, baseName + "_opts.png");
+                bmp.Save(grid, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+        catch { grid = null; }
+        try { external = ExternalScreenCapture.CaptureToFile(_symbol, Path.Combine(run.ImageFolder, baseName + "_ext.png")); }
+        catch { external = null; }
+        try
+        {
+            if (IsPriceActionVisible())
+            {
+                using var img = await CaptureCombinedChartImageAsync();
+                if (img != null)
+                {
+                    chart = Path.Combine(run.ImageFolder, baseName + ".png");
+                    img.Save(chart, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+        catch { chart = null; }
+        return (chart, grid, external);
+    }
+
     // A trade opened or closed: one entry in the RTH_PriceAction note at that moment — the same combined panel 1 + 2
     // image as the 15m candle closes, same left margin, labeled with the trade's own time and "Open" / "Close".
     // (The 3 images of the _Trades note are saved separately, untouched.) Local clock time -> Eastern.
@@ -2024,6 +2131,18 @@ public class TwoPanelChartsControl : UserControl
                 var askCol   = grid.Columns["colAskLive"]!.Index;
                 var rangeCol = grid.Columns["colRangeLive"]!.Index;
 
+                // Practice in progress (Hoy grid): the Ask of the practice's row is orange — the strike being simulated.
+                if (e.ColumnIndex == askCol && grid == _dgvOptions && row.Tag is string practiceType &&
+                    decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var practiceStrike) && IsPracticeRow(practiceType, practiceStrike))
+                {
+                    e.CellStyle.BackColor = Color.Orange;
+                    e.CellStyle.SelectionBackColor = Color.Orange;
+                    e.CellStyle.ForeColor = Color.Black;
+                    e.CellStyle.SelectionForeColor = Color.Black;
+                    e.CellStyle.Font = new Font(grid.Font, FontStyle.Bold);
+                    return;
+                }
+
                 // Per explicit request: a strike opened from THIS grid stays highlighted for the
                 // rest of the session — gray while OTM, light green while ITM — on every cell
                 // except Strike itself (which keeps its normal Call/Put color, per explicit
@@ -2302,6 +2421,9 @@ public class TwoPanelChartsControl : UserControl
             if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText)) return;
             _form1.TriggerQuoteStrikeClick(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
         };
+
+        // Ask / Bid clicks of the Hoy grid: the practice (see HandlePracticeClickAsync). Próxima does not take part.
+        _dgvOptions.CellClick += (s, e) => OnPracticeCellClick(e.RowIndex, e.ColumnIndex);
 
         // "Próxima" tab strike clicks — same idea as _dgvOptions.CellClick above, but forwards into
         // Form1.TriggerQuoteStrikeClickNext, which opens the trade with the NEXT expiration date

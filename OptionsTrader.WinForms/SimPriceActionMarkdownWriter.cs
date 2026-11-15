@@ -108,6 +108,49 @@ internal static class SimPriceActionMarkdownWriter
         };
     }
 
+    // Charts tab "practice" note ({date}_{PC}_{SYMBOL}_Practice.md): click an Ask = Open, click the Bid of the same row = Close, each with
+    // its images (charts, options grid, external screen) one below the other. A practice is NOT a trade (nothing reaches history/balance).
+    public static SimPriceActionRun CreatePracticeRun(string symbol, DateOnly day)
+    {
+        var dayStr = day.ToString("yyyy_MM_dd");
+        return new SimPriceActionRun
+        {
+            Symbol = symbol,
+            DataDate = day,
+            Started = DateTime.Now,
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_Practice.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "Practice", day.ToString("yyyyMMdd")),
+            HeaderLine = $"# {symbol} — Práctica — {day:yyyy-MM-dd}",
+            ReloadLabel = "Reinicio"
+        };
+    }
+
+    // The number of the next practice of the day = the "## Práctica" sections already in the note + 1 (survives app restarts).
+    public static int NextPracticeNumber(SimPriceActionRun run)
+    {
+        try
+        {
+            if (!File.Exists(run.MdPath)) return 1;
+            using var stream = new FileStream(run.MdPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            var count = 0;
+            for (string? line; (line = reader.ReadLine()) != null;)
+                if (line.StartsWith("## Práctica", StringComparison.Ordinal)) count++;
+            return count + 1;
+        }
+        catch { return 1; }
+    }
+
+    // heading: the "## Práctica #n — ..." line, only for an Open. Images go one under the other, in the order given (null = skipped).
+    public static void AppendPractice(SimPriceActionRun run, string? heading, string caption, bool closes, params string?[] imagePaths)
+    {
+        var text = (heading != null ? $"{heading}\n\n" : string.Empty) + $"{caption}\n\n";
+        foreach (var p in imagePaths)
+            if (p != null) text += $"{ImageMarkdown(p)}\n\n";
+        if (closes) text += "---\n\n";
+        Append(run, text);
+    }
+
     private static string ImageMarkdown(string imagePath) => $"![]({new Uri(imagePath).AbsoluteUri})";
 
     // The external-screen screenshot, when there is one, goes to the RIGHT of the combined image: a two-column table, so
