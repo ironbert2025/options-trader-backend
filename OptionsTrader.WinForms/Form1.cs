@@ -204,7 +204,9 @@ public partial class Form1 : Form
         LoadTickerButtons();
         LoadCachedAccounts();
         Load += Form1_Load;
-        StartAutoCaptureScheduler();
+        // Disabled on request (nothing deleted): the 3:55 PM pre-close capture session restarted the polling after the 11:00 AM stop.
+        // To bring it back, uncomment this call.
+        // StartAutoCaptureScheduler();
         StartIvHistorialScheduler();
         StartMarketOpenCloseSnapshotScheduler();
 
