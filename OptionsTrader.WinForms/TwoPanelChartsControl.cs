@@ -681,7 +681,7 @@ public class TwoPanelChartsControl : UserControl
     // Close. Each click saves charts + options grid + external screen (one under the other) to the "_Practice.md" note of the symbol.
     // It is not a trade: nothing reaches history, balance, Premium or Telegram. One practice at a time; the pending one lives in memory only
     // (its Open stays in the note if the Close never comes).
-    private sealed record PracticeState(string Type, decimal Strike, decimal Ask, SimPriceActionRun Run);
+    private sealed record PracticeState(string Type, decimal Strike, decimal Ask, SimPriceActionRun Run, int Number);
     private PracticeState? _practice;
     private bool _practiceBusy;
 
@@ -718,8 +718,9 @@ public class TwoPanelChartsControl : UserControl
             {
                 var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
-                _practice = new PracticeState(type, strike, ask, run);
+                _practice = new PracticeState(type, strike, ask, run, number);
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
+                await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
                 var (chart, grid, external) = await CapturePracticeImagesAsync(run, $"{nowEt:HHmmssfff}_open{number}");
                 var exp = _todayExpiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty;
                 var spot = _lastLiveSpotPrice is { } sp ? string.Create(inv, $" · Spot {sp:0.00}") : string.Empty;
@@ -740,6 +741,7 @@ public class TwoPanelChartsControl : UserControl
         {
             _practice = null;
             _dgvOptions.Refresh(); // orange off before the screenshot
+            await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number);
             var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close");
             var diff = bid - p.Ask;
             var pct = diff / p.Ask * 100m;
@@ -748,6 +750,20 @@ public class TwoPanelChartsControl : UserControl
                 closes: true, chart, grid, external);
         }
         finally { _practiceBusy = false; }
+    }
+
+    // The white rayita of a practice click: on the 15m RTH chart (panel 2) at the live spot of this moment, same drawing as a trade's open /
+    // close (the close one carries the "C"); its event also reaches the 1-minute candle window when it is open. Both rayitas of a practice
+    // share a pair id so Delete removes the pair. No strike is passed: the rayita must not touch any trade's Stk line or ΔS label.
+    private async Task MarkPracticeSpotAsync(bool isClose, string type, int number)
+    {
+        try
+        {
+            if (_rthPanel == null || _lastLiveSpotPrice is not { } spot) return;
+            await _rthPanel.MarkEntrySpotAsync(spot, null, "#ffffff", isClose, isCall: type == "CALL", pairId: $"practice-{_symbol}-{number}");
+            await Task.Delay(PriceActionPaintDelay); // let the chart paint it before the screenshots
+        }
+        catch { /* the practice goes on without the mark */ }
     }
 
     // The 3 pictures of a practice click, same ones as the 1-minute note: the charts (panel 1 + 2), the options grid as on screen, the external screen.
