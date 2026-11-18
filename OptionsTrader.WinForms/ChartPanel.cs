@@ -3529,6 +3529,7 @@ public class ChartPanel : Panel
             {
                 await _webView.CoreWebView2.ExecuteScriptAsync("configureInitialBarCount(65);");
                 await _webView.CoreWebView2.ExecuteScriptAsync("configureRthSlideWindow(65);");
+                await _webView.CoreWebView2.ExecuteScriptAsync("setHideAxisHours(true);"); // panel 2: only the date at 9:30 on the time axis (hover still shows the hour)
             }
 
             // Schwab's pricehistory only accepts period = 1,2,3,4,5,10 for periodType=day.

@@ -72,6 +72,19 @@
     },
   });
 
+  // Time-axis ticks: with hideAxisHours on (panel 2, 15m RTH only — switched on from C#), the hour ticks ("15:00") are left blank and only
+  // the day tick (the date at the first candle of each day, 9:30) stays; null = the library's default text. The crosshair's own time label
+  // does not go through this formatter, so hovering a candle still shows date AND time.
+  let hideAxisHours = false;
+  function axisTickFormatter(time, tickMarkType) {
+    return hideAxisHours && tickMarkType >= LightweightCharts.TickMarkType.Time ? '' : null;
+  }
+  function setHideAxisHours(on) {
+    hideAxisHours = !!on;
+    chart.timeScale().applyOptions({ tickMarkFormatter: axisTickFormatter });
+  }
+  chart.timeScale().applyOptions({ tickMarkFormatter: axisTickFormatter });
+
   // timeScale().timeToCoordinate(t) can THROW (not just return null) for a time that doesn't land
   // on a loaded bar/business-day boundary — confirmed live (AAPL, Daily tab: a stale saved Rect's
   // time crashed inside the library's own convertHorzItemToInternal). Every custom primitive's

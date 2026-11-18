@@ -108,6 +108,7 @@ public class SimulatedChartPanel : Panel
             else if (_mode == ChartPanelMode.Fifteen_RTH)
             {
                 await _webView.CoreWebView2.ExecuteScriptAsync("configureBollinger(20, 2);");
+                await _webView.CoreWebView2.ExecuteScriptAsync("setHideAxisHours(true);"); // panel 2: only the date at 9:30 on the time axis (hover still shows the hour)
 
                 // White markers over the current upper/lower Bollinger band values, bounded to the
                 // forming candle's width — also enabled on the live chart's own 15m RTH panel.
