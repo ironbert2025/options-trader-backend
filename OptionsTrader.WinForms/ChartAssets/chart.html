@@ -2882,13 +2882,14 @@
     // above OR below yesterday's close (prevDayCloseLinePrimitive, the red dashed "C" line) while
     // still inside THIS panel's own Bollinger Band(20,2) — re-evaluated live every tick (moves
     // in/out with the price) until the market opens, same as the premarket line itself.
-    if (rthSlideWindowBars && !potSaltoDismissed) {
-      const closePrice = prevDayCloseLinePrimitive._price;
-      const insideBB = lastBollingerUpper != null && computeBollingerExposedDirection(price) === null;
-      if (closePrice != null && insideBB && price > closePrice) showPotSaltoBanner('Pot Sal BB Vol Alza');
-      else if (closePrice != null && insideBB && price < closePrice) showPotSaltoBanner('Pot Sal BB Vol Baja');
-      else hidePotSaltoBanner();
-    }
+    // DISABLED on request (nothing deleted): the "Pot Sal BB Vol Alza/Baja" label is no longer generated. Uncomment to bring it back.
+    // if (rthSlideWindowBars && !potSaltoDismissed) {
+    //   const closePrice = prevDayCloseLinePrimitive._price;
+    //   const insideBB = lastBollingerUpper != null && computeBollingerExposedDirection(price) === null;
+    //   if (closePrice != null && insideBB && price > closePrice) showPotSaltoBanner('Pot Sal BB Vol Alza');
+    //   else if (closePrice != null && insideBB && price < closePrice) showPotSaltoBanner('Pot Sal BB Vol Baja');
+    //   else hidePotSaltoBanner();
+    // }
   }
 
   // 'above'/'below'/null — whether price has broken outside THIS panel's own Bollinger Band(20,2),
