@@ -1976,32 +1976,8 @@ public class TwoPanelChartsControl : UserControl
         // implied it was watching the hourly SMA, which was misleading. Arming from Daily still
         // relays into the live 1h panel's detection (AttachDailyMirroring below), unchanged.
 
-        // AWS/Telegram per-ticker toggles — same controls/persistence as the popup Live Chart's own
-        // chkAws/chkTelegramEvents (MultiChartForm), just reachable here too, per explicit request.
-        // AWS checked: trade opens/closes POST to the API and upload their Entry/Close screenshots
-        // to S3; unchecked, both stay local-only (SaveTradeToApiAsync/UploadScreenshotAsync already
-        // treat "AWS off" the same way they treat an unreachable API — see Form1.cs). Telegram
-        // checked: the events this app is programmed to push (Piso/Techo, T-Line, Demand/Supply
-        // Zone, auto-push, etc.) actually get sent; unchecked, none of them do — trade open/close
-        // pushes are a separate, unrelated toggle-free path. Both read/write the SAME per-symbol
-        // store (tickers.json) the popup uses, so toggling here affects that ticker everywhere.
-        var chkAws = new CheckBox
-        {
-            Text     = "AWS",
-            AutoSize = true,
-            Checked  = Form1.IsAwsEnabledFor(_symbol),
-            Margin   = new Padding(12, 4, 3, 3)
-        };
-        chkAws.CheckedChanged += (s, e) => Form1.SetAwsEnabledFor(_symbol, chkAws.Checked);
-
-        var chkTelegram = new CheckBox
-        {
-            Text     = "Telegram",
-            AutoSize = true,
-            Checked  = Form1.IsTelegramEnabledFor(_symbol),
-            Margin   = new Padding(3, 4, 3, 3)
-        };
-        chkTelegram.CheckedChanged += (s, e) => Form1.SetTelegramEnabledFor(_symbol, chkTelegram.Checked);
+        // The per-ticker "AWS" / "Telegram" checkboxes moved to Form1's Settings tab (next to Save Dumps / Quotes to CSV), per explicit
+        // request: same per-symbol store (tickers.json), see Form1.BuildAwsTelegramSettingsCheckboxes.
 
         // Polling interval (seconds) — per-symbol, default 6, per explicit request to give some
         // tickers more/less granularity than others. NumericUpDown is a textbox with built-in +/-
@@ -2090,8 +2066,6 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(TextButton);
         toolbarRight.Controls.Add(ArrowButton);
         toolbarRight.Controls.Add(chkBollingerEdges);
-        toolbarRightRow2.Controls.Add(chkAws);
-        toolbarRightRow2.Controls.Add(chkTelegram);
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnResetStk);

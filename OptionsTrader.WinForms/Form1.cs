@@ -199,6 +199,7 @@ public partial class Form1 : Form
         BuildReinvestGroup();
         BuildOneMinuteGroup();
         BuildStopPollingAt11Checkbox();
+        BuildAwsTelegramSettingsCheckboxes();
         LoadBalance();
         StartBalanceWatcher();
         LoadTickerButtons();
@@ -763,10 +764,47 @@ public partial class Form1 : Form
         }
     }
 
+    // Settings tab: the per-ticker "AWS" and "Telegram" toggles (moved here from the Charts tab), to the right of Save Dumps / Quotes to CSV.
+    // They read / write the selected ticker's flags in tickers.json (IsAwsEnabledFor / SetAwsEnabledFor, IsTelegramEnabledFor / SetTelegramEnabledFor)
+    // and are refreshed whenever the selected ticker changes.
+    private CheckBox? _chkAwsSetting, _chkTelegramSetting;
+    private bool _syncingAwsTelegram;
+
+    private void BuildAwsTelegramSettingsCheckboxes()
+    {
+        _chkAwsSetting = new CheckBox { Text = "AWS", Location = new Point(920, 118), AutoSize = true, Enabled = false };
+        _chkTelegramSetting = new CheckBox { Text = "Telegram", Location = new Point(920, 142), AutoSize = true, Enabled = false };
+        _chkAwsSetting.CheckedChanged += (s, e) =>
+        {
+            if (!_syncingAwsTelegram && _selectedTicker != null) SetAwsEnabledFor(_selectedTicker.Symbol, _chkAwsSetting.Checked);
+        };
+        _chkTelegramSetting.CheckedChanged += (s, e) =>
+        {
+            if (!_syncingAwsTelegram && _selectedTicker != null) SetTelegramEnabledFor(_selectedTicker.Symbol, _chkTelegramSetting.Checked);
+        };
+        tabSettings.Controls.Add(_chkAwsSetting);
+        tabSettings.Controls.Add(_chkTelegramSetting);
+    }
+
+    private void RefreshAwsTelegramSettingsCheckboxes()
+    {
+        if (_chkAwsSetting == null || _chkTelegramSetting == null) return;
+        _syncingAwsTelegram = true;
+        try
+        {
+            var symbol = _selectedTicker?.Symbol;
+            _chkAwsSetting.Enabled = _chkTelegramSetting.Enabled = symbol != null;
+            _chkAwsSetting.Checked = symbol != null && IsAwsEnabledFor(symbol);
+            _chkTelegramSetting.Checked = symbol != null && IsTelegramEnabledFor(symbol);
+        }
+        finally { _syncingAwsTelegram = false; }
+    }
+
     private void LoadTickerButtons()
     {
         flpTickers.Controls.Clear();
         _selectedTicker = null;
+        RefreshAwsTelegramSettingsCheckboxes();
 
         var tickers = TickerSettingsStore.Load()
             .Where(t => !string.IsNullOrWhiteSpace(t.Symbol))
@@ -1017,6 +1055,7 @@ public partial class Form1 : Form
         clicked.Font = new Font(clicked.Font, FontStyle.Bold);
 
         _selectedTicker = clicked.Tag as TickerEntry;
+        RefreshAwsTelegramSettingsCheckboxes();
         if (_isInitialTickerSelection)
         {
             _isInitialTickerSelection = false;
