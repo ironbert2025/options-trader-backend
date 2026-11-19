@@ -1730,7 +1730,7 @@ public class SimulatorForm : Form
         _simSmaWatchHasBaseline.Clear();
         _simSmaWatchLastSide.Clear();
         _simSmaWatchFiredFor.Clear();
-        EvaluateDailyBounce();
+        // EvaluateDailyBounce(); // disabled on request, like the live chart's (nothing deleted): uncomment to bring it back
         EvaluatePisoTecho();
 
         // A new day's candles are about to load — clear each chart's stuck pan/zoom from

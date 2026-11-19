@@ -3558,7 +3558,9 @@ public class ChartPanel : Panel
                 {
                     HourlyCandleStore.ReplaceDates(_symbol, aggregated);
                     aggregated = HourlyCandleStore.Load(_symbol);
-                    EvaluateDailyBounce(aggregated);
+                    // Disabled on request (nothing deleted): the daily bounce analysis ("Análisis Diario: Rebote ... en Diario" label, log line,
+                    // event-log entry). Uncomment to bring it back.
+                    // EvaluateDailyBounce(aggregated);
 
                     // "D.PM"/"BB" (Daily) — normally only recomputed on this panel's own hourly
                     // candle close (live), which never happens premarket/weekend/before the first
