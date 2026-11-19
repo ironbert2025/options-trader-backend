@@ -681,7 +681,121 @@ public class TwoPanelChartsControl : UserControl
     // Close. Each click saves charts + options grid + external screen (one under the other) to the "_Practice.md" note of the symbol.
     // It is not a trade: nothing reaches history, balance, Premium or Telegram. One practice at a time; the pending one lives in memory only
     // (its Open stays in the note if the Close never comes).
-    private sealed record PracticeState(string Type, decimal Strike, decimal Ask, SimPriceActionRun Run, int Number);
+    private sealed class PracticeState
+    {
+        public required string Type { get; init; }
+        public required decimal Strike { get; init; }
+        public required decimal Ask { get; init; }          // entry Ask (the Ask clicked)
+        public required decimal EntryBid { get; init; }     // the row's Bid at that moment
+        public required SimPriceActionRun Run { get; init; }
+        public required int Number { get; init; }
+        public decimal? CurrentBid, CurrentPct, MinPct, MaxPct; // live: refreshed with every options-grid update
+    }
+
+    // PnL% of the pretend position, same formula as a trade ((Bid - entry Ask) / entry Ask), and the Min / Max with the trades-grid rule:
+    // Min only keeps negative values, Max only positive ones.
+    private static void ApplyPracticeBid(PracticeState p, decimal bid)
+    {
+        p.CurrentBid = bid;
+        var pct = p.Ask > 0m ? Math.Round((bid - p.Ask) / p.Ask * 100m, 1) : 0m;
+        p.CurrentPct = pct;
+        if (pct < 0m && (p.MinPct == null || pct < p.MinPct)) p.MinPct = pct;
+        if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
+    }
+
+    // Called after every options-grid refresh: the practice row's current Bid -> C_Bid, PnL%, Min / Max; refreshes the tooltip if it is showing.
+    private void UpdatePracticeStats()
+    {
+        if (_practice is not { } p) return;
+        foreach (DataGridViewRow row in _dgvOptions.Rows)
+        {
+            if (row.Tag is string t && string.Equals(t, p.Type, StringComparison.OrdinalIgnoreCase) &&
+                decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var k) && k == p.Strike)
+            {
+                if (decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid)) ApplyPracticeBid(p, bid);
+                break; // the row is not shown right now: the last values stay
+            }
+        }
+        if (_practiceTipShown) ShowPracticeTip();
+    }
+
+    // ---- Tooltip over the orange Ask: 3 colored lines (owner-drawn, a normal tooltip has one color). Dark background so orange / green / red read well.
+    private ToolTip? _practiceTip;
+    private bool _practiceTipShown;
+    private static readonly Font PracticeTipFont = new("Segoe UI", 9f);
+
+    private List<List<(string Text, Color Color)>> PracticeTipLines()
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var p = _practice!;
+        string Money(decimal v) => v.ToString("0.00", inv);
+        string Pct(decimal v) => (v > 0m ? "+" : string.Empty) + v.ToString("0.0", inv) + "%";
+        Color PctColor(decimal v) => v > 0m ? Color.LimeGreen : v < 0m ? Color.Tomato : Color.White;
+        var gray = Color.Silver;
+        var cur = p.CurrentBid ?? p.EntryBid;
+        var pct = p.CurrentPct ?? 0m;
+        return new List<List<(string Text, Color Color)>>
+        {
+            new() { ("Bid ", gray), (Money(p.EntryBid), Color.White), ("   Ask ", gray), (Money(p.Ask), Color.White) },
+            new() { ("C_Bid ", Color.Orange), (Money(cur), Color.Orange), ("   PnL% ", gray), (Pct(pct), PctColor(pct)) },
+            new() { ("(Min ", gray), (p.MinPct is { } mn ? Pct(mn) : "—", Color.Tomato), (", Max ", gray), (p.MaxPct is { } mx ? Pct(mx) : "—", Color.LimeGreen), (")", gray) }
+        };
+    }
+
+    private void EnsurePracticeTip()
+    {
+        if (_practiceTip != null) return;
+        _practiceTip = new ToolTip { OwnerDraw = true, ShowAlways = true };
+        _practiceTip.Popup += (s, e) =>
+        {
+            if (_practice == null) return;
+            var lines = PracticeTipLines();
+            var width = 0;
+            foreach (var line in lines)
+                width = Math.Max(width, line.Sum(seg => TextRenderer.MeasureText(seg.Text, PracticeTipFont, Size.Empty, TextFormatFlags.NoPadding).Width));
+            e.ToolTipSize = new Size(width + 16, lines.Count * (PracticeTipFont.Height + 2) + 10);
+        };
+        _practiceTip.Draw += (s, e) =>
+        {
+            using (var back = new SolidBrush(Color.FromArgb(19, 23, 34))) e.Graphics.FillRectangle(back, e.Bounds);
+            using (var border = new Pen(Color.FromArgb(70, 76, 92))) e.Graphics.DrawRectangle(border, 0, 0, e.Bounds.Width - 1, e.Bounds.Height - 1);
+            if (_practice == null) return;
+            var y = 5;
+            foreach (var line in PracticeTipLines())
+            {
+                var x = 8;
+                foreach (var (text, color) in line)
+                {
+                    TextRenderer.DrawText(e.Graphics, text, PracticeTipFont, new Point(x, y), color, TextFormatFlags.NoPadding);
+                    x += TextRenderer.MeasureText(text, PracticeTipFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                }
+                y += PracticeTipFont.Height + 2;
+            }
+        };
+        Disposed += (s, e) => _practiceTip?.Dispose();
+    }
+
+    private void ShowPracticeTip()
+    {
+        if (_practice == null) { HidePracticeTip(); return; }
+        EnsurePracticeTip();
+        var pt = _dgvOptions.PointToClient(Cursor.Position);
+        _practiceTip!.Show("practice", _dgvOptions, pt.X + 16, pt.Y + 20);
+        _practiceTipShown = true;
+    }
+
+    private void HidePracticeTip()
+    {
+        _practiceTipShown = false;
+        _practiceTip?.Hide(_dgvOptions);
+    }
+
+    private bool IsPracticeAskCell(int rowIndex, int columnIndex)
+    {
+        if (_practice == null || rowIndex < 0 || columnIndex != _dgvOptions.Columns["colAskLive"]!.Index) return false;
+        var row = _dgvOptions.Rows[rowIndex];
+        return row.Tag is string t && decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var k) && IsPracticeRow(t, k);
+    }
     private PracticeState? _practice;
     private bool _practiceBusy;
 
@@ -718,7 +832,9 @@ public class TwoPanelChartsControl : UserControl
             {
                 var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
-                _practice = new PracticeState(type, strike, ask, run, number);
+                decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
+                _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number };
+                ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
                 var (chart, grid, external) = await CapturePracticeImagesAsync(run, $"{nowEt:HHmmssfff}_open{number}");
@@ -740,6 +856,7 @@ public class TwoPanelChartsControl : UserControl
         try
         {
             _practice = null;
+            HidePracticeTip();
             _dgvOptions.Refresh(); // orange off before the screenshot
             await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number);
             var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close");
@@ -2406,6 +2523,7 @@ public class TwoPanelChartsControl : UserControl
                 Form1.PopulateSingleSideOptionsGrid(
                     _dgvOptions, snapshot.Value.AllQuotes, snapshot.Value.OtmCalls, snapshot.Value.OtmPuts, snapshot.Value.Ticker,
                     shownToday);
+                UpdatePracticeStats(); // the practice's C_Bid / PnL% / Min / Max follow this refresh
 
                 // "Próxima" tab: only present while Form1 itself shows the next-expiration chain
                 // (mirrors chkHideNextExpDate) — added/removed here instead of once at startup so
@@ -2464,6 +2582,10 @@ public class TwoPanelChartsControl : UserControl
 
         // Ask / Bid clicks of the Hoy grid: the practice (see HandlePracticeClickAsync). Próxima does not take part.
         _dgvOptions.CellClick += (s, e) => OnPracticeCellClick(e.RowIndex, e.ColumnIndex);
+        // Hovering the orange Ask of the active practice shows its tooltip (entry Bid/Ask, C_Bid, PnL%, Min/Max).
+        _dgvOptions.CellMouseEnter += (s, e) => { if (IsPracticeAskCell(e.RowIndex, e.ColumnIndex)) ShowPracticeTip(); };
+        _dgvOptions.CellMouseLeave += (s, e) => HidePracticeTip();
+        _dgvOptions.MouseLeave += (s, e) => HidePracticeTip();
 
         // "Próxima" tab strike clicks — same idea as _dgvOptions.CellClick above, but forwards into
         // Form1.TriggerQuoteStrikeClickNext, which opens the trade with the NEXT expiration date
