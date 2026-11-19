@@ -689,6 +689,7 @@ public class TwoPanelChartsControl : UserControl
         public required decimal EntryBid { get; init; }     // the row's Bid at that moment
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
+        public DateTime OpenedUtc { get; init; } = DateTime.UtcNow; // the first click, for the Duration written at the Close
         public decimal? CurrentBid, CurrentPct, MinPct, MaxPct; // live: refreshed with every options-grid update
     }
 
@@ -863,7 +864,8 @@ public class TwoPanelChartsControl : UserControl
             var diff = bid - p.Ask;
             var pct = diff / p.Ask * 100m;
             SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
-                string.Create(inv, $"**Close {nowEt:HH:mm:ss} ET** · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato"),
+                string.Create(inv, $"**Close {nowEt:HH:mm:ss} ET** · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                    $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}", // same hh:mm:ss as a trade's Duration
                 closes: true, chart, grid, external);
         }
         finally { _practiceBusy = false; }
