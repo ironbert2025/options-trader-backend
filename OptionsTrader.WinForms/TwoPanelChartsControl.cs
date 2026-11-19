@@ -717,7 +717,18 @@ public class TwoPanelChartsControl : UserControl
                 break; // the row is not shown right now: the last values stay
             }
         }
-        if (_practiceTipShown) ShowPracticeTip();
+        ReevaluatePracticeTip(refreshContent: true); // the grid was just rebuilt: whatever is under the mouse now decides
+    }
+
+    // Shows / refreshes / hides the tooltip according to the cell under the mouse right now.
+    private void ReevaluatePracticeTip(bool refreshContent)
+    {
+        if (_practice == null || !_dgvOptions.IsHandleCreated || !_dgvOptions.Visible) { HidePracticeTip(); return; }
+        var pt = _dgvOptions.PointToClient(Cursor.Position);
+        var hit = _dgvOptions.HitTest(pt.X, pt.Y);
+        var over = hit.Type == DataGridViewHitTestType.Cell && IsPracticeAskCell(hit.RowIndex, hit.ColumnIndex);
+        if (!over) { if (_practiceTipShown) HidePracticeTip(); return; }
+        if (!_practiceTipShown || refreshContent) ShowPracticeTip();
     }
 
     // ---- Tooltip over the orange Ask: 3 colored lines (owner-drawn, a normal tooltip has one color). Dark background so orange / green / red read well.
@@ -781,7 +792,7 @@ public class TwoPanelChartsControl : UserControl
         if (_practice == null) { HidePracticeTip(); return; }
         EnsurePracticeTip();
         var pt = _dgvOptions.PointToClient(Cursor.Position);
-        _practiceTip!.Show("practice", _dgvOptions, pt.X + 16, pt.Y + 20);
+        _practiceTip!.Show("practice", _dgvOptions, pt.X + 16, pt.Y + 20, 30000); // long duration: it is hidden by us (leaving the cell) or refreshed
         _practiceTipShown = true;
     }
 
@@ -838,6 +849,7 @@ public class TwoPanelChartsControl : UserControl
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
+                ReevaluatePracticeTip(refreshContent: true); // the mouse is already over that Ask: show the tooltip now
                 var (chart, grid, external) = await CapturePracticeImagesAsync(run, $"{nowEt:HHmmssfff}_open{number}");
                 var exp = _todayExpiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty;
                 var spot = _lastLiveSpotPrice is { } sp ? string.Create(inv, $" · Spot {sp:0.00}") : string.Empty;
@@ -2559,8 +2571,9 @@ public class TwoPanelChartsControl : UserControl
         // Ask / Bid clicks of the Hoy grid: the practice (see HandlePracticeClickAsync). Próxima does not take part.
         _dgvOptions.CellClick += (s, e) => OnPracticeCellClick(e.RowIndex, e.ColumnIndex);
         // Hovering the orange Ask of the active practice shows its tooltip (entry Bid/Ask, C_Bid, PnL%, Min/Max).
-        _dgvOptions.CellMouseEnter += (s, e) => { if (IsPracticeAskCell(e.RowIndex, e.ColumnIndex)) ShowPracticeTip(); };
-        _dgvOptions.CellMouseLeave += (s, e) => HidePracticeTip();
+        // Driven by a hit test on the mouse position (mouse move, grid refresh, the Ask click itself) — NOT by CellMouseEnter / CellMouseLeave:
+        // the grid is cleared and rebuilt on every refresh, so those events are lost / fire at the wrong time.
+        _dgvOptions.MouseMove += (s, e) => { if (_practice != null) ReevaluatePracticeTip(refreshContent: false); };
         _dgvOptions.MouseLeave += (s, e) => HidePracticeTip();
 
         // "Próxima" tab strike clicks — same idea as _dgvOptions.CellClick above, but forwards into
