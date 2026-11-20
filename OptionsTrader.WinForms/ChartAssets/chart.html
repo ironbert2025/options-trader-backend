@@ -2700,6 +2700,16 @@
                     ctx.restore();
                   }
 
+                  // Open rayita: the type of the position — "C" (Call, green) or "P" (Put, red), just LEFT of the line's left end, centered on
+                  // the line. (Every call that opens a trade passes isCall; the Close keeps its own white "C" on the right, below.)
+                  if (!l.isClose) {
+                    ctx.fillStyle = l.isCall ? '#00e676' : '#ff5252';
+                    ctx.font = `bold ${9 * scope.verticalPixelRatio}px sans-serif`;
+                    ctx.textAlign = 'right';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(l.isCall ? 'C' : 'P', x1 - 2 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+                  }
+
                   // "C" (close) marker — per explicit request, only on the CLOSE line, never the
                   // open one. Sits just past the line's right end: above for a Call, below for a
                   // Put, same "C" glyph convention PrevDayCloseLinePrimitive already uses.

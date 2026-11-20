@@ -1336,7 +1336,8 @@ public class ChartPanel : Panel
         var openTrades = OpenTradesStore.Load().Where(t => t.Symbol == _symbol && t.EntrySpotPrice > 0m
             && !DeletedEntryMarkersStore.IsDeleted(_symbol, t.EntrySpotPrice, DateOnly.FromDateTime(t.EntryTime)));
         foreach (var trade in openTrades)
-            await MarkEntrySpotAsync(trade.EntrySpotPrice, trade.EntryTime, trade.EntrySpotColor, pairId: trade.EntryTime.Ticks.ToString(),
+            await MarkEntrySpotAsync(trade.EntrySpotPrice, trade.EntryTime, trade.EntrySpotColor,
+                isCall: string.Equals(trade.OptionType, "CALL", StringComparison.OrdinalIgnoreCase), pairId: trade.EntryTime.Ticks.ToString(),
                 strike: decimal.TryParse(trade.StrikePrice, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var replayStrike) ? replayStrike : null);
     }
 

@@ -2546,8 +2546,9 @@ public class SimulatorForm : Form
         // (MultiChartForm.MarkEntrySpotOnOvernightChartAsync — originally panel 3 only, panel 2
         // added later; the simulator hadn't been kept in sync).
         var entrySpot = CurrentTickSpot(step);
-        _ = _rthChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
-        _ = _fullChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
+        var openIsCall = rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase);
+        _ = _rthChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, isCall: openIsCall, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
+        _ = _fullChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, isCall: openIsCall, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
 
         // Same log message shape as Form1.RecordEntryAsync's live log lines.
         var nowStr = EasternTime(step.Time).ToString("HH:mm:ss");
