@@ -729,12 +729,12 @@ public class TwoPanelChartsControl : UserControl
         var over = hit.Type == DataGridViewHitTestType.Cell && IsPracticeAskCell(hit.RowIndex, hit.ColumnIndex);
         if (!over) { if (_practiceTipShown) HidePracticeTip(); return; }
         if (!_practiceTipShown || refreshContent) ShowPracticeTip();
+        else _practiceTip?.PlaceNear(Cursor.Position); // already showing: just follow the cursor
     }
 
     // ---- Tooltip over the orange Ask: 3 colored lines (owner-drawn, a normal tooltip has one color). Dark background so orange / green / red read well.
-    private ToolTip? _practiceTip;
+    private PracticeTipPopup? _practiceTip;
     private bool _practiceTipShown;
-    private static readonly Font PracticeTipFont = new("Segoe UI", 9f);
 
     private List<List<(string Text, Color Color)>> PracticeTipLines()
     {
@@ -754,52 +754,29 @@ public class TwoPanelChartsControl : UserControl
         };
     }
 
-    private void EnsurePracticeTip()
-    {
-        if (_practiceTip != null) return;
-        _practiceTip = new ToolTip { OwnerDraw = true, ShowAlways = true };
-        _practiceTip.Popup += (s, e) =>
-        {
-            if (_practice == null) return;
-            var lines = PracticeTipLines();
-            var width = 0;
-            foreach (var line in lines)
-                width = Math.Max(width, line.Sum(seg => TextRenderer.MeasureText(seg.Text, PracticeTipFont, Size.Empty, TextFormatFlags.NoPadding).Width));
-            e.ToolTipSize = new Size(width + 16, lines.Count * (PracticeTipFont.Height + 2) + 10);
-        };
-        _practiceTip.Draw += (s, e) =>
-        {
-            using (var back = new SolidBrush(Color.FromArgb(19, 23, 34))) e.Graphics.FillRectangle(back, e.Bounds);
-            using (var border = new Pen(Color.FromArgb(70, 76, 92))) e.Graphics.DrawRectangle(border, 0, 0, e.Bounds.Width - 1, e.Bounds.Height - 1);
-            if (_practice == null) return;
-            var y = 5;
-            foreach (var line in PracticeTipLines())
-            {
-                var x = 8;
-                foreach (var (text, color) in line)
-                {
-                    TextRenderer.DrawText(e.Graphics, text, PracticeTipFont, new Point(x, y), color, TextFormatFlags.NoPadding);
-                    x += TextRenderer.MeasureText(text, PracticeTipFont, Size.Empty, TextFormatFlags.NoPadding).Width;
-                }
-                y += PracticeTipFont.Height + 2;
-            }
-        };
-        Disposed += (s, e) => _practiceTip?.Dispose();
-    }
-
+    // A small borderless window drawn by hand (see PracticeTipPopup) — shown next to the cursor while it is over the practice's orange Ask.
     private void ShowPracticeTip()
     {
         if (_practice == null) { HidePracticeTip(); return; }
-        EnsurePracticeTip();
-        var pt = _dgvOptions.PointToClient(Cursor.Position);
-        _practiceTip!.Show("practice", _dgvOptions, pt.X + 16, pt.Y + 20, 30000); // long duration: it is hidden by us (leaving the cell) or refreshed
+        if (_practiceTip == null)
+        {
+            _practiceTip = new PracticeTipPopup();
+            Disposed += (s, e) => _practiceTip?.Dispose();
+        }
+        _practiceTip.SetLines(PracticeTipLines());
+        _practiceTip.PlaceNear(Cursor.Position);
+        if (!_practiceTip.Visible)
+        {
+            if (FindForm() is { } owner) _practiceTip.Show(owner); // owned: stays above this window, hides with it
+            else _practiceTip.Show();
+        }
         _practiceTipShown = true;
     }
 
     private void HidePracticeTip()
     {
         _practiceTipShown = false;
-        _practiceTip?.Hide(_dgvOptions);
+        if (_practiceTip is { Visible: true }) _practiceTip.Hide();
     }
 
     private bool IsPracticeAskCell(int rowIndex, int columnIndex)
