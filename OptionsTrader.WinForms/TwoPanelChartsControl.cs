@@ -1140,11 +1140,19 @@ public class TwoPanelChartsControl : UserControl
     // same split-button convention as HLineButton/TextButton above.
     public Button ArrowButton { get; }
 
+    // The Stk Call / Stk Put / Reset Stk buttons and the ΔSpot textbox (see the constructor's stkControlsInToolbar).
+    public Button StkCallButton { get; private set; } = null!;
+    public Button StkPutButton { get; private set; } = null!;
+    public Button ResetStkButton { get; private set; } = null!;
+    public TextBox DeltaSpotTextBox => _txtDeltaSpot!;
+
     // Fired after this control's own T-Line/H-Line-style "Text" tool disarms itself on whichever
     // of panel 1/2 didn't place the text — MultiChartForm subscribes to also disarm panel 3.
     public event Action<ChartPanel?>? OnTextPlaced;
 
-    public TwoPanelChartsControl(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, Form1 form1)
+    // stkControlsInToolbar: true (default, the popup Live Chart window) keeps "Stk Call" / "Stk Put" / "Reset Stk" and the ΔSpot textbox in this control's
+    // toolbars. Form1's Charts tab passes false: the controls are still created (and wired) here, but it puts them in its Settings tab instead.
+    public TwoPanelChartsControl(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, Form1 form1, bool stkControlsInToolbar = true)
     {
         _symbol        = symbol;
         _historyClient = historyClient;
@@ -2084,8 +2092,12 @@ public class TwoPanelChartsControl : UserControl
         toolbarLeftRow2.Controls.Add(btnCtHora);
         toolbarLeftRow2.Controls.Add(btnCt15Min);
         toolbarLeftRow2.Controls.Add(btnSalBbVol);
-        toolbarLeftRow2.Controls.Add(btnStkCall);
-        toolbarLeftRow2.Controls.Add(btnStkPut);
+        StkCallButton = btnStkCall; StkPutButton = btnStkPut; ResetStkButton = btnResetStk;
+        if (stkControlsInToolbar)
+        {
+            toolbarLeftRow2.Controls.Add(btnStkCall);
+            toolbarLeftRow2.Controls.Add(btnStkPut);
+        }
         // Tighter spacing (1px instead of the default 3px per side) so all six, Stk Put included, fit.
         foreach (Control c in toolbarLeftRow2.Controls) c.Margin = new Padding(1, 3, 1, 3);
         toolbarLeft.Controls.Add(chkDayDividers);
@@ -2107,8 +2119,11 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(chkBollingerEdges);
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
-        toolbarRightRow2.Controls.Add(btnResetStk);
-        toolbarRightRow2.Controls.Add(_txtDeltaSpot);
+        if (stkControlsInToolbar)
+        {
+            toolbarRightRow2.Controls.Add(btnResetStk);
+            toolbarRightRow2.Controls.Add(_txtDeltaSpot);
+        }
         toolbarRightRow2.Controls.Add(lblRthLiveTick);
 
         // Wraps the toolbar row + its Text-tool note box together so their relative order (toolbar

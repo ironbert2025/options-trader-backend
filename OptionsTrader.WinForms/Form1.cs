@@ -200,6 +200,7 @@ public partial class Form1 : Form
         BuildOneMinuteGroup();
         BuildStopPollingAt11Checkbox();
         BuildAwsTelegramSettingsCheckboxes();
+        BuildStkSettingsGroup();
         LoadBalance();
         StartBalanceWatcher();
         LoadTickerButtons();
@@ -762,6 +763,56 @@ public partial class Form1 : Form
             else
                 dgvTickers.Rows.Add(string.Empty, string.Empty, string.Empty, string.Empty);
         }
+    }
+
+    // Settings tab: "Stk Call" / "Stk Put" / "Reset Stk" and the ΔSpot textbox, moved here from the Charts tab (which no longer shows them), per explicit
+    // request. They are still created and wired by the Charts tab's control (TwoPanelChartsControl); this group only hosts them while that control is
+    // connected, and shows a hint otherwise.
+    private GroupBox? _grpStk;
+    private Label? _lblStkHint;
+    private Label? _lblDeltaSpot;
+    private TwoPanelChartsControl? _stkOwner;
+
+    private void BuildStkSettingsGroup()
+    {
+        _grpStk = new GroupBox { Text = "Stk / ΔSpot (Charts)", Location = new Point(525, 345), Size = new Size(265, 100) };
+        _lblStkHint = new Label { Text = "Available once the Charts tab is connected.", Location = new Point(10, 24), AutoSize = true, ForeColor = Color.DimGray };
+        _lblDeltaSpot = new Label { Text = "ΔSpot", Location = new Point(10, 64), AutoSize = true, Visible = false };
+        _grpStk.Controls.Add(_lblStkHint);
+        _grpStk.Controls.Add(_lblDeltaSpot);
+        tabSettings.Controls.Add(_grpStk);
+    }
+
+    private void AttachStkControls(TwoPanelChartsControl charts)
+    {
+        if (_grpStk == null) return;
+        DetachStkControls();
+        _stkOwner = charts;
+        charts.StkCallButton.Location = new Point(10, 24);
+        charts.StkPutButton.Location = new Point(72, 24);
+        charts.ResetStkButton.Location = new Point(134, 24);
+        charts.DeltaSpotTextBox.Location = new Point(58, 61);
+        foreach (Control c in new Control[] { charts.StkCallButton, charts.StkPutButton, charts.ResetStkButton, charts.DeltaSpotTextBox })
+        {
+            c.Margin = Padding.Empty;
+            _grpStk.Controls.Add(c);
+        }
+        _lblStkHint!.Visible = false;
+        _lblDeltaSpot!.Visible = true;
+    }
+
+    // The Charts tab was disconnected: its four controls go away with it (they are not children of the disposed control).
+    private void DetachStkControls()
+    {
+        if (_grpStk == null || _stkOwner == null) return;
+        foreach (Control c in new Control[] { _stkOwner.StkCallButton, _stkOwner.StkPutButton, _stkOwner.ResetStkButton, _stkOwner.DeltaSpotTextBox })
+        {
+            _grpStk.Controls.Remove(c);
+            c.Dispose();
+        }
+        _stkOwner = null;
+        _lblStkHint!.Visible = true;
+        _lblDeltaSpot!.Visible = false;
     }
 
     // Settings tab: the per-ticker "AWS" and "Telegram" toggles (moved here from the Charts tab), to the right of Save Dumps / Quotes to CSV.
@@ -3694,6 +3745,7 @@ public partial class Form1 : Form
         // the button (auto-connect above only fires while _chartsTabForm is still null).
         if (_chartsTabForm != null)
         {
+            DetachStkControls();
             _chartsHost!.Controls.Remove(_chartsTabForm);
             _chartsTabForm.Dispose();
             _chartsTabForm = null;
@@ -3729,12 +3781,13 @@ public partial class Form1 : Form
         try
         {
             var symbol = _selectedTicker.Symbol;
-            var chartsControl = new TwoPanelChartsControl(symbol, _historyClient!, _liveFeed!, this)
+            var chartsControl = new TwoPanelChartsControl(symbol, _historyClient!, _liveFeed!, this, stkControlsInToolbar: false)
             {
                 Dock = DockStyle.Fill
             };
             _chartsTabForm = chartsControl;
             _chartsHost!.Controls.Add(chartsControl);
+            AttachStkControls(chartsControl); // Stk Call / Stk Put / Reset Stk / ΔSpot live in the Settings tab
 
             // Currently-open trades (Real/Demo/Simulation) for this symbol never got their
             // strike/entry-spot markers drawn on THIS control — RecordEntryAsync only draws them
