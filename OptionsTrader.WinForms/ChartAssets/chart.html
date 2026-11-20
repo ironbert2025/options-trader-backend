@@ -4657,6 +4657,7 @@
     paneViews() {
       const self = this;
       return [{
+        zOrder() { return 'bottom'; }, // behind the candles and lines, so a darker gray does not dull them
         renderer() {
           return {
             draw(target) {
@@ -4684,7 +4685,7 @@
                   }
                   if (!started) return;
                   ctx.closePath();
-                  ctx.fillStyle = 'rgba(150, 150, 150, 0.12)';
+                  ctx.fillStyle = 'rgba(150, 150, 150, 0.26)'; // was 0.12: grayer, so inside vs outside the bands contrasts better
                   ctx.fill();
                 });
               } catch { /* never let a draw failure kill the pane's render loop */ }
