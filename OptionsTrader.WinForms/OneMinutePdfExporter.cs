@@ -24,7 +24,32 @@ internal static class OneMinutePdfExporter
 
     private static System.Windows.Forms.Timer? _timer;
     private static bool _busy;
-    private static readonly HashSet<string> Failed = new(StringComparer.OrdinalIgnoreCase); // not retried until the next app start
+    // Notes whose export failed: tried again 10 minutes later, up to 3 attempts in total; after that not until the next app start.
+    private const int MaxAttempts = 3;
+    private static readonly TimeSpan RetryEvery = TimeSpan.FromMinutes(10);
+    private static readonly Dictionary<string, (int Attempts, DateTime NextTryUtc)> Failures = new(StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsWaitingForRetry(string md) =>
+        Failures.TryGetValue(md, out var f) && (f.Attempts >= MaxAttempts || DateTime.UtcNow < f.NextTryUtc);
+
+    // Every attempt and every error of this exporter, one line each (several instances write to the same file, hence the PID).
+    private const string LogPath = @"C:\OptionsData\EventLog\onemin_pdf.log";
+    private static readonly object LogGate = new();
+
+    private static void Log(string message)
+    {
+        try
+        {
+            lock (LogGate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+                using var stream = new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                using var writer = new StreamWriter(stream);
+                writer.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] pid {Environment.ProcessId}: {message}");
+            }
+        }
+        catch { /* the log must never disturb the app */ }
+    }
 
     public static void Start()
     {
@@ -36,7 +61,7 @@ internal static class OneMinutePdfExporter
             if (_busy) return;
             _busy = true;
             try { await RunPassAsync(); }
-            catch { /* best-effort, never disturbs the app */ }
+            catch (Exception ex) { Log($"pass failed: {ex}"); /* best-effort, never disturbs the app */ }
             finally { _busy = false; }
         };
         _timer.Start();
@@ -97,9 +122,10 @@ internal static class OneMinutePdfExporter
             var folder = Path.Combine(VaultFolder, day.ToString("yyyy_MM_dd"));
             if (!Directory.Exists(folder)) continue;
             foreach (var md in Directory.GetFiles(folder, "*_RTH_1Min.md"))
-                if (!File.Exists(Path.ChangeExtension(md, ".pdf")) && !Failed.Contains(md)) pending.Add(md);
+                if (!File.Exists(Path.ChangeExtension(md, ".pdf")) && !IsWaitingForRetry(md)) pending.Add(md);
         }
         if (pending.Count == 0) return;
+        Log($"pass: {pending.Count} note(s) without PDF: {string.Join(", ", pending.Select(Path.GetFileName))}");
 
         using var host = new PrintHost();
         foreach (var md in pending) // one after the other, never in parallel: the market is still running
@@ -112,9 +138,20 @@ internal static class OneMinutePdfExporter
                 if (File.Exists(lockPath) && DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath) > TimeSpan.FromMinutes(15)) File.Delete(lockPath);
                 claim = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
             }
-            catch { continue; } // another instance is on it
-            try { await ExportAsync(host, md, pdf); }
-            catch { Failed.Add(md); }
+            catch (Exception ex) { Log($"{Path.GetFileName(md)}: not started (lock held by another instance, or the lock could not be created): {ex.GetType().Name}: {ex.Message}"); continue; }
+            var started = DateTime.UtcNow;
+            try
+            {
+                await ExportAsync(host, md, pdf);
+                Failures.Remove(md);
+                Log($"{Path.GetFileName(md)}: PDF made in {(DateTime.UtcNow - started).TotalSeconds:F1}s ({new FileInfo(pdf).Length:N0} bytes)");
+            }
+            catch (Exception ex)
+            {
+                var attempts = (Failures.TryGetValue(md, out var prev) ? prev.Attempts : 0) + 1;
+                Failures[md] = (attempts, DateTime.UtcNow + RetryEvery);
+                Log($"{Path.GetFileName(md)}: FAILED (attempt {attempts} of {MaxAttempts}{(attempts < MaxAttempts ? ", retry in 10 min" : ", giving up until the next app start")}): {ex}");
+            }
             finally { claim.Dispose(); }
         }
     }
