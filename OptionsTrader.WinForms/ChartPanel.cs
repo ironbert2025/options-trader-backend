@@ -780,12 +780,17 @@ public class ChartPanel : Panel
     // Toggles DZ/SZ drawing mode on/off. While on, every pair of clicks on this panel's chart
     // draws a new demand (green) + supply (red) line pair — keeps going until toggled off.
     // Called from the "DZ/SZ" toolbar button in MultiChartForm. Returns the new on/off state.
-    public async Task<bool> ToggleDzSzModeAsync()
+    // discardIncomplete: when this turns it OFF with a pair half drawn, the lone first line is removed (used by the Charts tab's auto-disarm).
+    public async Task<bool> ToggleDzSzModeAsync(bool discardIncomplete = false)
     {
         if (_webView.CoreWebView2 == null) return false;
-        var result = await _webView.CoreWebView2.ExecuteScriptAsync("toggleDzSz();");
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync(discardIncomplete ? "toggleDzSz(true);" : "toggleDzSz();");
+        if (discardIncomplete && result != "true") _dzSzPendingPrices.Clear(); // turned off: a lone first line was discarded, so it no longer waits for a pair
         return result == "true";
     }
+
+    // Fires every time a DZ/SZ line is drawn on this panel (each click of the tool) — the Charts tab restarts its 15 s auto-disarm with it.
+    public event Action? OnZoneLineDrawnEvent;
 
     // "Stk Call"/"Stk Put" toolbar buttons (TwoPanelChartsControl, panel 2 only) — up to 4 short
     // dashed reference lines pinned to the right edge, at strike prices captured once at click
@@ -1784,6 +1789,7 @@ public class ChartPanel : Panel
                 }
                 case "dzsz":
                 {
+                    OnZoneLineDrawnEvent?.Invoke(); // the Charts tab restarts its 15 s auto-disarm countdown
                     var dzPrice = root.GetProperty("price").GetDecimal();
                     _dzSzPendingPrices.Add(dzPrice);
                     if (_dzSzPendingPrices.Count == 2)

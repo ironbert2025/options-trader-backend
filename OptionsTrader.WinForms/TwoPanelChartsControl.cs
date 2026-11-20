@@ -2008,11 +2008,31 @@ public class TwoPanelChartsControl : UserControl
         // pair, until the button is pressed again. A line is selected with a click and removed with Delete (its pair goes with it). Session-only, like the
         // Simulator's and the popup's.
         var btnDzSz = new TwoColorButton(("DZ", Color.Green), ("/", Color.DimGray), ("SZ", Color.Red)) { Size = new Size(60, 24) }; // "DZ" green, "SZ" red
+        // Like the Arrow button: it stays armed for pair after pair, but turns itself off after 15 s without a new line (the countdown restarts with every
+        // line drawn). If that happens with a pair half drawn, the lone first line is discarded so the next zones still pair up correctly.
+        var dzSzOn = false;
+        var dzSzAutoDisarmTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+        dzSzAutoDisarmTimer.Tick += async (s, e) =>
+        {
+            dzSzAutoDisarmTimer.Stop();
+            if (!dzSzOn || rthPanel == null) return;
+            dzSzOn = await rthPanel.ToggleDzSzModeAsync(discardIncomplete: true);
+            btnDzSz.BackColor = dzSzOn ? Color.LightGreen : SystemColors.Control;
+        };
+        Disposed += (s, e) => dzSzAutoDisarmTimer.Dispose();
+        if (rthPanel != null)
+            rthPanel.OnZoneLineDrawnEvent += () =>
+            {
+                if (!dzSzOn) return;
+                dzSzAutoDisarmTimer.Stop();
+                dzSzAutoDisarmTimer.Start();
+            };
         btnDzSz.Click += async (s, e) =>
         {
             if (rthPanel == null) return;
-            var on = await rthPanel.ToggleDzSzModeAsync();
-            btnDzSz.BackColor = on ? Color.LightGreen : SystemColors.Control;
+            dzSzOn = await rthPanel.ToggleDzSzModeAsync();
+            btnDzSz.BackColor = dzSzOn ? Color.LightGreen : SystemColors.Control;
+            if (!dzSzOn) dzSzAutoDisarmTimer.Stop(); // turned off by hand: nothing to count down
         };
 
         // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual

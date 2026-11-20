@@ -427,8 +427,16 @@
 
   // Toggle: one click on the button turns drawing mode ON — every 2 clicks on the chart from then
   // on draws a new demand+supply pair, forever, until the button is pressed again to turn it OFF.
-  function toggleDzSz() {
+  // discardIncomplete (the Charts tab's 15 s auto-disarm): turning it OFF while a pair is half drawn (only its green line exists) removes that lone
+  // line, so the pairing of the zones drawn afterwards (2i, 2i+1) is not broken. A manual toggle keeps what was drawn, as before.
+  function toggleDzSz(discardIncomplete) {
     if (!dzSzAttached) { candleSeries.attachPrimitive(zoneLinesPrimitive); dzSzAttached = true; }
+    if (discardIncomplete && dzSzArmed && dzSzNextIsSupply && zoneLinesPrimitive._segments.length % 2 === 1) {
+      zoneLinesPrimitive._segments.pop();
+      const lone = dzSzAxisLabels.pop();
+      if (lone) candleSeries.removePriceLine(lone);
+      forceRepaint();
+    }
     dzSzArmed = !dzSzArmed;
     dzSzNextIsSupply = false;
     return dzSzArmed;
