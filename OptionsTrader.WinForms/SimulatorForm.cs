@@ -2322,8 +2322,8 @@ public class SimulatorForm : Form
         // current simulated spot; no context-day contamination risk here (unlike the premarket
         // case above) since today's RTH ticks are always the most recent chronologically once RTH
         // has started.
-        var rthTimeOfDay = EasternTime(uptoUtc).TimeOfDay;
-        if (rthTimeOfDay >= new TimeSpan(9, 30, 0) && rthTimeOfDay < new TimeSpan(16, 0, 0) && intradayUpToNow.Count > 0)
+        // Any hour (premarket and after-hours too), like the live chart: no session filter.
+        if (intradayUpToNow.Count > 0)
             _ = _rthChart.UpdateSpotOutsideBBAsync(intradayUpToNow[^1].Close);
 
         // P-Line alerts (panel 2): the spot at the chart clock against every armed line.

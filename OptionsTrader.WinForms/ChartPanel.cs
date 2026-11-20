@@ -2651,7 +2651,7 @@ public class ChartPanel : Panel
         return BollingerDirection.None;
     }
 
-    // "Spot fuera de BB" — red text top-center of panel 2 (15m RTH), RTH only, while the live price
+    // "Spot fuera de BB" — red text top-center of panel 2 (15m RTH), at any hour (premarket and after-hours included), while the live price
     // is outside this panel's own Bollinger(20,2) band. Purely visual, re-evaluated on every tick.
     private bool _spotOutsideBBShown;
 
@@ -4073,6 +4073,10 @@ public class ChartPanel : Panel
         if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
             ArmVolatilityOpeningWatchDefault();
         if (eastern.TimeOfDay < new TimeSpan(9, 30, 0)) EvaluateBollingerWideningLabel(price); // "BB" live during premarket too
+        // "Spot fuera de BB" (red label, panel 2): any hour, not only inside the session — the in-session ticks reach it further down, but this panel ignores
+        // premarket / after-hours ticks there, so those are evaluated here (same bands, same rule).
+        if (_mode == ChartPanelMode.Fifteen_RTH && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
+            EvaluateSpotOutsideBollinger(price);
         if (_mode == ChartPanelMode.Fifteen_RTH) EvaluatePLineCross(price); // panel 2 only, see TogglePLineModeAsync
         if (_mode == ChartPanelMode.Fifteen_RTH) EvaluateWickTrigger(price); // panel 2 only, see OnWickTriggerEvent
 

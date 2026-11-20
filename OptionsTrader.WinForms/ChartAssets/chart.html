@@ -3533,7 +3533,7 @@
 
   // "Spot fuera de BB" — 15m RTH panel only, red text fixed at the top-center of the pane (same
   // fixedTop convention as markExpired). Shown while the live price is currently outside this
-  // panel's own Bollinger(20,2) band, RTH only (see ChartPanel.EvaluateSpotOutsideBollinger) —
+  // panel's own Bollinger(20,2) band, any hour (see ChartPanel.EvaluateSpotOutsideBollinger) —
   // hidden the moment price is back inside. Replace-not-accumulate, same as PM/BB/Δ.
   function updateSpotOutsideBB(show) {
     if (!textLabelsAttached) { candleSeries.attachPrimitive(textLabelsPrimitive); textLabelsAttached = true; }
