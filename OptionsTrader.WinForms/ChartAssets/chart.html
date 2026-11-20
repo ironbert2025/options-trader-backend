@@ -1399,6 +1399,24 @@
       }
     }
 
+    // DZ/SZ click selection — regardless of whether DZ/SZ drawing is armed, and (unlike most tools) BEFORE the click-time guard below, so a zone
+    // drawn in the empty space right of the last candle (no time under the click) can be selected, and deleted, too.
+    // Delete removes the whole zone (both the demand and supply line of the pair), not just the
+    // one line clicked — see the keydown handler below.
+    if (zoneLinesPrimitive._segments.length > 0) {
+      const hitIdx = findDzSzByClick(param.point.x, param.point.y);
+      if (hitIdx !== -1) {
+        zoneLinesPrimitive._segments.forEach((s, i) => { s.selected = i === hitIdx; });
+        forceRepaint();
+        return;
+      }
+      const hadDzSzSelection = zoneLinesPrimitive._segments.some(s => s.selected);
+      if (hadDzSzSelection) {
+        zoneLinesPrimitive._segments.forEach(s => { s.selected = false; });
+        forceRepaint();
+      }
+    }
+
     // param.time is only set when the click lands exactly on a rendered bar — during the
     // overnight/pre-market session (15m RTH+Overnight panel) real data is sparse, so large
     // stretches of the gray band have no bar under the cursor and param.time comes back
@@ -1489,23 +1507,6 @@
       const hadLineSelection = tLinePrimitive._lines.some(l => l.selected);
       if (hadLineSelection) {
         tLinePrimitive._lines.forEach(l => { l.selected = false; });
-        forceRepaint();
-      }
-    }
-
-    // DZ/SZ click selection — same idea as above, regardless of whether DZ/SZ drawing is armed.
-    // Delete removes the whole zone (both the demand and supply line of the pair), not just the
-    // one line clicked — see the keydown handler below.
-    if (zoneLinesPrimitive._segments.length > 0) {
-      const hitIdx = findDzSzByClick(param.point.x, param.point.y);
-      if (hitIdx !== -1) {
-        zoneLinesPrimitive._segments.forEach((s, i) => { s.selected = i === hitIdx; });
-        forceRepaint();
-        return;
-      }
-      const hadDzSzSelection = zoneLinesPrimitive._segments.some(s => s.selected);
-      if (hadDzSzSelection) {
-        zoneLinesPrimitive._segments.forEach(s => { s.selected = false; });
         forceRepaint();
       }
     }

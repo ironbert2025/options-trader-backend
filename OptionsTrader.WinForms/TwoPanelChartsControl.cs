@@ -2007,7 +2007,7 @@ public class TwoPanelChartsControl : UserControl
         // (demand) and click 2 a red one (supply), from the click to the right edge; each pair also fills the zone between its two lines; and so on, pair after
         // pair, until the button is pressed again. A line is selected with a click and removed with Delete (its pair goes with it). Session-only, like the
         // Simulator's and the popup's.
-        var btnDzSz = new Button { Text = "DZ/SZ", Size = new Size(60, 24) };
+        var btnDzSz = new TwoColorButton(("DZ", Color.Green), ("/", Color.DimGray), ("SZ", Color.Red)) { Size = new Size(60, 24) }; // "DZ" green, "SZ" red
         btnDzSz.Click += async (s, e) =>
         {
             if (rthPanel == null) return;
