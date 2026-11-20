@@ -2094,24 +2094,13 @@ public class TwoPanelChartsControl : UserControl
         _txtDeltaSpot = new TextBox { Width = 50, Margin = new Padding(3, 3, 3, 3) };
         new ToolTip().SetToolTip(_txtDeltaSpot, "ΔSpot estimado");
 
-        // Live "time — price" readout for panel 2's own WebSocket ticks, above panel 2's toolbar —
-        // same idea as MultiChartForm's own lblLiveTick (panel 3), per explicit request to have one
-        // here too, so a stalled/disconnected feed (no updates) is visible at a glance.
-        var lblRthLiveTick = new Label
-        {
-            Text      = string.Empty,
-            AutoSize  = true,
-            ForeColor = Color.DarkGoldenrod,
-            Font      = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold),
-            Margin    = new Padding(16, 6, 3, 3)
-        };
+        // The "time — price" label of panel 2's last tick that used to sit in the toolbar was removed on request (the chart itself shows it at the
+        // bottom right). The live spot is still tracked here.
         if (rthPanel != null)
         {
             rthPanel.OnLiveTick += (eastern, price) =>
             {
                 _lastLiveSpotPrice = price; // see PickStrikesNearLiveSpot — fires premarket too
-                if (IsDisposed || lblRthLiveTick.IsDisposed || !lblRthLiveTick.IsHandleCreated) return;
-                lblRthLiveTick.BeginInvoke(() => lblRthLiveTick.Text = $"{eastern:HH:mm:ss}  {price:F2}");
             };
         }
 
@@ -2158,7 +2147,6 @@ public class TwoPanelChartsControl : UserControl
             toolbarRightRow2.Controls.Add(btnResetStk);
             toolbarRightRow2.Controls.Add(_txtDeltaSpot);
         }
-        toolbarRightRow2.Controls.Add(lblRthLiveTick);
 
         // Wraps the toolbar row + its Text-tool note box together so their relative order (toolbar
         // ChartTextTextBox does NOT live here — it already has its own home further down
