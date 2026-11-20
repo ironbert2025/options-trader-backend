@@ -346,6 +346,31 @@
                     ? 'rgba(239, 83, 80, 0.15)'   // supply above demand -> light red
                     : 'rgba(38, 166, 154, 0.15)'; // demand above supply -> light green
                   ctx.fillRect(left, top, scope.bitmapSize.width - left, bottom - top);
+
+                  // "OVN" box at the zone's start (zones drawn where there were no candles yet): gray, between the two lines, ~40 px wide, with "OVN" in
+                  // it. When the zone is too narrow for the text, the box is still drawn and the text goes OUTSIDE the zone — above the top line for a
+                  // supply zone (green below red), below the bottom line for a demand zone (green above red).
+                  if (demand.ovn && supply.ovn) {
+                    const hpr = scope.horizontalPixelRatio, vpr = scope.verticalPixelRatio;
+                    const boxWidth = Math.min(40 * hpr, scope.bitmapSize.width - left);
+                    if (boxWidth > 0) {
+                      ctx.fillStyle = 'rgba(150, 150, 150, 0.6)';
+                      ctx.fillRect(left, top, boxWidth, bottom - top);
+                      const fontPx = 11 * vpr;
+                      ctx.font = `bold ${fontPx}px sans-serif`;
+                      ctx.textAlign = 'center';
+                      ctx.fillStyle = '#ffffff';
+                      const textX = left + boxWidth / 2;
+                      if (bottom - top >= fontPx * 1.3) {
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText('OVN', textX, (top + bottom) / 2);
+                      } else {
+                        const supplyZone = supply.price > demand.price;
+                        ctx.textBaseline = supplyZone ? 'bottom' : 'top';
+                        ctx.fillText('OVN', textX, supplyZone ? top - 2 * vpr : bottom + 2 * vpr);
+                      }
+                    }
+                  }
                 }
 
                 self._segments.forEach(seg => {
@@ -408,8 +433,11 @@
       if (firstOfPair.logical != null) logical = firstOfPair.logical;
       if (firstOfPair.time != null) time = firstOfPair.time;
     }
+    // "OVN" zone: the 1st click of the pair landed where there are no candles yet (clickTime is null in the empty space right of the last candle); the
+    // candles will exist once the market opens. Decided once, when drawn — the 2nd line just inherits it. Such a zone gets the gray "OVN" box at its start.
+    const ovn = firstOfPair ? !!firstOfPair.ovn : clickTime == null;
 
-    zoneLinesPrimitive._segments.push({ time, logical, price, color, selected: false });
+    zoneLinesPrimitive._segments.push({ time, logical, price, color, selected: false, ovn });
 
     dzSzAxisLabels.push(candleSeries.createPriceLine({
       price, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, title: '',
