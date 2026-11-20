@@ -1700,7 +1700,7 @@ public class TwoPanelChartsControl : UserControl
         // Shows/hides the ATH reference line — drawn on all 3 panels (panel 3 lives on
         // MultiChartForm, which attaches its own additional CheckedChanged handler onto this same
         // checkbox — see MultiChartForm's constructor).
-        AthCheckBox = new CheckBox { Text = "ATH", AutoSize = true, Checked = true, Margin = new Padding(46, 4, 3, 3) }; // 46 left: sits right above "BB edges" (row 2), clear of the buttons
+        AthCheckBox = new CheckBox { Text = "ATH", AutoSize = true, Checked = true, Margin = new Padding(3, 4, 3, 3) };
         AthCheckBox.CheckedChanged += async (s, e) =>
         {
             if (hourlyPanel != null) await hourlyPanel.SetAllTimeHighVisibleAsync(AthCheckBox.Checked);
@@ -2122,12 +2122,10 @@ public class TwoPanelChartsControl : UserControl
         }
         // Tighter spacing (1px instead of the default 3px per side) so all six, Stk Put included, fit.
         foreach (Control c in toolbarLeftRow2.Controls) c.Margin = new Padding(1, 3, 1, 3);
-        // "BB edges" (it still toggles panel 2's white band-edge markers): in the second row of the left toolbar, directly under the ATH checkbox (ATH is
-        // pushed right to line up with it) and a gap away from the "Ent BB Vol" button, with no top margin so it hugs ATH. Added after the tight-margin loop.
-        chkBollingerEdges.Margin = new Padding(20, 0, 3, 3);
-        toolbarLeftRow2.Controls.Add(chkBollingerEdges);
         toolbarLeft.Controls.Add(chkDayDividers);
         toolbarLeft.Controls.Add(AthCheckBox);
+        // "BB edges" (it still toggles panel 2's white band-edge markers): in the first row of the left toolbar, right next to the ATH checkbox.
+        toolbarLeft.Controls.Add(chkBollingerEdges);
 
         // 1-minute note clock (9:30-11:00 ET, see OneMinuteTick); the on/off checkbox and the delete button live in the Settings tab.
         var oneMinTimer = new System.Windows.Forms.Timer { Interval = 1000 };
