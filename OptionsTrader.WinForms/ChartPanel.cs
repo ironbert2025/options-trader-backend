@@ -273,6 +273,10 @@ public class ChartPanel : Panel
     // the host uses it to default the ΔSpot textbox to 1 so the estimate can be computed right away.
     public event Action? OnWickAnalysisArmedEvent;
 
+    // Fires every time a diagonal arrow is placed while there is a red AND a green one of different size: true = the red one is the bigger
+    // (Put scenario), false = the green one is (Call scenario). The host scrolls its options grid to that side.
+    public event Action<bool>? OnArrowScenarioEvent;
+
     // ==================================================================================
     // Bollinger momentum (panel 2 / Fifteen_RTH only) — the live port of what the Simulator's
     // "Validación / Toque" detection does; see BollingerMomentumDetector for the rule. Fed ONLY by the
@@ -442,6 +446,9 @@ public class ChartPanel : Panel
             _wickAnalysisArmed = true;
             OnWickAnalysisArmedEvent?.Invoke();
         }
+
+        if (_lastRedArrowSize is { } redSize && _lastGreenArrowSize is { } greenSize && redSize != greenSize)
+            OnArrowScenarioEvent?.Invoke(redSize > greenSize);
     }
 
     private void HandleDiagonalArrowDeleted(bool red)

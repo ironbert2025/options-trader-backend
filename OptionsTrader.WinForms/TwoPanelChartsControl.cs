@@ -720,6 +720,51 @@ public class TwoPanelChartsControl : UserControl
         ReevaluatePracticeTip(refreshContent: true); // the grid was just rebuilt: whatever is under the mouse now decides
     }
 
+    // ---- The red / green arrow pair points to a scenario: scroll the Hoy options grid to that side. Calls are listed first, then a separator row,
+    // then the Puts. Puts: the nearest-to-spot Put goes to the top of the view (or, when the rest of the grid is shorter than the view, the grid
+    // simply scrolls down to its end so every Put shows). Calls: the nearest-to-spot Call (the row just above the separator) goes to the bottom of
+    // the view (all the Calls show when they fit). A later refresh keeps this position; scrolling by hand is respected until the next arrow.
+    private void ScrollOptionsGridToSide(bool puts)
+    {
+        try
+        {
+            var grid = _dgvOptions;
+            if (!grid.IsHandleCreated || grid.Rows.Count == 0) return;
+            var separator = -1;
+            for (var i = 0; i < grid.Rows.Count; i++)
+                if (grid.Rows[i].Tag as string == "SEPARATOR") { separator = i; break; }
+
+            var area = grid.ClientSize.Height - grid.ColumnHeadersHeight;
+            var columnsWidth = grid.Columns.GetColumnsWidth(DataGridViewElementStates.Visible) + (grid.RowHeadersVisible ? grid.RowHeadersWidth : 0);
+            if (columnsWidth > grid.ClientSize.Width) area -= SystemInformation.HorizontalScrollBarHeight; // a horizontal scroll bar takes room too
+            if (area <= 0) return;
+
+            // The first row to put at the top so that `lastRow` is the last one that still fits in the view.
+            int FirstRowEndingAt(int lastRow)
+            {
+                var first = lastRow;
+                var used = grid.Rows[lastRow].Height;
+                while (first > 0 && used + grid.Rows[first - 1].Height <= area) { first--; used += grid.Rows[first].Height; }
+                return first;
+            }
+
+            int target;
+            if (puts)
+            {
+                var firstPut = separator >= 0 ? separator + 1 : 0;
+                if (firstPut >= grid.Rows.Count) firstPut = grid.Rows.Count - 1;
+                target = Math.Min(firstPut, FirstRowEndingAt(grid.Rows.Count - 1)); // never past the point where the grid's end is already in view
+            }
+            else
+            {
+                var lastCall = separator > 0 ? separator - 1 : Math.Min(grid.Rows.Count - 1, 0);
+                target = FirstRowEndingAt(lastCall);
+            }
+            grid.FirstDisplayedScrollingRowIndex = Math.Clamp(target, 0, grid.Rows.Count - 1);
+        }
+        catch { /* the grid has no rows yet / is not visible: nothing to scroll */ }
+    }
+
     // Shows / refreshes / hides the tooltip according to the cell under the mouse right now.
     private void ReevaluatePracticeTip(bool refreshContent)
     {
@@ -1872,6 +1917,11 @@ public class TwoPanelChartsControl : UserControl
             rthPanel.OnWickAnalysisArmedEvent += () =>
             {
                 if (_txtDeltaSpot != null && string.IsNullOrWhiteSpace(_txtDeltaSpot.Text)) _txtDeltaSpot.Text = "1";
+            };
+            rthPanel.OnArrowScenarioEvent += isPut =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(() => ScrollOptionsGridToSide(isPut));
             };
             rthPanel.OnWickTriggerEvent += label =>
             {
