@@ -1240,7 +1240,7 @@
         // "Sal BB Vol" arrow (arrowLabelMode): same arrow, plus a label near its end — "waiting for an exit from the Bollinger band with volatility".
         // Single-shot (disarms itself) and NOT reported as a "diagonal_arrow_placed": it must not count for the red/green size comparison.
         if (arrowLabelMode) {
-          arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false, label: 'Sal BB Vol' });
+          arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false, label: arrowLabelText });
           arrowPrimitive._preview = null;
           arrowPending = null;
           arrowArmed = false;
@@ -3048,14 +3048,17 @@
     return arrowArmed;
   }
 
-  // "Sal BB Vol" arrow: the same 2-click arrow, with a label at its end (see the click handler). Pressed again while armed it disarms.
+  // Labeled arrows ("Sal BB Vol" / "Ent a BB"): the same 2-click arrow, with the given label at its end (see the click handler). Pressed again with the
+  // same label while armed it disarms; with another label it just switches to that label.
   let arrowLabelMode = false;
-  function toggleArrowLabeled() {
+  let arrowLabelText = '';
+  function toggleArrowLabeled(text) {
     if (!arrowAttached) { candleSeries.attachPrimitive(arrowPrimitive); arrowAttached = true; }
     arrowPending = null;
-    if (arrowArmed && arrowLabelMode) { arrowArmed = false; arrowLabelMode = false; return false; }
+    if (arrowArmed && arrowLabelMode && arrowLabelText === text) { arrowArmed = false; arrowLabelMode = false; return false; }
     arrowArmed = true;
     arrowLabelMode = true;
+    arrowLabelText = text;
     return true;
   }
 

@@ -2006,31 +2006,40 @@ public class TwoPanelChartsControl : UserControl
         // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual
         // reminder that a Bollinger exit with volatility is awaited. It shares the page's arrow state with the plain Arrow tool, so each button
         // disarms the other before arming. It does not count for the red/green pair of the wick analysis nor for the options-grid scroll.
+        // A second one, "↗ Ent BB Vol", is the same arrow with the label "Ent a BB" (entering the band). Only one of the three arrow tools is armed at a time.
         var btnBbVolArrow = new Button { Text = "↗ Sal BB Vol", Size = new Size(90, 24) };
-        var bbVolArmed = false;
-        btnBbVolArrow.Click += async (s, e) =>
+        var btnEntBbArrow = new Button { Text = "↗ Ent BB Vol", Size = new Size(90, 24) };
+        string? armedLabel = null; // the label of the armed labeled arrow, null when none
+        void ShowLabeledArrowState()
+        {
+            btnBbVolArrow.BackColor = armedLabel == "Sal BB Vol" ? Color.LightYellow : SystemColors.Control;
+            btnEntBbArrow.BackColor = armedLabel == "Ent a BB" ? Color.LightYellow : SystemColors.Control;
+        }
+        async Task ToggleLabeledArrowAsync(string label)
         {
             if (rthPanel == null) return;
-            if (!bbVolArmed && ArrowButton.BackColor != SystemColors.Control) // the plain Arrow is on: turn it off first (both panels it armed)
+            if (armedLabel == null && ArrowButton.BackColor != SystemColors.Control) // the plain Arrow is on: turn it off first (both panels it armed)
             {
                 if (hourlyPanel != null) await hourlyPanel.ToggleArrowModeAsync();
                 await rthPanel.ToggleArrowModeAsync();
                 arrowAutoDisarmTimer.Stop();
                 ArrowButton.BackColor = SystemColors.Control;
             }
-            bbVolArmed = await rthPanel.ToggleLabeledArrowModeAsync();
-            btnBbVolArrow.BackColor = bbVolArmed ? Color.LightYellow : SystemColors.Control;
-        };
+            armedLabel = await rthPanel.ToggleLabeledArrowModeAsync(label) ? label : null; // the page switches labels or disarms
+            ShowLabeledArrowState();
+        }
+        btnBbVolArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Sal BB Vol");
+        btnEntBbArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Ent a BB");
         if (rthPanel != null)
-            rthPanel.OnBbVolArrowPlacedEvent += () => { bbVolArmed = false; btnBbVolArrow.BackColor = SystemColors.Control; };
+            rthPanel.OnBbVolArrowPlacedEvent += () => { armedLabel = null; ShowLabeledArrowState(); };
 
         ArrowButton.Click += async (s, e) =>
         {
-            if (bbVolArmed && rthPanel != null) // the labeled arrow is armed: disarm it before the plain tool takes over
+            if (armedLabel != null && rthPanel != null) // a labeled arrow is armed: disarm it before the plain tool takes over
             {
-                await rthPanel.ToggleLabeledArrowModeAsync();
-                bbVolArmed = false;
-                btnBbVolArrow.BackColor = SystemColors.Control;
+                await rthPanel.ToggleLabeledArrowModeAsync(armedLabel); // same label again = disarm
+                armedLabel = null;
+                ShowLabeledArrowState();
             }
             bool on = false;
             if (hourlyPanel != null) on = await hourlyPanel.ToggleArrowModeAsync();
@@ -2143,6 +2152,7 @@ public class TwoPanelChartsControl : UserControl
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnBbVolArrow);
+        toolbarRightRow2.Controls.Add(btnEntBbArrow);
         if (stkControlsInToolbar)
         {
             toolbarRightRow2.Controls.Add(btnResetStk);

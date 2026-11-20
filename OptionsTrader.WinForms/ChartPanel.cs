@@ -1039,11 +1039,12 @@ public class ChartPanel : Panel
     // Toggles Arrow drawing mode on/off. While on, every pair of clicks draws a line + arrowhead
     // between them — red if the 1st click is above (higher price than) the 2nd, green otherwise.
     // Same toggle pattern as Rect/T-Line.
-    // The "Sal BB Vol" arrow (labeled, single-shot): arms (true) / disarms (false) it. Fires OnBbVolArrowPlacedEvent when its 2nd click draws it.
-    public async Task<bool> ToggleLabeledArrowModeAsync()
+    // The labeled arrows ("Sal BB Vol" / "Ent a BB", single-shot): arms (true) / disarms (false) the one with this label. Fires
+    // OnBbVolArrowPlacedEvent when its 2nd click draws it.
+    public async Task<bool> ToggleLabeledArrowModeAsync(string label)
     {
         if (_webView.CoreWebView2 == null) return false;
-        var result = await _webView.CoreWebView2.ExecuteScriptAsync("toggleArrowLabeled();");
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync($"toggleArrowLabeled({JsonSerializer.Serialize(label)});");
         return result == "true";
     }
 
