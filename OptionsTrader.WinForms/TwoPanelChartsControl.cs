@@ -1626,6 +1626,11 @@ public class TwoPanelChartsControl : UserControl
         var btnSalBbVol = new Button { Text = "Sal BB Vol", Size = new Size(70, 24) };
         btnSalBbVol.Click += (s, e) => { SaveManualSnapshot("SalBBVol", "SalBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "SalBBVol", TrendLog); };
 
+        // "Ent BB Vol": exactly what "Sal BB Vol" does (the combined charts snapshot + ThinkOrSwim region appended to a shared note, and the strategy
+        // noted for the trend tables), but into its own note: EntBBVol.md (images under C:\OptionsTraderPush\EntBBVol).
+        var btnEntBbVol = new Button { Text = "Ent BB Vol", Size = new Size(70, 24) };
+        btnEntBbVol.Click += (s, e) => { SaveManualSnapshot("EntBBVol", "EntBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "EntBBVol", TrendLog); };
+
         // "Stk Call"/"Stk Put" — panel 2 only. Toggle: ON captures the grid's closest 4 Call/Put
         // strikes to spot (Level 1-4) and draws them as short dashed reference lines pinned to
         // panel 2's right edge; OFF clears them. Captured ONCE at click time — per explicit
@@ -2092,6 +2097,7 @@ public class TwoPanelChartsControl : UserControl
         toolbarLeftRow2.Controls.Add(btnCtHora);
         toolbarLeftRow2.Controls.Add(btnCt15Min);
         toolbarLeftRow2.Controls.Add(btnSalBbVol);
+        toolbarLeftRow2.Controls.Add(btnEntBbVol);
         StkCallButton = btnStkCall; StkPutButton = btnStkPut; ResetStkButton = btnResetStk;
         if (stkControlsInToolbar)
         {
