@@ -347,10 +347,10 @@
                     : 'rgba(38, 166, 154, 0.15)'; // demand above supply -> light green
                   ctx.fillRect(left, top, scope.bitmapSize.width - left, bottom - top);
 
-                  // Overnight marker: zones drawn where there were no candles yet get a gray box at their start, between the two lines, ~40 px wide.
+                  // Overnight marker: zones drawn where there were no candles yet get a gray box at their start, between the two lines, 15 px wide.
                   // No text: the box alone says "overnight".
                   if (demand.ovn && supply.ovn) {
-                    const boxWidth = Math.min(40 * scope.horizontalPixelRatio, scope.bitmapSize.width - left);
+                    const boxWidth = Math.min(15 * scope.horizontalPixelRatio, scope.bitmapSize.width - left);
                     if (boxWidth > 0) {
                       ctx.fillStyle = 'rgba(150, 150, 150, 0.6)';
                       ctx.fillRect(left, top, boxWidth, bottom - top);
