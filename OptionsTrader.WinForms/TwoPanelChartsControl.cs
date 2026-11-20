@@ -2122,6 +2122,9 @@ public class TwoPanelChartsControl : UserControl
         }
         // Tighter spacing (1px instead of the default 3px per side) so all six, Stk Put included, fit.
         foreach (Control c in toolbarLeftRow2.Controls) c.Margin = new Padding(1, 3, 1, 3);
+        // "BB edges" (it still toggles panel 2's white band-edge markers): moved here, to the second row of the left toolbar under the ATH checkbox's row,
+        // per explicit request. Added after the tight-margin loop above so it keeps its own checkbox margin.
+        toolbarLeftRow2.Controls.Add(chkBollingerEdges);
         toolbarLeft.Controls.Add(chkDayDividers);
         toolbarLeft.Controls.Add(AthCheckBox);
 
@@ -2138,7 +2141,6 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(btnPLine);
         toolbarRight.Controls.Add(TextButton);
         toolbarRight.Controls.Add(ArrowButton);
-        toolbarRight.Controls.Add(chkBollingerEdges);
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnBbVolArrow);
