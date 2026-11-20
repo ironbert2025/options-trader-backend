@@ -397,10 +397,17 @@
   // clickTime is the candle time under the click, or null in the empty space (then the last candle's time is what the Simulator's mirror gets).
   function addZoneLineFromClick(px, py, clickTime) {
     const price = candleSeries.coordinateToPrice(py);
-    const logical = chart.timeScale().coordinateToLogical(px);
+    let logical = chart.timeScale().coordinateToLogical(px);
     if (price == null || logical == null || allCandles.length === 0) return;
     const color = dzSzNextIsSupply ? '#ef5350' : '#26a69a';
-    const time = clickTime ?? allCandles[allCandles.length - 1].time;
+    let time = clickTime ?? allCandles[allCandles.length - 1].time;
+
+    // The 2nd line of a pair (red, supply) starts at the same x as the 1st one (green, demand): only the price of the 2nd click counts.
+    const firstOfPair = dzSzNextIsSupply && zoneLinesPrimitive._segments.length > 0 ? zoneLinesPrimitive._segments[zoneLinesPrimitive._segments.length - 1] : null;
+    if (firstOfPair) {
+      if (firstOfPair.logical != null) logical = firstOfPair.logical;
+      if (firstOfPair.time != null) time = firstOfPair.time;
+    }
 
     zoneLinesPrimitive._segments.push({ time, logical, price, color, selected: false });
 
