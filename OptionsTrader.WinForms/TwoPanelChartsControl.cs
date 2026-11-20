@@ -2006,14 +2006,14 @@ public class TwoPanelChartsControl : UserControl
         // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual
         // reminder that a Bollinger exit with volatility is awaited. It shares the page's arrow state with the plain Arrow tool, so each button
         // disarms the other before arming. It does not count for the red/green pair of the wick analysis nor for the options-grid scroll.
-        // A second one, "↗ Ent BB Vol", is the same arrow with the label "Ent a BB" (entering the band). Only one of the three arrow tools is armed at a time.
+        // A second one, "↗ Ent BB Vol", is the same arrow with the label "Pot Ent a BB" (entering the band). Only one of the three arrow tools is armed at a time.
         var btnBbVolArrow = new Button { Text = "↗ Sal BB Vol", Size = new Size(90, 24) };
         var btnEntBbArrow = new Button { Text = "↗ Ent BB Vol", Size = new Size(90, 24) };
         string? armedLabel = null; // the label of the armed labeled arrow, null when none
         void ShowLabeledArrowState()
         {
             btnBbVolArrow.BackColor = armedLabel == "Sal BB Vol" ? Color.LightYellow : SystemColors.Control;
-            btnEntBbArrow.BackColor = armedLabel == "Ent a BB" ? Color.LightYellow : SystemColors.Control;
+            btnEntBbArrow.BackColor = armedLabel == "Pot Ent a BB" ? Color.LightYellow : SystemColors.Control;
         }
         async Task ToggleLabeledArrowAsync(string label)
         {
@@ -2029,7 +2029,7 @@ public class TwoPanelChartsControl : UserControl
             ShowLabeledArrowState();
         }
         btnBbVolArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Sal BB Vol");
-        btnEntBbArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Ent a BB");
+        btnEntBbArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Pot Ent a BB");
         if (rthPanel != null)
             rthPanel.OnBbVolArrowPlacedEvent += () => { armedLabel = null; ShowLabeledArrowState(); };
 
