@@ -2153,6 +2153,20 @@ public class TwoPanelChartsControl : UserControl
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnBbVolArrow);
         toolbarRightRow2.Controls.Add(btnEntBbArrow);
+
+        // The two labeled-arrow buttons sit in row 2 as a pair centered right under the "Arrow" button of row 1. Both rows start at the same x (same
+        // column and padding), so the pair's left edge = Arrow's center minus half the pair's width; it is applied as the first button's left margin
+        // (the flow places it after the Poll(s) controls) and recomputed on every layout, only when the value changes.
+        void CenterArrowPairUnderArrow()
+        {
+            var pairWidth = btnBbVolArrow.Width + btnBbVolArrow.Margin.Right + btnEntBbArrow.Margin.Left + btnEntBbArrow.Width;
+            var wantedLeft = ArrowButton.Left + ArrowButton.Width / 2 - pairWidth / 2;
+            var previousRight = numPollingInterval.Right + numPollingInterval.Margin.Right;
+            var margin = Math.Max(3, wantedLeft - previousRight);
+            if (btnBbVolArrow.Margin.Left != margin) btnBbVolArrow.Margin = new Padding(margin, 3, 3, 3);
+        }
+        toolbarRightRow2.Layout += (s, e) => CenterArrowPairUnderArrow();
+        toolbarRight.Layout += (s, e) => CenterArrowPairUnderArrow();
         if (stkControlsInToolbar)
         {
             toolbarRightRow2.Controls.Add(btnResetStk);
