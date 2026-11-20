@@ -775,9 +775,10 @@ public partial class Form1 : Form
 
     private void BuildStkSettingsGroup()
     {
-        _grpStk = new GroupBox { Text = "Stk / ΔSpot (Charts)", Location = new Point(525, 345), Size = new Size(265, 100) };
-        _lblStkHint = new Label { Text = "Available once the Charts tab is connected.", Location = new Point(10, 24), AutoSize = true, ForeColor = Color.DimGray };
-        _lblDeltaSpot = new Label { Text = "ΔSpot", Location = new Point(10, 64), AutoSize = true, Visible = false };
+        // To the right of the Target group, in the column nothing else uses (the spot at 525,345 belongs to the "Trade result" group).
+        _grpStk = new GroupBox { Text = "Stk / ΔSpot", Location = new Point(1036, 8), Size = new Size(130, 150) };
+        _lblStkHint = new Label { Text = "Available when the Charts tab is connected.", Location = new Point(10, 24), Size = new Size(112, 60), ForeColor = Color.DimGray };
+        _lblDeltaSpot = new Label { Text = "ΔSpot", Location = new Point(10, 112), AutoSize = true, Visible = false };
         _grpStk.Controls.Add(_lblStkHint);
         _grpStk.Controls.Add(_lblDeltaSpot);
         tabSettings.Controls.Add(_grpStk);
@@ -788,10 +789,15 @@ public partial class Form1 : Form
         if (_grpStk == null) return;
         DetachStkControls();
         _stkOwner = charts;
-        charts.StkCallButton.Location = new Point(10, 24);
-        charts.StkPutButton.Location = new Point(72, 24);
-        charts.ResetStkButton.Location = new Point(134, 24);
-        charts.DeltaSpotTextBox.Location = new Point(58, 61);
+        // Stacked (the group is a narrow column): Stk Call, Stk Put, Reset Stk, then the ΔSpot label + textbox.
+        charts.StkCallButton.Location = new Point(10, 22);
+        charts.StkCallButton.Size = new Size(108, 24);
+        charts.StkPutButton.Location = new Point(10, 50);
+        charts.StkPutButton.Size = new Size(108, 24);
+        charts.ResetStkButton.AutoSize = false;
+        charts.ResetStkButton.Location = new Point(10, 78);
+        charts.ResetStkButton.Size = new Size(108, 24);
+        charts.DeltaSpotTextBox.Location = new Point(58, 109);
         foreach (Control c in new Control[] { charts.StkCallButton, charts.StkPutButton, charts.ResetStkButton, charts.DeltaSpotTextBox })
         {
             c.Margin = Padding.Empty;
