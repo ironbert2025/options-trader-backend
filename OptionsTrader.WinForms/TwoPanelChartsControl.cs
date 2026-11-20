@@ -296,7 +296,7 @@ public class TwoPanelChartsControl : UserControl
     // GetQuoteSnapshot) — clicking Strike forwards into Form1.TriggerQuoteStrikeClick, which runs
     // the exact same click handler Form1's own grid would (same currently-selected trade mode).
     // +1C / +1P state and the strikes they currently show (per grid: Hoy and Próxima have their own chain).
-    private bool _showFirstItmCall, _showFirstItmPut;
+    private int _itmCallCount, _itmPutCount; // how many ITM strikes of each side the "+1C" / "+1P" buttons have added (Reset sets both to 0)
     private HashSet<(string Type, decimal Strike)> _firstItmToday = new();
     private HashSet<(string Type, decimal Strike)> _firstItmNext = new();
     // Expiration of each options grid (from its latest snapshot) — the strike highlight is per expiration.
@@ -305,8 +305,8 @@ public class TwoPanelChartsControl : UserControl
     private HashSet<(string Type, decimal Strike)> FirstItmStrikes(IEnumerable<OptionQuoteDto> allQuotes)
     {
         var shown = new HashSet<(string Type, decimal Strike)>();
-        if (_showFirstItmCall && Form1.FirstItmStrike(allQuotes, isCall: true) is { } call) shown.Add(("CALL", call));
-        if (_showFirstItmPut && Form1.FirstItmStrike(allQuotes, isCall: false) is { } put) shown.Add(("PUT", put));
+        foreach (var k in Form1.ItmStrikes(allQuotes, isCall: true, _itmCallCount)) shown.Add(("CALL", k));
+        foreach (var k in Form1.ItmStrikes(allQuotes, isCall: false, _itmPutCount)) shown.Add(("PUT", k));
         return shown;
     }
 
@@ -2553,8 +2553,8 @@ public class TwoPanelChartsControl : UserControl
         // Grid fills the rest of this column — the Text-tool note box (ChartTextTextBox) moved out
         // of here entirely, per explicit request: it now sits next to the crossLog, below the
         // trades grid (see bottomSection further down), not stacked inside the options column.
-        // "+1C" / "+1P" — on the "Next: ..." row, at its right: show the first ITM strike of that side
-        // (Form1.FirstItmStrike) in the Hoy / Próxima grids with the ITM highlight, recomputed every refresh.
+        // "+1C" / "+1P" — on the row under "Next: ...", at its right: every click ADDS one more ITM strike of that side (nearest to the spot first;
+        // Form1.ItmStrikes) to the Hoy / Próxima grids with the ITM highlight, recomputed every refresh. "Reset", under them, removes all the added ones.
         var btnFirstItmCall = new Button { Text = "+1C", Dock = DockStyle.Right, Width = 40, Margin = Padding.Empty };
         var btnFirstItmPut  = new Button { Text = "+1P", Dock = DockStyle.Right, Width = 40, Margin = Padding.Empty };
         Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: false);
@@ -2585,9 +2585,15 @@ public class TwoPanelChartsControl : UserControl
         buttonsRow.Controls.Add(btnFetchNow);
         buttonsRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8 }); // gap after "1 Min Chart"
         buttonsRow.Controls.Add(btnOneMinChart); // left-docked controls stack from the last one added: "1 Min Chart" is the leftmost
+
+        // "Reset" under the +1C / +1P pair (as wide as both): removes every ITM strike they added, on both sides.
+        var btnResetItm = new Button { Text = "Reset", Dock = DockStyle.Right, Width = 94, Margin = Padding.Empty };
+        var resetItmRow = new Panel { Dock = DockStyle.Top, Height = 28, Padding = new Padding(0, 0, 0, 4) };
+        resetItmRow.Controls.Add(btnResetItm);
         lblExpDateNext.Dock = DockStyle.Top;
 
         optionsGridHost.Controls.Add(tabOptions);
+        optionsGridHost.Controls.Add(resetItmRow); // added before buttonsRow: top-docked controls stack upwards, so it sits right under it
         optionsGridHost.Controls.Add(buttonsRow);
         optionsGridHost.Controls.Add(lblExpDateNext);
         optionsGridHost.Controls.Add(lblExpDate);
@@ -2661,14 +2667,22 @@ public class TwoPanelChartsControl : UserControl
 
         btnFirstItmCall.Click += (s, e) =>
         {
-            _showFirstItmCall = !_showFirstItmCall;
-            Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: _showFirstItmCall);
+            _itmCallCount++; // one more ITM Call (the next one away from the spot)
+            Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: true);
             RefreshOptionsGrid();
         };
         btnFirstItmPut.Click += (s, e) =>
         {
-            _showFirstItmPut = !_showFirstItmPut;
-            Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: _showFirstItmPut);
+            _itmPutCount++; // one more ITM Put
+            Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: true);
+            RefreshOptionsGrid();
+        };
+        btnResetItm.Click += (s, e) =>
+        {
+            _itmCallCount = 0;
+            _itmPutCount = 0;
+            Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: false);
+            Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: false);
             RefreshOptionsGrid();
         };
 

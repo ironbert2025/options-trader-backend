@@ -2667,7 +2667,18 @@ public partial class Form1 : Form
         return isCall ? itm.Max() : itm.Min();
     }
 
-    // Looks of the two toggles: green "+1C" / red "+1P" like the Strike buttons; armed = thick gold border.
+    // "+1C" / "+1P" are now ADD buttons: every click adds one more in-the-money strike of that side to the grid. The ITM strikes of a side, nearest to the
+    // spot first: Calls from the highest strike below spot downwards, Puts from the lowest strike above spot upwards. `count` of them are returned
+    // (fewer when the chain has fewer). Looked up in the FULL chain, so they exist even when the OTM filter dropped them. A "Reset" button sets the counts to 0.
+    internal static List<decimal> ItmStrikes(IEnumerable<OptionQuoteDto> allQuotes, bool isCall, int count)
+    {
+        if (count <= 0) return new List<decimal>();
+        var side = isCall ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var itm = allQuotes.Where(q => q.OptionType == side && q.InTheMoney).Select(q => q.StrikePrice).Distinct();
+        return (isCall ? itm.OrderByDescending(k => k) : itm.OrderBy(k => k)).Take(count).ToList();
+    }
+
+    // Looks of the "+1C" / "+1P" buttons: green "+1C" / red "+1P" like the Strike buttons; "armed" (gold thick border) = at least one ITM strike added.
     internal static void StyleFirstItmToggle(Button button, bool isCall, bool armed)
     {
         button.FlatStyle = FlatStyle.Flat;

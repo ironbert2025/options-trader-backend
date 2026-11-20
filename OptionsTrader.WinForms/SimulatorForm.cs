@@ -26,9 +26,10 @@ public class SimulatorForm : Form
     // Below the DZ/SZ button row.
     private readonly Button _btnTickAtras    = new() { Text = "◀ Vela", Location = new Point(590, 256), Size = new Size(70, 26), Enabled = false };
     private readonly Button _btnTickAdelante = new() { Text = "Vela ▶", Location = new Point(664, 256), Size = new Size(70, 26), Enabled = false };
-    // "+1C" / "+1P": show the first ITM strike of that side (see Form1.FirstItmStrike). Toggles; they stay
-    // armed across "Cargar" (a view preference), and the strike is recomputed on every step.
-    private bool _showFirstItmCall, _showFirstItmPut;
+    // "+1C" / "+1P": every click adds one more ITM strike of that side (see Form1.ItmStrikes) to the grid; "Reset" (right of them) removes all. The counts stay
+    // across "Cargar" (a view preference), and the strikes are recomputed on every step.
+    private int _itmCallCount, _itmPutCount;
+    private readonly Button _btnResetItm = new() { Text = "Reset", Location = new Point(722, 74), Size = new Size(60, 24) }; // right of +1P (the space below belongs to the go-to-time panel)
     private readonly Button _btnFirstItmCall = new() { Text = "+1C", Location = new Point(590, 74), Size = new Size(60, 24) };
     private readonly Button _btnFirstItmPut  = new() { Text = "+1P", Location = new Point(656, 74), Size = new Size(60, 24) };
     // Window with the 1-minute candles of a 15-minute candle (double click on panel 2) — see OpenCandleDetail.
@@ -214,6 +215,7 @@ public class SimulatorForm : Form
         Controls.Add(_btnPlus1Min);
         Controls.Add(_btnFirstItmCall);
         Controls.Add(_btnFirstItmPut);
+        Controls.Add(_btnResetItm);
         Controls.Add(_lblStep);
         Controls.Add(_dgvChain);
         Controls.Add(_grpCounts);
@@ -250,14 +252,22 @@ public class SimulatorForm : Form
         Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: false);
         _btnFirstItmCall.Click += (s, e) =>
         {
-            _showFirstItmCall = !_showFirstItmCall;
-            Form1.StyleFirstItmToggle(_btnFirstItmCall, isCall: true, armed: _showFirstItmCall);
+            _itmCallCount++;
+            Form1.StyleFirstItmToggle(_btnFirstItmCall, isCall: true, armed: true);
             if (_currentIndex >= 0) RenderGridForStep();
         };
         _btnFirstItmPut.Click += (s, e) =>
         {
-            _showFirstItmPut = !_showFirstItmPut;
-            Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: _showFirstItmPut);
+            _itmPutCount++;
+            Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: true);
+            if (_currentIndex >= 0) RenderGridForStep();
+        };
+        _btnResetItm.Click += (s, e) =>
+        {
+            _itmCallCount = 0;
+            _itmPutCount = 0;
+            Form1.StyleFirstItmToggle(_btnFirstItmCall, isCall: true, armed: false);
+            Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: false);
             if (_currentIndex >= 0) RenderGridForStep();
         };
         _playTimer.Tick     += PlayTimer_Tick;
@@ -2730,13 +2740,13 @@ public class SimulatorForm : Form
                 selectedCounts: _selectedCounts, forcedStrikes: ShownStrikes(_steps[_currentIndex].Quotes), highlightedStrikes: ShownStrikes(_steps[_currentIndex].Quotes));
     }
 
-    // The pinned (trade) strikes plus, for each armed +1C/+1P, the current first ITM strike of that side. A fresh
+    // The pinned (trade) strikes plus the ITM strikes added with +1C/+1P (the nearest ones to the spot, as many as clicks). A fresh
     // set each time — _forcedStrikes itself is never touched, other code depends on its lifetime.
     private HashSet<(string Type, decimal Strike)> ShownStrikes(List<OptionQuoteDto> quotes)
     {
         var shown = new HashSet<(string Type, decimal Strike)>(_forcedStrikes);
-        if (_showFirstItmCall && Form1.FirstItmStrike(quotes, isCall: true) is { } call) shown.Add(("CALL", call));
-        if (_showFirstItmPut && Form1.FirstItmStrike(quotes, isCall: false) is { } put) shown.Add(("PUT", put));
+        foreach (var k in Form1.ItmStrikes(quotes, isCall: true, _itmCallCount)) shown.Add(("CALL", k));
+        foreach (var k in Form1.ItmStrikes(quotes, isCall: false, _itmPutCount)) shown.Add(("PUT", k));
         return shown;
     }
 }
