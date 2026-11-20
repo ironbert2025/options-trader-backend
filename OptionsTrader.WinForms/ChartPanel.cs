@@ -1039,6 +1039,16 @@ public class ChartPanel : Panel
     // Toggles Arrow drawing mode on/off. While on, every pair of clicks draws a line + arrowhead
     // between them — red if the 1st click is above (higher price than) the 2nd, green otherwise.
     // Same toggle pattern as Rect/T-Line.
+    // The "Sal BB Vol" arrow (labeled, single-shot): arms (true) / disarms (false) it. Fires OnBbVolArrowPlacedEvent when its 2nd click draws it.
+    public async Task<bool> ToggleLabeledArrowModeAsync()
+    {
+        if (_webView.CoreWebView2 == null) return false;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("toggleArrowLabeled();");
+        return result == "true";
+    }
+
+    public event Action? OnBbVolArrowPlacedEvent;
+
     public async Task<bool> ToggleArrowModeAsync()
     {
         if (_webView.CoreWebView2 == null) return false;
@@ -1692,6 +1702,11 @@ public class ChartPanel : Panel
                     // btnFlechaVerde/btnFlechaRoja wiring).
                     var up = root.GetProperty("up").GetBoolean();
                     OnArrowPlacedEvent?.Invoke(up);
+                    break;
+                }
+                case "bbvol_arrow_placed":
+                {
+                    OnBbVolArrowPlacedEvent?.Invoke(); // the single-shot tool disarmed itself: the button's color resets
                     break;
                 }
                 case "diagonal_arrow_placed":

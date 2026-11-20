@@ -1128,9 +1128,10 @@
     const diagArrowIdx = arrowPrimitive._arrows.findIndex(a => a.selected);
     if (diagArrowIdx !== -1) {
       const removedRed = arrowPrimitive._arrows[diagArrowIdx].red;
+      const removedWasLabeled = !!arrowPrimitive._arrows[diagArrowIdx].label; // a "Sal BB Vol" arrow was never counted: nothing to tell C#
       arrowPrimitive._arrows.splice(diagArrowIdx, 1);
       forceRepaint();
-      if (window.chrome && window.chrome.webview) {
+      if (!removedWasLabeled && window.chrome && window.chrome.webview) {
         window.chrome.webview.postMessage({ type: 'diagonal_arrow_deleted', red: removedRed });
       }
       return;
@@ -1201,6 +1202,7 @@
     arrowPrimitive._arrows = [];
     arrowPrimitive._preview = null;
     arrowArmed = false;
+    arrowLabelMode = false;
     arrowPending = null;
 
     textLabelsPrimitive._labels = [];
@@ -1235,6 +1237,18 @@
       } else {
         const red = arrowPending.price > arrowPrice; // 1st click above (higher price than) 2nd -> red
         const arrowP1 = arrowPending.price;
+        // "Sal BB Vol" arrow (arrowLabelMode): same arrow, plus a label near its end — "waiting for an exit from the Bollinger band with volatility".
+        // Single-shot (disarms itself) and NOT reported as a "diagonal_arrow_placed": it must not count for the red/green size comparison.
+        if (arrowLabelMode) {
+          arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false, label: 'Sal BB Vol' });
+          arrowPrimitive._preview = null;
+          arrowPending = null;
+          arrowArmed = false;
+          arrowLabelMode = false;
+          if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage({ type: 'bbvol_arrow_placed', red });
+          forceRepaint();
+          return;
+        }
         arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false });
         arrowPrimitive._preview = null;
         arrowPending = null;
@@ -2981,6 +2995,25 @@
                   ctx.closePath();
                   ctx.fill();
 
+                  // "Sal BB Vol" arrows: yellow label near the arrow's end and, below it, "(Call)" in green for a green arrow / "(Put)" in red for a red
+                  // one. To the right of the end; to its left when that would run off the pane.
+                  if (a.label) {
+                    ctx.save();
+                    const fs = 12 * scope.verticalPixelRatio;
+                    ctx.font = `bold ${fs}px sans-serif`;
+                    ctx.textBaseline = 'middle';
+                    const gap = 8 * scope.horizontalPixelRatio;
+                    const labelWidth = ctx.measureText(a.label).width;
+                    const toTheRight = X2 + gap + labelWidth < scope.bitmapSize.width;
+                    ctx.textAlign = toTheRight ? 'left' : 'right';
+                    const tx = toTheRight ? X2 + gap : X2 - gap;
+                    ctx.fillStyle = '#ffeb3b';
+                    ctx.fillText(a.label, tx, Y2 - fs * 0.6);
+                    ctx.fillStyle = a.red ? '#ff5252' : '#00e676';
+                    ctx.fillText(a.red ? '(Put)' : '(Call)', tx, Y2 + fs * 0.7);
+                    ctx.restore();
+                  }
+
                   if (a.selected) {
                     ctx.strokeStyle = '#ffeb3b'; // yellow overlay = selected, ready to delete
                     ctx.lineWidth = 1 * scope.horizontalPixelRatio;
@@ -3010,8 +3043,20 @@
   function toggleArrow() {
     if (!arrowAttached) { candleSeries.attachPrimitive(arrowPrimitive); arrowAttached = true; }
     arrowArmed = !arrowArmed;
+    arrowLabelMode = false; // the plain Arrow tool
     arrowPending = null;
     return arrowArmed;
+  }
+
+  // "Sal BB Vol" arrow: the same 2-click arrow, with a label at its end (see the click handler). Pressed again while armed it disarms.
+  let arrowLabelMode = false;
+  function toggleArrowLabeled() {
+    if (!arrowAttached) { candleSeries.attachPrimitive(arrowPrimitive); arrowAttached = true; }
+    arrowPending = null;
+    if (arrowArmed && arrowLabelMode) { arrowArmed = false; arrowLabelMode = false; return false; }
+    arrowArmed = true;
+    arrowLabelMode = true;
+    return true;
   }
 
   // ---- Vertical arrow tool (1h panel): single click places a fixed-length vertical arrow, tip

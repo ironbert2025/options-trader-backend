@@ -2003,8 +2003,35 @@ public class TwoPanelChartsControl : UserControl
         if (hourlyPanel != null) hourlyPanel.OnDiagonalArrowPlacedEvent += RestartArrowAutoDisarmTimer;
         if (rthPanel != null) rthPanel.OnDiagonalArrowPlacedEvent += RestartArrowAutoDisarmTimer;
 
+        // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual
+        // reminder that a Bollinger exit with volatility is awaited. It shares the page's arrow state with the plain Arrow tool, so each button
+        // disarms the other before arming. It does not count for the red/green pair of the wick analysis nor for the options-grid scroll.
+        var btnBbVolArrow = new Button { Text = "↗ Sal BB Vol", Size = new Size(90, 24) };
+        var bbVolArmed = false;
+        btnBbVolArrow.Click += async (s, e) =>
+        {
+            if (rthPanel == null) return;
+            if (!bbVolArmed && ArrowButton.BackColor != SystemColors.Control) // the plain Arrow is on: turn it off first (both panels it armed)
+            {
+                if (hourlyPanel != null) await hourlyPanel.ToggleArrowModeAsync();
+                await rthPanel.ToggleArrowModeAsync();
+                arrowAutoDisarmTimer.Stop();
+                ArrowButton.BackColor = SystemColors.Control;
+            }
+            bbVolArmed = await rthPanel.ToggleLabeledArrowModeAsync();
+            btnBbVolArrow.BackColor = bbVolArmed ? Color.LightYellow : SystemColors.Control;
+        };
+        if (rthPanel != null)
+            rthPanel.OnBbVolArrowPlacedEvent += () => { bbVolArmed = false; btnBbVolArrow.BackColor = SystemColors.Control; };
+
         ArrowButton.Click += async (s, e) =>
         {
+            if (bbVolArmed && rthPanel != null) // the labeled arrow is armed: disarm it before the plain tool takes over
+            {
+                await rthPanel.ToggleLabeledArrowModeAsync();
+                bbVolArmed = false;
+                btnBbVolArrow.BackColor = SystemColors.Control;
+            }
             bool on = false;
             if (hourlyPanel != null) on = await hourlyPanel.ToggleArrowModeAsync();
             if (rthPanel != null) on = await rthPanel.ToggleArrowModeAsync();
@@ -2125,6 +2152,7 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(chkBollingerEdges);
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
+        toolbarRightRow2.Controls.Add(btnBbVolArrow);
         if (stkControlsInToolbar)
         {
             toolbarRightRow2.Controls.Add(btnResetStk);
