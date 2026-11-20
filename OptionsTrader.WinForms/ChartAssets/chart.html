@@ -333,8 +333,8 @@
                 for (let i = 0; i + 1 < self._segments.length; i += 2) {
                   const demand = self._segments[i];
                   const supply = self._segments[i + 1];
-                  const xd = safeTimeToCoordinate(ts, demand.time);
-                  const xs = safeTimeToCoordinate(ts, supply.time);
+                  const xd = zoneSegX(ts, demand);
+                  const xs = zoneSegX(ts, supply);
                   const yd = candleSeries.priceToCoordinate(demand.price);
                   const ys = candleSeries.priceToCoordinate(supply.price);
                   if (xd == null || xs == null || yd == null || ys == null) continue;
@@ -349,7 +349,7 @@
                 }
 
                 self._segments.forEach(seg => {
-                  const x = safeTimeToCoordinate(ts, seg.time);
+                  const x = zoneSegX(ts, seg);
                   const y = candleSeries.priceToCoordinate(seg.price);
                   if (x == null || y == null) return;
                   ctx.strokeStyle = seg.color;
@@ -380,6 +380,43 @@
   }
 
   const zoneLinesPrimitive = new ZoneLinesPrimitive();
+
+  // x (CSS px) where a DZ/SZ line starts. A line drawn by a click is anchored by its LOGICAL position (the bar index, fractional), which
+  // logicalToCoordinate extrapolates past the last candle — so zones can be drawn in the empty space to the right, where there are no candles.
+  // Lines pushed from C# (the Simulator's mirror) only have a time and use it as before.
+  function zoneSegX(ts, seg) {
+    if (seg.logical != null) {
+      let x = null;
+      try { x = ts.logicalToCoordinate(seg.logical); } catch { x = null; }
+      if (x != null) return x;
+    }
+    return seg.time != null ? safeTimeToCoordinate(ts, seg.time) : null;
+  }
+
+  // Draws the next DZ/SZ line (green = demand, then red = supply, alternating) where the pixel (px, py) is — on a candle or in the empty space.
+  // clickTime is the candle time under the click, or null in the empty space (then the last candle's time is what the Simulator's mirror gets).
+  function addZoneLineFromClick(px, py, clickTime) {
+    const price = candleSeries.coordinateToPrice(py);
+    const logical = chart.timeScale().coordinateToLogical(px);
+    if (price == null || logical == null || allCandles.length === 0) return;
+    const color = dzSzNextIsSupply ? '#ef5350' : '#26a69a';
+    const time = clickTime ?? allCandles[allCandles.length - 1].time;
+
+    zoneLinesPrimitive._segments.push({ time, logical, price, color, selected: false });
+
+    dzSzAxisLabels.push(candleSeries.createPriceLine({
+      price, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, title: '',
+    }));
+
+    dzSzNextIsSupply = !dzSzNextIsSupply;
+
+    // Simulator only (SimulatorForm mirrors each line onto the 15m RTH chart at the same
+    // price) — harmless on the live chart, nothing listens for it there.
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ type: 'dzsz', time, price, color });
+    }
+    forceRepaint();
+  }
 
   // Toggle: one click on the button turns drawing mode ON — every 2 clicks on the chart from then
   // on draws a new demand+supply pair, forever, until the button is pressed again to turn it OFF.
@@ -923,7 +960,7 @@
     const tolerance = 6;
     for (let i = zoneLinesPrimitive._segments.length - 1; i >= 0; i--) {
       const seg = zoneLinesPrimitive._segments[i];
-      const x = safeTimeToCoordinate(ts, seg.time);
+      const x = zoneSegX(ts, seg);
       const y = candleSeries.priceToCoordinate(seg.price);
       if (x == null || y == null) continue;
       if (distToSegment(px, py, x, y, chart.timeScale().width(), y) <= tolerance) return i;
@@ -1362,7 +1399,12 @@
     // to a time via the time scale so every drawing tool (DZ/SZ, T-Line, H-Line, Rect, etc.)
     // works anywhere on the chart, not just where a candle happens to sit.
     const clickTime = param.time !== undefined ? param.time : chart.timeScale().coordinateToTime(param.point.x);
-    if (clickTime == null) return;
+    if (clickTime == null) {
+      // No time under the click (the empty space right of the last candle, or a gap): DZ/SZ still draws, anchored by logical position. The other
+      // tools keep needing a time.
+      if (dzSzArmed) addZoneLineFromClick(param.point.x, param.point.y, null);
+      return;
+    }
     const price = candleSeries.coordinateToPrice(param.point.y);
     if (price == null) return;
 
@@ -1535,23 +1577,7 @@
       }
     }
 
-    if (dzSzArmed) {
-      const color = dzSzNextIsSupply ? '#ef5350' : '#26a69a';
-
-      zoneLinesPrimitive._segments.push({ time: clickTime, price, color, selected: false });
-
-      dzSzAxisLabels.push(candleSeries.createPriceLine({
-        price, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, title: '',
-      }));
-
-      dzSzNextIsSupply = !dzSzNextIsSupply;
-
-      // Simulator only (SimulatorForm mirrors each line onto the 15m RTH chart at the same
-      // price) — harmless on the live chart, nothing listens for it there.
-      if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage({ type: 'dzsz', time: clickTime, price, color });
-      }
-    }
+    if (dzSzArmed) addZoneLineFromClick(param.point.x, param.point.y, clickTime);
 
     if (rectArmed) {
       if (!rectPending) {
