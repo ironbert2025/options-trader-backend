@@ -1240,7 +1240,7 @@
         // "Sal BB Vol" arrow (arrowLabelMode): same arrow, plus a label near its end — "waiting for an exit from the Bollinger band with volatility".
         // Single-shot (disarms itself) and NOT reported as a "diagonal_arrow_placed": it must not count for the red/green size comparison.
         if (arrowLabelMode) {
-          arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false, label: arrowLabelText });
+          arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false, label: arrowLabelText, showSide: arrowLabelText !== 'Ent a BB' }); // "Ent a BB" has no (Call)/(Put) line
           arrowPrimitive._preview = null;
           arrowPending = null;
           arrowArmed = false;
@@ -3008,9 +3008,11 @@
                     ctx.textAlign = toTheRight ? 'left' : 'right';
                     const tx = toTheRight ? X2 + gap : X2 - gap;
                     ctx.fillStyle = '#ffeb3b';
-                    ctx.fillText(a.label, tx, Y2 - fs * 0.6);
-                    ctx.fillStyle = a.red ? '#ff5252' : '#00e676';
-                    ctx.fillText(a.red ? '(Put)' : '(Call)', tx, Y2 + fs * 0.7);
+                    ctx.fillText(a.label, tx, a.showSide ? Y2 - fs * 0.6 : Y2); // alone: centered on the arrow's end
+                    if (a.showSide) {
+                      ctx.fillStyle = a.red ? '#ff5252' : '#00e676';
+                      ctx.fillText(a.red ? '(Put)' : '(Call)', tx, Y2 + fs * 0.7);
+                    }
                     ctx.restore();
                   }
 
