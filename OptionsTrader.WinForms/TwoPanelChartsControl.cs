@@ -2003,6 +2003,18 @@ public class TwoPanelChartsControl : UserControl
         if (hourlyPanel != null) hourlyPanel.OnDiagonalArrowPlacedEvent += RestartArrowAutoDisarmTimer;
         if (rthPanel != null) rthPanel.OnDiagonalArrowPlacedEvent += RestartArrowAutoDisarmTimer;
 
+        // "DZ/SZ": a copy of the Simulator's button — the zone-lines drawing mode — but on panel 2 (15m RTH) only. While it is on, click 1 draws a green line
+        // (demand) and click 2 a red one (supply), from the click to the right edge; each pair also fills the zone between its two lines; and so on, pair after
+        // pair, until the button is pressed again. A line is selected with a click and removed with Delete (its pair goes with it). Session-only, like the
+        // Simulator's and the popup's.
+        var btnDzSz = new Button { Text = "DZ/SZ", Size = new Size(60, 24) };
+        btnDzSz.Click += async (s, e) =>
+        {
+            if (rthPanel == null) return;
+            var on = await rthPanel.ToggleDzSzModeAsync();
+            btnDzSz.BackColor = on ? Color.LightGreen : SystemColors.Control;
+        };
+
         // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual
         // reminder that a Bollinger exit with volatility is awaited. It shares the page's arrow state with the plain Arrow tool, so each button
         // disarms the other before arming. It does not count for the red/green pair of the wick analysis nor for the options-grid scroll.
@@ -2149,6 +2161,7 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(btnPLine);
         toolbarRight.Controls.Add(TextButton);
         toolbarRight.Controls.Add(ArrowButton);
+        toolbarRight.Controls.Add(btnDzSz);
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnBbVolArrow);
