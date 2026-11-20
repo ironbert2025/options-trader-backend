@@ -1952,7 +1952,7 @@
                   if (x == null || y == null) return;
                   ctx.strokeStyle = '#ba68c8'; // purple, distinct from H-Line's solid red
                   ctx.lineWidth = 2 * scope.horizontalPixelRatio;
-                  ctx.setLineDash([6 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]);
+                  ctx.setLineDash([12 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]); // 12 px dash, 4 px gap (was 6 / 4)
                   ctx.beginPath();
                   ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
                   ctx.lineTo(scope.bitmapSize.width, y * scope.verticalPixelRatio);
