@@ -159,6 +159,7 @@ public class SimulatedChartPanel : Panel
         if (_webView.CoreWebView2 == null) return;
         await _webView.CoreWebView2.ExecuteScriptAsync("resetViewForNewDay();");
         _visibleDaysSet = false;
+        _pLines.Clear();
     }
 
     // Replaces the whole visible candle series with the given list — used instead of the live
@@ -914,6 +915,33 @@ public class SimulatedChartPanel : Panel
         return _tLineArmed;
     }
 
+    // ---- P-Line ("price alert" line), ported from the live ChartPanel: single-click dashed horizontal line, single-shot (the tool disarms itself after one
+    // placement). Each placed line is armed against the simulated spot: it fires OnPLineCrossedEvent once when the price reaches it from the side it was
+    // placed on; the drawn line itself stays. Session-only.
+    public async Task<bool> TogglePLineModeAsync()
+    {
+        if (_webView.CoreWebView2 == null) return false;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("togglePLine();");
+        return result == "true";
+    }
+
+    public event Action? OnPLinePlacedEvent;
+    public event Action<decimal, string>? OnPLineCrossedEvent;
+    private readonly List<(decimal Price, string Direction)> _pLines = new();
+
+    // Called by the Simulator with the spot at the chart clock after every render.
+    public void EvaluatePLineCross(decimal price)
+    {
+        for (int i = _pLines.Count - 1; i >= 0; i--)
+        {
+            var (linePrice, direction) = _pLines[i];
+            var crossed = direction == "above" ? price >= linePrice : price <= linePrice;
+            if (!crossed) continue;
+            _pLines.RemoveAt(i);
+            OnPLineCrossedEvent?.Invoke(linePrice, direction);
+        }
+    }
+
     public async Task ClearTLineAsync()
     {
         if (_webView.CoreWebView2 == null) return;
@@ -1224,6 +1252,23 @@ public class SimulatedChartPanel : Panel
             if (type == "diagonal_arrow_deleted")
             {
                 HandleDiagonalArrowDeleted(root.GetProperty("red").GetBoolean());
+                return;
+            }
+
+            if (type == "pline_add")
+            {
+                _pLines.Add((root.GetProperty("price").GetDecimal(), root.GetProperty("direction").GetString() ?? "above"));
+                return;
+            }
+            if (type == "pline_delete")
+            {
+                var deleted = root.GetProperty("price").GetDecimal();
+                _pLines.RemoveAll(l => Math.Abs(l.Price - deleted) < 0.005m);
+                return;
+            }
+            if (type == "pline_placed")
+            {
+                OnPLinePlacedEvent?.Invoke(); // the single-shot tool disarmed itself: the button's color resets
                 return;
             }
 

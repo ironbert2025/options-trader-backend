@@ -304,6 +304,19 @@ public class SimulatorForm : Form
         btnOneMinChart.Click += (s, e) => { _ = _rthChart.RequestLastCandleDetailAsync(); };
         _pnlDzSz.Controls.Add(btnOneMinChart);
 
+        // "P-Line": price-alert line on the 15m RTH chart (panel 2), same tool as the live app's P-Line button. Single-shot: the button lights up while
+        // armed and resets when the line is placed. When the simulated spot reaches the line, the event log says so (once per line).
+        var btnPLine = new Button { Text = "P-Line", Location = new Point(192, 0), Size = new Size(60, 26) };
+        btnPLine.Click += async (s, e) =>
+        {
+            var on = await _rthChart.TogglePLineModeAsync();
+            btnPLine.BackColor = on ? Color.MediumPurple : SystemColors.Control;
+        };
+        _rthChart.OnPLinePlacedEvent += () => btnPLine.BackColor = SystemColors.Control;
+        _rthChart.OnPLineCrossedEvent += (price, direction) =>
+            LogSimEvent($"[P-Line] {_symbol}: precio cruzó {price:F2} {(direction == "above" ? "▲" : "▼")}");
+        _pnlDzSz.Controls.Add(btnPLine);
+
     }
 
     // "Arrow" (diagonal, RTH chart only) + "Stk Call"/"Stk Put" — ported from the live app's
@@ -2312,6 +2325,9 @@ public class SimulatorForm : Form
         var rthTimeOfDay = EasternTime(uptoUtc).TimeOfDay;
         if (rthTimeOfDay >= new TimeSpan(9, 30, 0) && rthTimeOfDay < new TimeSpan(16, 0, 0) && intradayUpToNow.Count > 0)
             _ = _rthChart.UpdateSpotOutsideBBAsync(intradayUpToNow[^1].Close);
+
+        // P-Line alerts (panel 2): the spot at the chart clock against every armed line.
+        if (intradayUpToNow.Count > 0) _rthChart.EvaluatePLineCross(intradayUpToNow[^1].Close);
     }
 
     // ----- Demo trades (practice only — separate from real/demo trades in Form1) -----
