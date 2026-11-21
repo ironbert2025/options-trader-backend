@@ -690,6 +690,7 @@ public class TwoPanelChartsControl : UserControl
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
         public DateTime OpenedUtc { get; init; } = DateTime.UtcNow; // the first click, for the Duration written at the Close
+        public List<(decimal Strike, decimal Ask)> Between { get; init; } = new(); // pretend trades: same-side strikes strictly between the ATM and the clicked strike, with their Ask at the Open
         public decimal? CurrentBid, CurrentPct, MinPct, MaxPct; // live: refreshed with every options-grid update
     }
 
@@ -702,6 +703,48 @@ public class TwoPanelChartsControl : UserControl
         p.CurrentPct = pct;
         if (pct < 0m && (p.MinPct == null || pct < p.MinPct)) p.MinPct = pct;
         if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
+    }
+
+    // Same-side strikes strictly between the ATM (nearest to the spot) and the clicked strike, level 1 (next to the ATM) first, with their Ask now.
+    // Empty when the clicked strike is the ATM or level 1.
+    private List<(decimal Strike, decimal Ask)> PracticeBetweenAtOpen(string type, decimal clicked)
+    {
+        var result = new List<(decimal Strike, decimal Ask)>();
+        try
+        {
+            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            if (all == null || all.Count == 0) return result;
+            var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
+            var spot = _lastLiveSpotPrice ?? quotes.FirstOrDefault()?.SpotPrice;
+            if (spot is not { } sp || quotes.Count == 0) return result;
+            var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - sp)).First().StrikePrice;
+            var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
+            var between = quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi);
+            foreach (var q in clicked > atm ? between.OrderBy(q => q.StrikePrice) : between.OrderByDescending(q => q.StrikePrice))
+                result.Add((q.StrikePrice, q.Ask));
+        }
+        catch { /* no summary then */ }
+        return result;
+    }
+
+    // Close: the pretend trades of PracticeBetweenAtOpen — same entry moment, exit at the Bid of this moment — as a Markdown table.
+    private string PracticeSummaryTable(PracticeState p)
+    {
+        if (p.Between.Count == 0) return string.Empty;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+        var side = p.Type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var sb = new System.Text.StringBuilder();
+        sb.Append("\n\n**Trades simulados entre el ATM y el strike (level 1 en adelante)**\n\n| Strike | Ask | Bid salida | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n");
+        foreach (var (strike, ask) in p.Between)
+        {
+            var q = all?.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == strike);
+            if (q == null || ask <= 0m) { sb.Append(string.Create(inv, $"| {strike:0.##} | {ask:0.00} | — | — | — | — |\n")); continue; }
+            var diff = q.Bid - ask;
+            sb.Append(string.Create(inv, $"| {strike:0.##} | {ask:0.00} | {q.Bid:0.00} | {diff:+0.00;-0.00;0.00} | {diff / ask * 100m:+0.0;-0.0;0.0}% | {diff * 100m:+0.00;-0.00;0.00} |\n"));
+        }
+        return sb.ToString();
     }
 
     // Called after every options-grid refresh: the practice row's current Bid -> C_Bid, PnL%, Min / Max; refreshes the tooltip if it is showing.
@@ -867,7 +910,7 @@ public class TwoPanelChartsControl : UserControl
                 var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
-                _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number };
+                _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Between = PracticeBetweenAtOpen(type, strike) };
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
@@ -899,7 +942,7 @@ public class TwoPanelChartsControl : UserControl
             var pct = diff / p.Ask * 100m;
             SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
                 string.Create(inv, $"**Close {nowEt:HH:mm:ss} ET** · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
-                    $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}", // same hh:mm:ss as a trade's Duration
+                    $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}" + PracticeSummaryTable(p), // same hh:mm:ss as a trade's Duration
                 closes: true, chart, grid, external);
         }
         finally { _practiceBusy = false; }
