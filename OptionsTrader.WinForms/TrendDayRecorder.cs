@@ -59,7 +59,7 @@ internal static class TrendDayRecorder
                 {
                     st.LongText = l[1]; st.LongStruck = l[2] == "1"; st.ShortText = l[3]; st.ShortStruck = l[4] == "1"; st.Exposed = l[5] == "1";
                     st.Strategies = l[6].Split('+', StringSplitOptions.RemoveEmptyEntries).ToList();
-                    st.HasSnapshot = true;
+                    st.HasSnapshot = l[1].Length > 0; // a file saved only for a strategy (no snapshot yet) has empty words
                 }
             }
         }
@@ -100,14 +100,17 @@ internal static class TrendDayRecorder
         }
     }
 
-    // A strategy button ("CT15Min" / "SalBBVol") was touched.
-    public static void NoteStrategy(string symbol, string strategy, Action<string> log)
+    // A strategy button ("CT15Min" / "SalBBVol" / "EntBBVol") was touched. happened = false (right click): the conditions were there but the
+    // strategy did not happen — kept as "~Name" in the list and written struck through. The last click wins; no duplicates.
+    public static void NoteStrategy(string symbol, string strategy, Action<string> log, bool happened = true)
     {
         lock (Gate)
         {
             _log = log;
             var st = StateFor(symbol);
-            if (!st.Strategies.Contains(strategy)) st.Strategies.Add(strategy);
+            var entry = happened ? strategy : "~" + strategy;
+            var at = st.Strategies.FindIndex(x => x.TrimStart('~') == strategy);
+            if (at >= 0) st.Strategies[at] = entry; else st.Strategies.Add(entry);
             if (st.HasSnapshot)
             {
                 SaveState(symbol, st);
@@ -116,7 +119,11 @@ internal static class TrendDayRecorder
             else if (TimeOnly.FromDateTime(NowEastern()) < SnapshotAt)
                 SaveState(symbol, st); // before the initial state exists: remembered, written together with the row at 9:29:45
             else
-                log($"Tendencias: {symbol} sin estado inicial de hoy (9:29:45) — {strategy} no se registra en el CSV.");
+            {
+                // No initial state today (the app started after 9:29:45): the row still goes to General.md (Tendencia "—") so the statistics keep it.
+                SaveState(symbol, st);
+                WriteRow(symbol, st);
+            }
         }
     }
 
@@ -131,7 +138,7 @@ internal static class TrendDayRecorder
         if (!pair && st.Strategies.Count == 0) return; // General only fills when a button is touched
         var date = st.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var expuesto = st.Exposed ? "Exp" : string.Empty;
-        var estrategia = string.Join("+", st.Strategies);
+        var estrategia = string.Join("+", st.Strategies.Select(x => x.StartsWith('~') ? $"~~{x[1..]}~~" : x));
         string file; string[] header, row;
         if (pair)
         {
@@ -143,7 +150,8 @@ internal static class TrendDayRecorder
         {
             file = "General.md";
             header = new[] { "Fecha", "Simbolo", "Expuesto", "Estrategia", "Tendencia" };
-            row = new[] { date, symbol, expuesto, estrategia, $"{Describe(st.LongText, st.LongStruck)} - {Describe(st.ShortText, st.ShortStruck)}" };
+            var tendencia = st.HasSnapshot ? $"{Describe(st.LongText, st.LongStruck)} - {Describe(st.ShortText, st.ShortStruck)}" : "—";
+            row = new[] { date, symbol, expuesto, estrategia, tendencia };
         }
         // a newer row of the same symbol/day/file replaces the one waiting for a retry
         Queue.RemoveAll(p => p.File == file && p.Row[0] == date && p.Row[1] == symbol);

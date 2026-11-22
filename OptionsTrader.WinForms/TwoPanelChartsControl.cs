@@ -1674,6 +1674,18 @@ public class TwoPanelChartsControl : UserControl
         var btnEntBbVol = new Button { Text = "Ent BB Vol", Size = new Size(70, 24) };
         btnEntBbVol.Click += (s, e) => { SaveManualSnapshot("EntBBVol", "EntBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "EntBBVol", TrendLog); };
 
+        // RIGHT click on a strategy button = "the conditions (T-Line) were there but the strategy did not happen": the strategy goes struck through
+        // (~~name~~) in the trend tables' Estrategia cell, for the statistics. Only that cell — no snapshot, no image. A normal click later turns it back.
+        void NotHappenedOnRightClick(Button b, string strategy) =>
+            b.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right && b.ClientRectangle.Contains(e.Location))
+                    TrendDayRecorder.NoteStrategy(_symbol, strategy, TrendLog, happened: false);
+            };
+        NotHappenedOnRightClick(btnCt15Min, "CT15Min");
+        NotHappenedOnRightClick(btnSalBbVol, "SalBBVol");
+        NotHappenedOnRightClick(btnEntBbVol, "EntBBVol");
+
         // "Stk Call"/"Stk Put" — panel 2 only. Toggle: ON captures the grid's closest 4 Call/Put
         // strikes to spot (Level 1-4) and draws them as short dashed reference lines pinned to
         // panel 2's right edge; OFF clears them. Captured ONCE at click time — per explicit
