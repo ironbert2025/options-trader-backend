@@ -2601,8 +2601,8 @@ public class SimulatorForm : Form
         var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - spot)).First().StrikePrice;
         if (clicked == atm) return;
         var between = clicked > atm
-            ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice < clicked).OrderBy(q => q.StrikePrice)
-            : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice > clicked).OrderByDescending(q => q.StrikePrice);
+            ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice < clicked).OrderByDescending(q => q.StrikePrice)
+            : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice > clicked).OrderByDescending(q => q.StrikePrice); // highest strike first, like the chart
 
         var main = _openSimTrades.LastOrDefault(t => t.OptionType == rowType && t.StrikePrice == clicked);
         var suppressAutoClose = _rbNoTrade.Checked;
@@ -2623,6 +2623,16 @@ public class SimulatorForm : Form
                 main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true));
             SetSimMoneyness(gridRow, rowType, q.StrikePrice, step.UnderlyingPrice);
             opened.Add(q.StrikePrice);
+        }
+        if (opened.Count > 0 && main != null)
+        {
+            // The trades grid lists this click's trades (the clicked one + the range ones) highest strike on top, like the chart. Only these rows
+            // move: they sit together at the end of the grid, so the older trades keep their places.
+            var group = _openSimTrades.Where(t => t.EntryTime == step.Time && t.OptionType == rowType && (t == main || t.Extra && opened.Contains(t.StrikePrice)))
+                                      .OrderByDescending(t => t.StrikePrice).ToList();
+            var first = group.Min(t => t.Row.Index);
+            foreach (var g in group) _dgvTrades.Rows.Remove(g.Row);
+            for (var i = 0; i < group.Count; i++) _dgvTrades.Rows.Insert(first + i, group[i].Row);
         }
         if (opened.Count > 0)
             LogSimEvent($"{EasternTime(step.Time):HH:mm:ss} Trades de rango ({rowType}) entre ATM {atm:F2} y {clicked:F2}: {string.Join(", ", opened.Select(k => k.ToString("F2")))}");

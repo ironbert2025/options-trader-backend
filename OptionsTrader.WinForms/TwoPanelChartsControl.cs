@@ -721,7 +721,7 @@ public class TwoPanelChartsControl : UserControl
             var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - sp)).First().StrikePrice;
             var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
             var between = quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi);
-            foreach (var q in clicked > atm ? between.OrderBy(q => q.StrikePrice) : between.OrderByDescending(q => q.StrikePrice))
+            foreach (var q in between.OrderByDescending(q => q.StrikePrice)) // highest strike on top, like the chart
                 result.Add((q.StrikePrice, q.Ask));
         }
         catch { /* no summary then */ }
@@ -744,8 +744,9 @@ public class TwoPanelChartsControl : UserControl
             var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - sp)).First().StrikePrice;
             if (clicked == atm) return string.Empty;
             var rows = clicked > atm
-                ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice <= clicked).OrderBy(q => q.StrikePrice)
-                : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice >= clicked).OrderByDescending(q => q.StrikePrice);
+                ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice <= clicked)
+                : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice >= clicked);
+            rows = rows.OrderByDescending(q => q.StrikePrice); // always highest strike on top, like the chart
             var strikeQuotes = rows.Select(q => new StrikeQuote(q.StrikePrice, q.Bid, q.Ask, q.Delta, q.Gamma)).ToList();
             if (strikeQuotes.Count == 0) return string.Empty;
 
