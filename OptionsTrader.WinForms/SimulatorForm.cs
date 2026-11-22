@@ -2342,7 +2342,7 @@ public class SimulatorForm : Form
 
     // ----- Demo trades (practice only — separate from real/demo trades in Form1) -----
 
-    private sealed record OpenSimTrade(DataGridViewRow Row, string OptionType, decimal StrikePrice, int Contracts, DateTime EntryTime, decimal EntryPrice, decimal TBid, bool SuppressAutoClose, string SpotColor, string PairId);
+    private sealed record OpenSimTrade(DataGridViewRow Row, string OptionType, decimal StrikePrice, int Contracts, DateTime EntryTime, decimal EntryPrice, decimal TBid, bool SuppressAutoClose, string SpotColor, string PairId, bool Extra = false); // Extra: opened by an Ask click as one of the strikes between the ATM and the clicked one — no chart marks
 
     // Same alternating white/yellow-per-trade convention as Form1.NextEntrySpotColor — total
     // count across the session, not "how many currently open".
@@ -2517,10 +2517,14 @@ public class SimulatorForm : Form
     private void DgvChain_CellClick(object? sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0 || _currentIndex < 0) return;
-        if (e.ColumnIndex != _dgvChain.Columns["colStrikePrice"].Index) return;
+        var isStrikeClick = e.ColumnIndex == _dgvChain.Columns["colStrikePrice"].Index;
+        var isAskClick = e.ColumnIndex == _dgvChain.Columns["colCallAsk"].Index || e.ColumnIndex == _dgvChain.Columns["colPutAsk"].Index;
+        if (!isStrikeClick && !isAskClick) return;
 
         var row      = _dgvChain.Rows[e.RowIndex];
         var rowType  = row.Tag?.ToString() ?? "CALL";
+        // An Ask click only counts on the Ask of the row's own side (calls rows: Call Ask; puts rows: Put Ask).
+        if (isAskClick && e.ColumnIndex != _dgvChain.Columns[rowType == "CALL" ? "colCallAsk" : "colPutAsk"].Index) return;
         var strikeOk = decimal.TryParse(row.Cells["colStrikePrice"].Value?.ToString(), out var strike);
         if (!strikeOk) return;
 
@@ -2581,6 +2585,47 @@ public class SimulatorForm : Form
         LogSimEvent($"{nowStr} Trade Manual ({rowType})  SpotPrice: {entrySpot:F2}  StrikePrice: {strike:F2}  Ask: {ask:F2}  Contracts: {contracts}");
         LogSimEvent($"{nowStr} EntryPrice: {ask:F2}");
         LogSimEvent($"{nowStr} Set Target: {tBid:F2}");
+
+        if (isAskClick) OpenSimRangeTrades(step, rowType, strike);
+    }
+
+    // Ask click: besides the clicked strike's trade, one trade for every OTHER strike of the same side between the ATM (excluded, the strike nearest
+    // to the spot) and the clicked strike — each at its own Ask of this step, its own contracts, same Trade / No Trade mode. They run in the trades
+    // grid like any trade (live PnL, Min / Max) until the simulation is stopped or each one's Close is pressed. No chart marks for them.
+    private void OpenSimRangeTrades(SimulationStep step, string rowType, decimal clicked)
+    {
+        var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var quotes = step.Quotes.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
+        if (quotes.Count == 0) return;
+        var spot = CurrentTickSpot(step);
+        var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - spot)).First().StrikePrice;
+        if (clicked == atm) return;
+        var between = clicked > atm
+            ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice < clicked).OrderBy(q => q.StrikePrice)
+            : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice > clicked).OrderByDescending(q => q.StrikePrice);
+
+        var main = _openSimTrades.LastOrDefault(t => t.OptionType == rowType && t.StrikePrice == clicked);
+        var suppressAutoClose = _rbNoTrade.Checked;
+        decimal.TryParse(TargetSettingsStore.Load(), out var targetPct);
+        var opened = new List<decimal>();
+        foreach (var q in between.ToList())
+        {
+            if (q.Bid <= 0m || q.Ask <= 0m) continue; // same "blocked" rule as the grid: no Bid, no trade
+            if (_openSimTrades.Any(t => t.OptionType == rowType && t.StrikePrice == q.StrikePrice)) continue; // already open
+            if (!int.TryParse(GetSimContractsValue(q.Ask), out var contracts) || contracts <= 0) continue;
+            var tBid = Math.Round(q.Ask * (1 + targetPct / 100m) + Form1.TargetCommissionPerContract, 2);
+            var gridRow = _dgvTrades.Rows[_dgvTrades.Rows.Add(
+                EasternTime(step.Time).ToString("HH:mm:ss"), rowType, q.StrikePrice.ToString("F2"),
+                q.Bid.ToString("F2"), q.Ask.ToString("F2"), contracts, q.Ask.ToString("F2"),
+                q.Ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", suppressAutoClose ? string.Empty : targetPct.ToString("F0"))];
+            gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+            _openSimTrades.Add(new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
+                main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true));
+            SetSimMoneyness(gridRow, rowType, q.StrikePrice, step.UnderlyingPrice);
+            opened.Add(q.StrikePrice);
+        }
+        if (opened.Count > 0)
+            LogSimEvent($"{EasternTime(step.Time):HH:mm:ss} Trades de rango ({rowType}) entre ATM {atm:F2} y {clicked:F2}: {string.Join(", ", opened.Select(k => k.ToString("F2")))}");
     }
 
     // Recomputes PnL for every open demo trade against the current step's chain — same formula
@@ -2655,8 +2700,11 @@ public class SimulatorForm : Form
         // for a Call, below for a Put), per explicit request.
         var closeIsCall = trade.OptionType.Equals("CALL", StringComparison.OrdinalIgnoreCase);
         var closeSpot = CurrentTickSpot(step);
-        _ = _rthChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
-        _ = _fullChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
+        if (!trade.Extra) // the range trades of an Ask click have no open mark, so no close mark either
+        {
+            _ = _rthChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
+            _ = _fullChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
+        }
 
         // Same log message shape as Form1.CloseTradeRowAsync's live log lines.
         var nowStr      = EasternTime(step.Time).ToString("HH:mm:ss");

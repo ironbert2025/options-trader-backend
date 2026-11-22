@@ -728,6 +728,50 @@ public class TwoPanelChartsControl : UserControl
         return result;
     }
 
+    // Open: projection of the strikes between the ATM (excluded) and the clicked strike (included), same side, level 1 first — one row per strike,
+    // one column per spot move in FAVOR of the leg (0.5 / 1.0 / 1.5 / 2.0 USD), with the same Delta + Gamma 2nd-order Taylor estimate as the 1-minute
+    // chart (TargetEstimator): projected Bid = Bid + |Delta|·dS + ½·Gamma·dS², net per contract after the 1.30 commission, and its % of the Ask paid.
+    private string PracticeProjectionTable(string type, decimal clicked)
+    {
+        try
+        {
+            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            if (all == null || all.Count == 0) return string.Empty;
+            var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
+            var spot = _lastLiveSpotPrice ?? quotes.FirstOrDefault()?.SpotPrice;
+            if (spot is not { } sp || quotes.Count == 0) return string.Empty;
+            var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - sp)).First().StrikePrice;
+            if (clicked == atm) return string.Empty;
+            var rows = clicked > atm
+                ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice <= clicked).OrderBy(q => q.StrikePrice)
+                : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice >= clicked).OrderByDescending(q => q.StrikePrice);
+            var strikeQuotes = rows.Select(q => new StrikeQuote(q.StrikePrice, q.Bid, q.Ask, q.Delta, q.Gamma)).ToList();
+            if (strikeQuotes.Count == 0) return string.Empty;
+
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var moves = new[] { 0.5m, 1.0m, 1.5m, 2.0m };
+            var perMove = moves.Select(dS => TargetEstimator.Compute(strikeQuotes, dS, _ => 1)).ToList();
+            var sb = new System.Text.StringBuilder();
+            sb.Append("\n\n**Proyección ").Append(type == "CALL" ? "Calls" : "Puts").Append(" entre el ATM y el strike (dS a favor; Bid proyectado → neto $/contrato (%))**\n\n");
+            sb.Append("| Strike | Ask | Delta | Gamma | dS 0.5 | dS 1.0 | dS 1.5 | dS 2.0 |\n|---|---|---|---|---|---|---|---|\n");
+            for (var i = 0; i < strikeQuotes.Count; i++)
+            {
+                var q = strikeQuotes[i];
+                sb.Append(string.Create(inv, $"| {q.Strike:0.##} | {q.Ask:0.00} | {q.Delta:0.000} | {q.Gamma:0.000} |"));
+                foreach (var list in perMove)
+                {
+                    var e = list[i];
+                    var pct = q.Ask > 0m ? e.Net / q.Ask : 0m; // net $ per contract / (Ask × 100) × 100
+                    sb.Append(string.Create(inv, $" {e.ExitBid:0.00} → {e.Net:+0.00;-0.00;0.00} $ ({pct:+0.0;-0.0;0.0}%) |"));
+                }
+                sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+        catch { return string.Empty; }
+    }
+
     // Close: the pretend trades of PracticeBetweenAtOpen — same entry moment, exit at the Bid of this moment — as a Markdown table.
     private string PracticeSummaryTable(PracticeState p)
     {
@@ -920,7 +964,7 @@ public class TwoPanelChartsControl : UserControl
                 var spot = _lastLiveSpotPrice is { } sp ? string.Create(inv, $" · Spot {sp:0.00}") : string.Empty;
                 SimPriceActionMarkdownWriter.AppendPractice(run,
                     string.Create(inv, $"## Práctica #{number} — {type} {strike:0.##}{exp}"),
-                    string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}"),
+                    string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}") + PracticeProjectionTable(type, strike),
                     closes: false, chart, grid, external);
             }
             finally { _practiceBusy = false; }
