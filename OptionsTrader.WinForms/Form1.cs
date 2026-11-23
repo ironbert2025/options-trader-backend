@@ -26,7 +26,7 @@ file record TradeRowTag(int TradeId, DateTime EntryTime, bool SuppressAutoClose 
     DateOnly ExpirationDate = default, decimal EntrySpotPrice = 0m,
     int? ReinforcementGroupId = null, bool IsReinforcementResult = false,
     string EntrySpotColor = "#ffffff", Guid? LocalId = null, string? EntryImagePath = null,
-    string? EntryExtImagePath = null);
+    string? EntryExtImagePath = null, string? ProjectionMd = null, List<PretendTrade>? RangeTrades = null);
 
 public partial class Form1 : Form
 {
@@ -2002,6 +2002,38 @@ public partial class Form1 : Form
         finally { _fetchGate.Release(); }
     }
 
+    // The spot reached a P-Line: every open Demo / Simulation trade of this symbol closes right there (Real ones never), whatever its target — the
+    // first event wins, target or P-Line. A fresh chain request first (or waiting for the one in flight) so the exit Bids are current; the white
+    // close mark takes the spot of the instant of the cross (spotAtCross), not the one after the request.
+    internal async Task ClosePLineTradesAsync(string symbol, decimal pLine, decimal? spotAtCross)
+    {
+        if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return;
+        bool IsOpenPaperTrade(DataGridViewRow r) =>
+            string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()) && r.Tag is TradeRowTag &&
+            (string.Equals(r.Cells["colTradeDemoReal"].Value?.ToString(), "Demo", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(r.Cells["colTradeDemoReal"].Value?.ToString(), "Simulation", StringComparison.OrdinalIgnoreCase));
+        if (!dgvTrades.Rows.Cast<DataGridViewRow>().Any(IsOpenPaperTrade)) return;
+
+        try { await EnsureFreshQuotesAsync(); } catch { /* the last Bids stay */ }
+        LogLine($"{DateTime.Now:HH:mm:ss} [P-Line] {symbol}: precio cruzó {pLine:F2} — se cierran los trades demo / simulación abiertos", Color.Orange);
+
+        var groupsDone = new HashSet<int>();
+        foreach (var row in dgvTrades.Rows.Cast<DataGridViewRow>().Where(IsOpenPaperTrade).ToList())
+        {
+            if (!string.IsNullOrEmpty(row.Cells["colTradeExitTime"].Value?.ToString())) continue; // closed meanwhile (e.g. by its target during the request)
+            decimal? bid = decimal.TryParse(row.Cells["colTradeCBid"].Value?.ToString(), out var b) ? b : null;
+            if (row.Tag is TradeRowTag { ReinforcementGroupId: { } groupId })
+            {
+                if (!groupsDone.Add(groupId)) continue;
+                var groupRows = dgvTrades.Rows.Cast<DataGridViewRow>()
+                    .Where(r => r.Tag is TradeRowTag t && t.ReinforcementGroupId == groupId && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()))
+                    .ToList();
+                foreach (var groupRow in groupRows) await CloseTradeRowAsync(groupRow, "PLINE", bid, spotAtCross);
+            }
+            else await CloseTradeRowAsync(row, "PLINE", bid, spotAtCross);
+        }
+    }
+
     // Before a demo / simulated trade (or a practice) is opened from the Charts tab: make sure the grids hold a chain that is as fresh as
     // possible. Nothing in flight -> one request right now. A request ALREADY in flight (polling or manual) -> no new one: wait for that one to
     // finish, its answer refreshes the grids. Returns true when fresh data arrived; false when it could not (no ticker / credentials, or the
@@ -3308,7 +3340,10 @@ public partial class Form1 : Form
             expDateOverride: expDateOverride, isSimulation: isSimulation);
 
         if (reinforcementRow.Tag is TradeRowTag rTag)
-            reinforcementRow.Tag = rTag with { ReinforcementGroupId = reinforcementId, IsReinforcementResult = true };
+        {
+            var srcTag = sourceRow.Tag as TradeRowTag; // the first leg's Open projection and pretend trades go to the combined row (the legs do not write them)
+            reinforcementRow.Tag = rTag with { ReinforcementGroupId = reinforcementId, IsReinforcementResult = true, ProjectionMd = srcTag?.ProjectionMd, RangeTrades = srcTag?.RangeTrades };
+        }
         // The 2 original legs stop auto-closing on their OWN (now-stale) target once they're part
         // of a group — per explicit request, only the combined reinforcement row's target drives
         // the auto-close from here on (UpdateTradesPnL already skips SuppressAutoClose rows). They
@@ -3427,6 +3462,7 @@ public partial class Form1 : Form
         // highlighted there (gray/light-green row) for the rest of the session, even after this
         // trade closes — see _chartsTabHighlightedStrikes' own comment. Read-and-reset, same
         // pattern as the other Charts-tab-origin flags above.
+        var openedFromChartsTab = _lastTradeOpenFromChartsTab; // read before the reset below: the Open projection / pretend trades are for trades opened from this tab
         if (_lastTradeOpenFromChartsTab && strikeForMoneyness > 0)
         {
             var highlightExpiration = expDateOverride ?? ExpirationDateResolver.Resolve(_selectedTicker?.ExpDate ?? string.Empty);
@@ -3471,9 +3507,19 @@ public partial class Form1 : Form
         var simulationLocalId = isSimulation ? Guid.NewGuid() : (Guid?)null;
         // Screenshot of the symbol's external screen region at the moment of the Open (null without saved coordinates).
         var openExtPath = ExternalScreenCapture.CaptureForTrade(symbol, rowType, "OpenExt");
+        // Demo / Simulation trades opened from the Charts tab (not Real, not a Refuerzo's combined row — that one takes them from its source leg):
+        // the Open projection table (with the pending P-Line) and the pretend trades, both for the markdown note.
+        string? projectionMd = null;
+        List<PretendTrade>? rangeTrades = null;
+        if (openedFromChartsTab && (isDemo || isSimulation) && entryLabel != "Trade Refuerzo" && _chartsTabForm != null && _chartsTabForm.Symbol == symbol
+            && decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
+        {
+            int.TryParse(contracts, out var infoContracts);
+            (projectionMd, rangeTrades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, infoContracts, entryTime);
+        }
         newRow.Tag = new TradeRowTag(tradeId, entryTime, suppressAutoClose, accountHash, occSymbol, quantity,
             ExpirationDate: expDate, EntrySpotPrice: entrySpot, EntrySpotColor: entrySpotColor,
-            LocalId: simulationLocalId, EntryExtImagePath: openExtPath);
+            LocalId: simulationLocalId, EntryExtImagePath: openExtPath, ProjectionMd: projectionMd, RangeTrades: rangeTrades);
         PadWithBlankRows(dgvTrades, 4);
 
         if (!isSimulation)
@@ -4498,7 +4544,7 @@ public partial class Form1 : Form
     // group makes them all close at the price that's actually true for all of them (same underlying
     // quote), matching exactly what the MANUAL group-close path already does correctly (see
     // DgvTrades_CellClick's own comment: "each at its own current C_Bid").
-    private async Task CloseTradeRowAsync(DataGridViewRow row, string closeType, decimal? exitPriceOverride = null)
+    private async Task CloseTradeRowAsync(DataGridViewRow row, string closeType, decimal? exitPriceOverride = null, decimal? closeSpotOverride = null)
     {
         var now       = DateTime.Now;
         var nowStr    = now.ToString("HH:mm:ss");
@@ -4564,7 +4610,7 @@ public partial class Form1 : Form
         // Live websocket price at close time (see WireLiveSpotTracking) — the real spot the trade
         // closed against, not the last ~6s poll (_lastSpotPrice), per explicit request. Also reused
         // below for the ΔS and white/yellow close-spot marker lines.
-        var closeSpot = _lastLiveSpotPrice ?? _lastSpotPrice;
+        var closeSpot = closeSpotOverride ?? _lastLiveSpotPrice ?? _lastSpotPrice; // closeSpotOverride: the P-Line close passes the spot of the instant of the cross
         decimal? closeTradeStrike = decimal.TryParse(strike, out var closeTradeStrikeParsed) ? closeTradeStrikeParsed : null;
         var spotPrice = closeSpot > 0 ? closeSpot.ToString("F2") : string.Empty;
         var symbol    = _selectedTicker?.Symbol ?? "UNK";
@@ -4787,21 +4833,34 @@ public partial class Form1 : Form
         // explicit request) — writes straight to its own "_Sim_Trades.md" using the LOCAL entry/
         // close/trade-log snapshot paths already captured, no S3 URL needed. The upload below
         // stays real/demo-only — see RecordEntryAsync's matching isSimulation skip on the entry side.
+        // The note's extras: the Open projection (start of the entry) and the pretend trades table at this close. A Refuerzo's two source legs do not
+        // write them — the combined row does.
+        string? noteProjection = null, noteTable = null;
+        if (tag != null && !tag.IsReinforcementResult && tag.ReinforcementGroupId != null) { /* a source leg */ }
+        else if (tag != null)
+        {
+            noteProjection = tag.ProjectionMd;
+            if (tag.RangeTrades is { Count: > 0 } closingTrades)
+            {
+                foreach (var ct in closingTrades.Where(x => x.IsClicked)) ct.ApplyBid(exitBid); // the clicked trade closes at this exit Bid
+                noteTable = PretendTrades.Table(type.ToUpperInvariant(), closingTrades);
+            }
+        }
         if (isSimulation)
         {
             DailyTradeLogWriter.AppendSimTrade(symbol, type, tag?.EntryTime ?? now, tag?.EntryImagePath, closeChartPath, tradeLogPath,
-                tag?.EntryExtImagePath, closeExtPath);
+                tag?.EntryExtImagePath, closeExtPath, noteProjection, noteTable);
             return;
         }
 
         // Uploads Close + TradeLog (fire-and-forget, doesn't block the row from showing "Closed"),
         // then appends today's Obsidian daily-trade-log entry once both S3 URLs are actually known
         // — EntryImageUrl is already set from when the trade opened.
-        _ = UploadCloseTradeLogAndAppendDailyAsync(closeChartPath, tradeLogPath, symbol, type, tradeId, nowStr, tag?.EntryExtImagePath, closeExtPath);
+        _ = UploadCloseTradeLogAndAppendDailyAsync(closeChartPath, tradeLogPath, symbol, type, tradeId, nowStr, tag?.EntryExtImagePath, closeExtPath, noteProjection, noteTable);
     }
 
     private async Task UploadCloseTradeLogAndAppendDailyAsync(string? closeChartPath, string tradeLogPath,
-        string symbol, string type, int tradeId, string nowStr, string? openExtPath = null, string? closeExtPath = null)
+        string symbol, string type, int tradeId, string nowStr, string? openExtPath = null, string? closeExtPath = null, string? projectionMd = null, string? tradesTableMd = null)
     {
         if (closeChartPath != null)
             await UploadScreenshotAsync(closeChartPath, symbol, type, tradeId, nowStr, TradeImageKind.Close);
@@ -4809,7 +4868,7 @@ public partial class Form1 : Form
 
         if (tradeId == 0) return;
         var trade = TradeHistoryStore.Load().FirstOrDefault(t => t.Id == tradeId);
-        if (trade != null) DailyTradeLogWriter.AppendTrade(trade, openExtPath, closeExtPath);
+        if (trade != null) DailyTradeLogWriter.AppendTrade(trade, openExtPath, closeExtPath, projectionMd, tradesTableMd);
     }
 
     // Combined snapshot of the 3 live charts (1h / 15m RTH / 15m RTH+Overnight) rendered via the
@@ -5382,6 +5441,13 @@ public partial class Form1 : Form
 
             var pnl        = Math.Round((currentBid - entryPrice) * contracts * 100, 2);
             var pnlPct     = entryPrice > 0 ? Math.Round((currentBid - entryPrice) / entryPrice * 100, 1) : 0;
+
+            if (tag.RangeTrades is { Count: > 0 } pretend)
+            {
+                var pretendMap = type == "CALL" ? callMap : putMap;
+                foreach (var pt in pretend)
+                    if (pretendMap.TryGetValue((type, pt.Strike, tag.ExpirationDate), out var pq)) pt.ApplyBid(pq.Bid);
+            }
 
             row.Cells["colTradeCBid"].Value                  = currentBid.ToString("F2");
             row.Cells["colTradeCBid"].Style.ForeColor        = Color.Orange;

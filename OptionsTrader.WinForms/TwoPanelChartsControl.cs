@@ -690,28 +690,8 @@ public class TwoPanelChartsControl : UserControl
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
         public DateTime OpenedUtc { get; init; } = DateTime.UtcNow; // the first click, for the Duration written at the Close
-        public List<PracticeTrade> Trades { get; init; } = new(); // the pretend trades (memory only): the strikes between the ATM and the clicked one + the clicked one
+        public List<PretendTrade> Trades { get; init; } = new(); // the pretend trades (memory only): the strikes between the ATM and the clicked one + the clicked one
         public decimal? CurrentBid, CurrentPct, MinPct, MaxPct; // live: refreshed with every options-grid update
-    }
-
-    // One pretend trade of a practice, in memory only (never saved anywhere): its own entry Ask, the contracts of the settings, live Bid and Min / Max.
-    private sealed class PracticeTrade
-    {
-        public required decimal Strike { get; init; }
-        public required decimal Ask { get; init; }
-        public required int Contracts { get; init; }
-        public required DateTime EntryEt { get; init; }
-        public bool IsClicked { get; init; }
-        public decimal? CurrentBid, MinPct, MaxPct;
-    }
-
-    // Bid of this moment -> the trade's current Bid and its Min / Max (same rule as the trades grid: Min only negative, Max only positive).
-    private static void ApplyPracticeTradeBid(PracticeTrade t, decimal bid)
-    {
-        t.CurrentBid = bid;
-        var pct = t.Ask > 0m ? Math.Round((bid - t.Ask) / t.Ask * 100m, 1) : 0m;
-        if (pct < 0m && (t.MinPct == null || pct < t.MinPct)) t.MinPct = pct;
-        if (pct > 0m && (t.MaxPct == null || pct > t.MaxPct)) t.MaxPct = pct;
     }
 
     // PnL% of the pretend position, same formula as a trade ((Bid - entry Ask) / entry Ask), and the Min / Max with the trades-grid rule:
@@ -725,32 +705,15 @@ public class TwoPanelChartsControl : UserControl
         if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
     }
 
-    // The pretend trades of a practice, created at the Open: every same-side strike strictly between the ATM (the strike on the ITM side of the spot,
-    // excluded) and the clicked one, plus the clicked one — each with its own Ask of this moment and the contracts of the settings. Highest strike first.
-    private List<PracticeTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, DateTime entryEt)
+    // The pretend trades of a practice, created at the Open (see PretendTrades.AtOpen): contracts from the settings.
+    private List<PretendTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, DateTime entryEt)
     {
-        var list = new List<PracticeTrade>();
         int ContractsFor(decimal ask) => int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0;
-        try
-        {
-            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
-            if (all != null && all.Count > 0)
-            {
-                var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
-                var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
-                var spot = _lastLiveSpotPrice ?? quotes.FirstOrDefault()?.SpotPrice;
-                if (spot is { } sp && quotes.Count > 0)
-                {
-                    var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), sp, isCall: type == "CALL");
-                    var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
-                    foreach (var q in quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi))
-                        list.Add(new PracticeTrade { Strike = q.StrikePrice, Ask = q.Ask, Contracts = ContractsFor(q.Ask), EntryEt = entryEt });
-                }
-            }
-        }
-        catch { /* only the clicked one then */ }
-        list.Add(new PracticeTrade { Strike = clicked, Ask = clickedAsk, Contracts = ContractsFor(clickedAsk), EntryEt = entryEt, IsClicked = true });
-        return list.OrderByDescending(x => x.Strike).ToList();
+        var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+        var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
+        if (all == null || all.Count == 0 || spot is not { } sp)
+            return new List<PretendTrade> { new() { Strike = clicked, Ask = clickedAsk, Contracts = ContractsFor(clickedAsk), EntryTime = entryEt, IsClicked = true } };
+        return PretendTrades.AtOpen(all, sp, type, clicked, clickedAsk, ContractsFor(clickedAsk), entryEt, ContractsFor);
     }
 
     // Every options refresh: the live Bid of each pretend trade from the chain, and its Min / Max.
@@ -759,15 +722,26 @@ public class TwoPanelChartsControl : UserControl
         try
         {
             var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
-            if (all == null) return;
-            var side = p.Type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
-            foreach (var t in p.Trades)
-            {
-                var q = all.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == t.Strike);
-                if (q != null) ApplyPracticeTradeBid(t, q.Bid);
-            }
+            if (all != null) PretendTrades.UpdateBids(p.Trades, all, p.Type);
         }
         catch { /* the last values stay */ }
+    }
+
+    // A demo / simulation trade opened from this tab: its projection table (with the pending P-Line, if any) and the pretend trades, for its note.
+    // contracts: those of the trade itself. null table when there is no chain yet.
+    internal (string? ProjectionMd, List<PretendTrade> Trades) BuildDemoOpenInfo(string type, decimal strike, decimal ask, int contracts, DateTime entryTime)
+    {
+        try
+        {
+            int ContractsFor(decimal a) => int.TryParse(Form1.GetContractsValue(a), out var n) ? n : 0;
+            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
+            if (all == null || all.Count == 0 || spot is not { } sp) return (null, new List<PretendTrade>());
+            var table = BuildPracticeProjectionTable(all, sp, type, strike, NearestPLine(_rthPanel?.PendingPLinePrices(), sp));
+            var trades = PretendTrades.AtOpen(all, sp, type, strike, ask, contracts, entryTime, ContractsFor);
+            return (string.IsNullOrWhiteSpace(table) ? null : table, trades);
+        }
+        catch { return (null, new List<PretendTrade>()); }
     }
 
     // Open: projection of the strikes between the ATM (excluded) and the clicked strike (included), same side, level 1 first — one row per strike,
@@ -828,30 +802,6 @@ public class TwoPanelChartsControl : UserControl
             return sb.ToString();
         }
         catch { return string.Empty; }
-    }
-
-    // The pretend trades as a Markdown table (Close / P-Line block): one row per trade, highest strike on top, columns like the Simulator's trades
-    // grid. PnL $ = (Bid - Ask) x contracts x 100 (no commission); the clicked strike is in bold.
-    private static string PracticeTradesTable(PracticeState p)
-    {
-        if (p.Trades.Count == 0) return string.Empty;
-        var inv = System.Globalization.CultureInfo.InvariantCulture;
-        string Pct(decimal? v) => v is { } x ? (x > 0m ? "+" : string.Empty) + x.ToString("0.0", inv) + "%" : string.Empty;
-        var sb = new System.Text.StringBuilder();
-        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Ask | Bid | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|\n");
-        foreach (var t in p.Trades.OrderByDescending(x => x.Strike))
-        {
-            var strike = t.IsClicked ? $"**{t.Strike.ToString("0.##", inv)}**" : t.Strike.ToString("0.##", inv);
-            if (t.CurrentBid is not { } bid || t.Ask <= 0m)
-            {
-                sb.Append($"| {t.EntryEt:HH:mm:ss} | {p.Type} | {strike} | {t.Ask.ToString("0.00", inv)} | — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
-                continue;
-            }
-            var pnl = (bid - t.Ask) * t.Contracts * 100m;
-            var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
-            sb.Append($"| {t.EntryEt:HH:mm:ss} | {p.Type} | {strike} | {t.Ask.ToString("0.00", inv)} | {bid.ToString("0.00", inv)} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
-        }
-        return sb.ToString();
     }
 
     // Called after every options-grid refresh: the practice row's current Bid -> C_Bid, PnL%, Min / Max; refreshes the tooltip if it is showing.
@@ -1063,7 +1013,7 @@ public class TwoPanelChartsControl : UserControl
         _practice = null;
         HidePracticeTip();
         UpdatePracticeTrades(p);
-        foreach (var t in p.Trades.Where(x => x.IsClicked)) ApplyPracticeTradeBid(t, bid); // the clicked trade closes at the Bid that was seen
+        foreach (var t in p.Trades.Where(x => x.IsClicked)) t.ApplyBid(bid); // the clicked trade closes at the Bid that was seen
         _dgvOptions.Refresh(); // orange off before the screenshot
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close");
@@ -1072,7 +1022,7 @@ public class TwoPanelChartsControl : UserControl
         var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**") : $"**Close {nowEt:HH:mm:ss} ET**";
         SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
             string.Create(inv, $"{head} · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
-                $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}" + PracticeTradesTable(p), // same hh:mm:ss as a trade's Duration
+                $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
             closes: true, chart, grid, external);
     }
 
@@ -2009,6 +1959,7 @@ public class TwoPanelChartsControl : UserControl
                     if (!SuppressOwnTelegramPushes)
                         _ = SendPLineCrossedTelegramPushAsync(message);
                     _ = ClosePracticeByPLineAsync(price); // an open practice closes when the spot reaches the P-Line
+                    _ = _form1.ClosePLineTradesAsync(_symbol, price, _lastLiveSpotPrice); // so do the open demo / simulation trades (first event wins: target or P-Line)
                 });
             };
         }

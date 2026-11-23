@@ -1,0 +1,85 @@
+using System.Globalization;
+using System.Text;
+using OptionsTrader.Application.DTOs.Options;
+
+namespace OptionsTrader.WinForms;
+
+// One pretend trade (memory only — never saved anywhere): the strikes between the ATM and the clicked one, plus the clicked one, that a practice or a
+// demo / simulation trade carries along to be shown as a table in the markdown note. Its own entry Ask, the contracts of the settings, the live Bid
+// and the Min / Max PnL% (same rule as the trades grid: Min only keeps negative values, Max only positive ones).
+internal sealed class PretendTrade
+{
+    public required decimal Strike { get; init; }
+    public required decimal Ask { get; init; }
+    public required int Contracts { get; init; }
+    public required DateTime EntryTime { get; init; }
+    public bool IsClicked { get; init; }
+    public decimal? CurrentBid, MinPct, MaxPct;
+
+    public void ApplyBid(decimal bid)
+    {
+        CurrentBid = bid;
+        var pct = Ask > 0m ? Math.Round((bid - Ask) / Ask * 100m, 1) : 0m;
+        if (pct < 0m && (MinPct == null || pct < MinPct)) MinPct = pct;
+        if (pct > 0m && (MaxPct == null || pct > MaxPct)) MaxPct = pct;
+    }
+}
+
+internal static class PretendTrades
+{
+    // Every same-side strike strictly between the ATM (the strike on the ITM side of the spot, excluded) and the clicked one, plus the clicked one;
+    // each with its own Ask of this moment and its contracts. Highest strike first.
+    public static List<PretendTrade> AtOpen(IReadOnlyCollection<OptionQuoteDto> all, decimal spot, string type, decimal clicked, decimal clickedAsk,
+        int clickedContracts, DateTime entryTime, Func<decimal, int> contractsFor)
+    {
+        var list = new List<PretendTrade>();
+        try
+        {
+            var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
+            if (quotes.Count > 0)
+            {
+                var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), spot, isCall: type == "CALL");
+                var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
+                foreach (var q in quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi))
+                    list.Add(new PretendTrade { Strike = q.StrikePrice, Ask = q.Ask, Contracts = contractsFor(q.Ask), EntryTime = entryTime });
+            }
+        }
+        catch { /* only the clicked one then */ }
+        list.Add(new PretendTrade { Strike = clicked, Ask = clickedAsk, Contracts = clickedContracts, EntryTime = entryTime, IsClicked = true });
+        return list.OrderByDescending(x => x.Strike).ToList();
+    }
+
+    // The live Bid of each pretend trade from a chain, and its Min / Max.
+    public static void UpdateBids(IEnumerable<PretendTrade> trades, IEnumerable<OptionQuoteDto> all, string type)
+    {
+        var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var bySide = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).ToDictionary(g => g.Key, g => g.First());
+        foreach (var t in trades)
+            if (bySide.TryGetValue(t.Strike, out var q)) t.ApplyBid(q.Bid);
+    }
+
+    // The pretend trades as a Markdown table, highest strike on top, columns like the Simulator's trades grid. PnL $ = (Bid - Ask) x contracts x 100
+    // (no commission); the clicked strike is in bold. Empty when there is nothing to show.
+    public static string Table(string type, IReadOnlyCollection<PretendTrade> trades)
+    {
+        if (trades.Count == 0) return string.Empty;
+        var inv = CultureInfo.InvariantCulture;
+        string Pct(decimal? v) => v is { } x ? (x > 0m ? "+" : string.Empty) + x.ToString("0.0", inv) + "%" : string.Empty;
+        var sb = new StringBuilder();
+        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Ask | Bid | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|\n");
+        foreach (var t in trades.OrderByDescending(x => x.Strike))
+        {
+            var strike = t.IsClicked ? $"**{t.Strike.ToString("0.##", inv)}**" : t.Strike.ToString("0.##", inv);
+            if (t.CurrentBid is not { } bid || t.Ask <= 0m)
+            {
+                sb.Append($"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {t.Ask.ToString("0.00", inv)} | — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+                continue;
+            }
+            var pnl = (bid - t.Ask) * t.Contracts * 100m;
+            var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
+            sb.Append($"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {t.Ask.ToString("0.00", inv)} | {bid.ToString("0.00", inv)} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+        }
+        return sb.ToString();
+    }
+}
