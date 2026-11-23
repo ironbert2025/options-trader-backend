@@ -2614,25 +2614,24 @@ public class SimulatorForm : Form
             if (_openSimTrades.Any(t => t.OptionType == rowType && t.StrikePrice == q.StrikePrice)) continue; // already open
             if (!int.TryParse(GetSimContractsValue(q.Ask), out var contracts) || contracts <= 0) continue;
             var tBid = Math.Round(q.Ask * (1 + targetPct / 100m) + Form1.TargetCommissionPerContract, 2);
-            var gridRow = _dgvTrades.Rows[_dgvTrades.Rows.Add(
+            // Highest strike on top, like the chart: a strike above the clicked one goes just above the clicked trade's row, a lower one is appended
+            // below (the extras are visited from the highest strike down). Nothing already in the grid moves.
+            var values = new object[]
+            {
                 EasternTime(step.Time).ToString("HH:mm:ss"), rowType, q.StrikePrice.ToString("F2"),
                 q.Bid.ToString("F2"), q.Ask.ToString("F2"), contracts, q.Ask.ToString("F2"),
-                q.Ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", suppressAutoClose ? string.Empty : targetPct.ToString("F0"))];
+                q.Ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", suppressAutoClose ? string.Empty : targetPct.ToString("F0")
+            };
+            var mainIndex = main?.Row.Index ?? -1;
+            int at;
+            if (q.StrikePrice > clicked && mainIndex >= 0) { at = mainIndex; _dgvTrades.Rows.Insert(at, values); } // right above the clicked trade (it moves down)
+            else at = _dgvTrades.Rows.Add(values);
+            var gridRow = _dgvTrades.Rows[at];
             gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
             _openSimTrades.Add(new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
                 main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true));
             SetSimMoneyness(gridRow, rowType, q.StrikePrice, step.UnderlyingPrice);
             opened.Add(q.StrikePrice);
-        }
-        if (opened.Count > 0 && main != null)
-        {
-            // The trades grid lists this click's trades (the clicked one + the range ones) highest strike on top, like the chart. Only these rows
-            // move: they sit together at the end of the grid, so the older trades keep their places.
-            var group = _openSimTrades.Where(t => t.EntryTime == step.Time && t.OptionType == rowType && (t == main || t.Extra && opened.Contains(t.StrikePrice)))
-                                      .OrderByDescending(t => t.StrikePrice).ToList();
-            var first = group.Min(t => t.Row.Index);
-            foreach (var g in group) _dgvTrades.Rows.Remove(g.Row);
-            for (var i = 0; i < group.Count; i++) _dgvTrades.Rows.Insert(first + i, group[i].Row);
         }
         if (opened.Count > 0)
             LogSimEvent($"{EasternTime(step.Time):HH:mm:ss} Trades de rango ({rowType}) entre ATM {atm:F2} y {clicked:F2}: {string.Join(", ", opened.Select(k => k.ToString("F2")))}");
