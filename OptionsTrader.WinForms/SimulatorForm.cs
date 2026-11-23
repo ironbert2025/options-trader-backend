@@ -2586,20 +2586,98 @@ public class SimulatorForm : Form
         LogSimEvent($"{nowStr} EntryPrice: {ask:F2}");
         LogSimEvent($"{nowStr} Set Target: {tBid:F2}");
 
-        if (isAskClick) OpenSimRangeTrades(step, rowType, strike);
+        if (isAskClick)
+        {
+            var range = OpenSimRangeTrades(step, rowType, strike);
+            var mainTrade = _openSimTrades.Last(t => t.Row == gridRow);
+            _ = StartSimPracticeNoteAsync(step, mainTrade, range, ask);
+        }
+    }
+
+    // ---- The Ask click's practice note (same note as the live Charts tab, in its own "_Sim_Practice.md"): at the click the heading, the Open
+    // projection table (strikes between the ATM and the clicked one, dS 0.5 / 1.0 / 1.5 / 2.0) and ONE image — the charts, with the clicked
+    // strike's white mark; when the clicked trade is closed, its result and the result of the range trades at that moment.
+    private sealed class SimPractice
+    {
+        public required SimPriceActionRun Run;
+        public required int Number;
+        public required List<OpenSimTrade> Range;
+    }
+    private readonly Dictionary<DataGridViewRow, SimPractice> _simPractices = new();
+
+    private async Task StartSimPracticeNoteAsync(SimulationStep step, OpenSimTrade main, List<OpenSimTrade> range, decimal ask)
+    {
+        try
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var et = EasternTime(step.Time);
+            var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, _simDate, simulation: true);
+            var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
+            _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range };
+
+            var table = TwoPanelChartsControl.BuildPracticeProjectionTable(step.Quotes, CurrentTickSpot(step), main.OptionType, main.StrikePrice);
+            await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of this click
+            string? imagePath = null;
+            try
+            {
+                using var img = await CaptureCombinedPanels12Async();
+                if (img != null)
+                {
+                    Directory.CreateDirectory(run.ImageFolder);
+                    imagePath = Path.Combine(run.ImageFolder, $"{et:HHmmss}_open{number}.png");
+                    img.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+            catch { imagePath = null; }
+            var exp = _simExp is { } expDate ? $" · Exp {expDate:yyyy-MM-dd}" : string.Empty;
+            SimPriceActionMarkdownWriter.AppendPractice(run,
+                string.Create(inv, $"### {_symbol} ({main.OptionType} {main.StrikePrice:0.##}, {et:HH:mm:ss}) — Práctica #{number}{exp}"),
+                string.Create(inv, $"**Open {et:HH:mm:ss} ET** · Ask {ask:0.00} · Spot {CurrentTickSpot(step):0.00}"),
+                closes: false, imagePath, null, null, table);
+        }
+        catch { /* the note must never disturb the simulation */ }
+    }
+
+    // The clicked trade of a practice was closed: its result, plus how the range trades stand at that moment (highest strike on top).
+    private void AppendSimPracticeClose(OpenSimTrade trade, SimulationStep step, decimal exitPrice, string duration)
+    {
+        try
+        {
+            if (!_simPractices.Remove(trade.Row, out var p)) return;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var diff = exitPrice - trade.EntryPrice;
+            var pct = trade.EntryPrice > 0m ? diff / trade.EntryPrice * 100m : 0m;
+            var caption = string.Create(inv, $"**Close {EasternTime(step.Time):HH:mm:ss} ET** · Bid {exitPrice:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                                  $"\n\nDuration: {duration}";
+            if (p.Range.Count > 0)
+            {
+                var sb = new System.Text.StringBuilder("\n\n**Trades simulados entre el ATM y el strike (level 1 en adelante)**\n\n| Strike | Ask | Bid salida | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n");
+                foreach (var r in p.Range.OrderByDescending(x => x.StrikePrice))
+                {
+                    var q = step.Quotes.FirstOrDefault(x => x.StrikePrice == r.StrikePrice && x.OptionType.ToString().ToUpperInvariant() == r.OptionType);
+                    if (q == null || r.EntryPrice <= 0m) { sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | — | — | — | — |\n")); continue; }
+                    var d = q.Bid - r.EntryPrice;
+                    sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | {q.Bid:0.00} | {d:+0.00;-0.00;0.00} | {d / r.EntryPrice * 100m:+0.0;-0.0;0.0}% | {d * 100m:+0.00;-0.00;0.00} |\n"));
+                }
+                caption += sb.ToString();
+            }
+            SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, null, null, null);
+        }
+        catch { /* best effort */ }
     }
 
     // Ask click: besides the clicked strike's trade, one trade for every OTHER strike of the same side between the ATM (excluded, the strike nearest
     // to the spot) and the clicked strike — each at its own Ask of this step, its own contracts, same Trade / No Trade mode. They run in the trades
     // grid like any trade (live PnL, Min / Max) until the simulation is stopped or each one's Close is pressed. No chart marks for them.
-    private void OpenSimRangeTrades(SimulationStep step, string rowType, decimal clicked)
+    private List<OpenSimTrade> OpenSimRangeTrades(SimulationStep step, string rowType, decimal clicked)
     {
+        var openedTrades = new List<OpenSimTrade>();
         var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
         var quotes = step.Quotes.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
-        if (quotes.Count == 0) return;
+        if (quotes.Count == 0) return openedTrades;
         var spot = CurrentTickSpot(step);
         var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), spot, isCall: rowType == "CALL");
-        if (clicked == atm) return;
+        if (clicked == atm) return openedTrades;
         var between = clicked > atm
             ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice < clicked).OrderByDescending(q => q.StrikePrice)
             : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice > clicked).OrderByDescending(q => q.StrikePrice); // highest strike first, like the chart
@@ -2628,13 +2706,16 @@ public class SimulatorForm : Form
             else at = _dgvTrades.Rows.Add(values);
             var gridRow = _dgvTrades.Rows[at];
             gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
-            _openSimTrades.Add(new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
-                main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true));
+            var extraTrade = new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
+                main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true);
+            _openSimTrades.Add(extraTrade);
+            openedTrades.Add(extraTrade);
             SetSimMoneyness(gridRow, rowType, q.StrikePrice, step.UnderlyingPrice);
             opened.Add(q.StrikePrice);
         }
         if (opened.Count > 0)
             LogSimEvent($"{EasternTime(step.Time):HH:mm:ss} Trades de rango ({rowType}) entre ATM {atm:F2} y {clicked:F2}: {string.Join(", ", opened.Select(k => k.ToString("F2")))}");
+        return openedTrades;
     }
 
     // Recomputes PnL for every open demo trade against the current step's chain — same formula
@@ -2722,6 +2803,7 @@ public class SimulatorForm : Form
         LogSimEvent($"{nowStr} Close {closeType} ({trade.OptionType})  SpotPrice: {closeSpot:F2}  Strike: {trade.StrikePrice:F2}  C_Bid: {exitPrice:F2}");
         LogSimEvent($"{nowStr} PnL: {pnl:F2}  PnL_Percent: {pnlPct:F1}");
         LogSimEvent($"{nowStr} Duration: {duration:hh\\:mm\\:ss}");
+        if (!trade.Extra) AppendSimPracticeClose(trade, step, exitPrice, duration.ToString(@"hh\:mm\:ss"));
     }
 
     // Same rule as Form1's SetMoneyness: CALL is ITM once spot > strike, PUT once spot < strike.

@@ -110,7 +110,7 @@ internal static class SimPriceActionMarkdownWriter
 
     // Charts tab "practice" note ({date}_{PC}_{SYMBOL}_Practice.md): click an Ask = Open, click the Bid of the same row = Close, each with
     // its images (charts, options grid, external screen) one below the other. A practice is NOT a trade (nothing reaches history/balance).
-    public static SimPriceActionRun CreatePracticeRun(string symbol, DateOnly day)
+    public static SimPriceActionRun CreatePracticeRun(string symbol, DateOnly day, bool simulation = false)
     {
         var dayStr = day.ToString("yyyy_MM_dd");
         return new SimPriceActionRun
@@ -118,8 +118,8 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = day,
             Started = DateTime.Now,
-            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_Practice.md"),
-            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "Practice", day.ToString("yyyyMMdd")),
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_{(simulation ? "Sim_Practice" : "Practice")}.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, simulation ? "SimPractice" : "Practice", day.ToString("yyyyMMdd")),
             HeaderLine = $"# {symbol} — Práctica — {day:yyyy-MM-dd}",
             ReloadLabel = "Reinicio"
         };

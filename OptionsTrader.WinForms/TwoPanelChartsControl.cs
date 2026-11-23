@@ -733,14 +733,20 @@ public class TwoPanelChartsControl : UserControl
     // chart (TargetEstimator): projected Bid = Bid + |Delta|·dS + ½·Gamma·dS², net per contract after the 1.30 commission, and its % of the Ask paid.
     private string PracticeProjectionTable(string type, decimal clicked)
     {
+        var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+        if (all == null || all.Count == 0) return string.Empty;
+        var spot = _lastLiveSpotPrice ?? all.FirstOrDefault()?.SpotPrice;
+        return spot is { } sp ? BuildPracticeProjectionTable(all, sp, type, clicked) : string.Empty;
+    }
+
+    // Shared with the Simulator (same table in its practice note).
+    internal static string BuildPracticeProjectionTable(IEnumerable<OptionQuoteDto> all, decimal sp, string type, decimal clicked)
+    {
         try
         {
-            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
-            if (all == null || all.Count == 0) return string.Empty;
             var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
             var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
-            var spot = _lastLiveSpotPrice ?? quotes.FirstOrDefault()?.SpotPrice;
-            if (spot is not { } sp || quotes.Count == 0) return string.Empty;
+            if (quotes.Count == 0) return string.Empty;
             var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), sp, isCall: type == "CALL");
             if (clicked == atm) return string.Empty;
             var rows = clicked > atm
