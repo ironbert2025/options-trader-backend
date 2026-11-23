@@ -135,7 +135,7 @@ internal static class SimPriceActionMarkdownWriter
             using var reader = new StreamReader(stream);
             var count = 0;
             for (string? line; (line = reader.ReadLine()) != null;)
-                if (line.StartsWith("## Práctica", StringComparison.Ordinal)) count++;
+                if (line.StartsWith("## Práctica", StringComparison.Ordinal) || (line.StartsWith("### ", StringComparison.Ordinal) && line.Contains("— Práctica #", StringComparison.Ordinal))) count++;
             return count + 1;
         }
         catch { return 1; }
@@ -143,9 +143,10 @@ internal static class SimPriceActionMarkdownWriter
 
     // heading: the "## Práctica #n — ..." line, only for an Open. Same layout as the 1-minute note: LEFT the charts with the options grid
     // right below, RIGHT the external screen (any image may be missing).
-    public static void AppendPractice(SimPriceActionRun run, string? heading, string caption, bool closes, string? chartPath, string? optionsPath, string? externalPath)
+    public static void AppendPractice(SimPriceActionRun run, string? heading, string caption, bool closes, string? chartPath, string? optionsPath, string? externalPath, string? projection = null)
     {
-        var text = (heading != null ? $"{heading}\n\n" : string.Empty) + $"{caption}\n\n";
+        // projection: the Open's projection table, right under the heading (before the Open line), like the entries of _Sim_Trades.md.
+        var text = (heading != null ? $"{heading}\n\n" : string.Empty) + (!string.IsNullOrWhiteSpace(projection) ? $"{projection.Trim()}\n\n" : string.Empty) + $"{caption}\n\n";
         var left = string.Join("<br>", new[] { chartPath, optionsPath }.Where(p => p != null).Select(p => ImageMarkdown(p!)));
         if (left.Length > 0 && externalPath != null) text += $"| | |\n|---|---|\n| {left} | {ImageMarkdown(externalPath)} |\n\n";
         else if (left.Length > 0) text += $"{left}\n\n";

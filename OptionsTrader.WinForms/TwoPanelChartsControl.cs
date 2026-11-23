@@ -964,9 +964,9 @@ public class TwoPanelChartsControl : UserControl
                 var exp = _todayExpiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty;
                 var spot = _lastLiveSpotPrice is { } sp ? string.Create(inv, $" · Spot {sp:0.00}") : string.Empty;
                 SimPriceActionMarkdownWriter.AppendPractice(run,
-                    string.Create(inv, $"## Práctica #{number} — {type} {strike:0.##}{exp}"),
-                    string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}") + PracticeProjectionTable(type, strike),
-                    closes: false, chart, grid, external);
+                    string.Create(inv, $"### {_symbol} ({type} {strike:0.##}, {nowEt:HH:mm:ss}) — Práctica #{number}{exp}"), // same heading shape as _Sim_Trades.md
+                    string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}"),
+                    closes: false, chart, grid, external, PracticeProjectionTable(type, strike));
             }
             finally { _practiceBusy = false; }
             return;
