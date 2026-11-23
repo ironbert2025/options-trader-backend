@@ -929,6 +929,9 @@ public class SimulatedChartPanel : Panel
     public event Action<decimal, string>? OnPLineCrossedEvent;
     private readonly List<(decimal Price, string Direction)> _pLines = new();
 
+    // The P-Lines still waiting to be reached (a crossed one leaves the list, its drawing stays) — read by the practice projection table.
+    public List<decimal> PendingPLinePrices() => _pLines.Select(l => l.Price).ToList();
+
     // Called by the Simulator with the spot at the chart clock after every render.
     public void EvaluatePLineCross(decimal price)
     {

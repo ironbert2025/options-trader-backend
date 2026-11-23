@@ -324,7 +324,15 @@ public class SimulatorForm : Form
         };
         _rthChart.OnPLinePlacedEvent += () => btnPLine.BackColor = SystemColors.Control;
         _rthChart.OnPLineCrossedEvent += (price, direction) =>
+        {
             LogSimEvent($"[P-Line] {_symbol}: precio cruzó {price:F2} {(direction == "above" ? "▲" : "▼")}");
+            // With trades open the replay PAUSES when the spot reaches the P-Line (not a stop: Play continues from here).
+            if (_openSimTrades.Count > 0 && _isPlaying)
+            {
+                PausePlay();
+                LogSimEvent($"[P-Line] Simulación pausada: el spot llegó a {price:F2} con trades abiertos. Dale Play para continuar.");
+            }
+        };
         _pnlDzSz.Controls.Add(btnPLine);
 
     }
@@ -2615,7 +2623,8 @@ public class SimulatorForm : Form
             var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
             _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range };
 
-            var table = TwoPanelChartsControl.BuildPracticeProjectionTable(step.Quotes, CurrentTickSpot(step), main.OptionType, main.StrikePrice);
+            var table = TwoPanelChartsControl.BuildPracticeProjectionTable(step.Quotes, CurrentTickSpot(step), main.OptionType, main.StrikePrice,
+                TwoPanelChartsControl.NearestPLine(_rthChart.PendingPLinePrices(), CurrentTickSpot(step)));
             await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of this click
             string? imagePath = null;
             try

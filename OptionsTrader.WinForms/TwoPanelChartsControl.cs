@@ -736,11 +736,17 @@ public class TwoPanelChartsControl : UserControl
         var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
         if (all == null || all.Count == 0) return string.Empty;
         var spot = _lastLiveSpotPrice ?? all.FirstOrDefault()?.SpotPrice;
-        return spot is { } sp ? BuildPracticeProjectionTable(all, sp, type, clicked) : string.Empty;
+        return spot is { } sp ? BuildPracticeProjectionTable(all, sp, type, clicked, NearestPLine(_rthPanel?.PendingPLinePrices(), sp)) : string.Empty;
     }
 
     // Shared with the Simulator (same table in its practice note).
-    internal static string BuildPracticeProjectionTable(IEnumerable<OptionQuoteDto> all, decimal sp, string type, decimal clicked)
+    // The P-Line the projection uses: only ONE, the pending one nearest to the spot.
+    internal static decimal? NearestPLine(IEnumerable<decimal>? prices, decimal spot) =>
+        prices?.OrderBy(p => Math.Abs(p - spot)).Cast<decimal?>().FirstOrDefault();
+
+    // pLinePrice: a P-Line marked when the trade is opened adds a last column with the move to it — only when it is on the side that favors the leg
+    // (above the spot for a Call, below for a Put); on the opposite side it makes no sense and is ignored.
+    internal static string BuildPracticeProjectionTable(IEnumerable<OptionQuoteDto> all, decimal sp, string type, decimal clicked, decimal? pLinePrice = null)
     {
         try
         {
@@ -757,11 +763,14 @@ public class TwoPanelChartsControl : UserControl
             if (strikeQuotes.Count == 0) return string.Empty;
 
             var inv = System.Globalization.CultureInfo.InvariantCulture;
-            var moves = new[] { 0.5m, 1.0m, 1.5m, 2.0m };
+            var moves = new List<decimal> { 0.5m, 1.0m, 1.5m, 2.0m };
+            var pLineMove = pLinePrice is { } pl ? (type == "CALL" ? pl - sp : sp - pl) : 0m;
+            var withPLine = pLinePrice != null && pLineMove > 0m;
+            if (withPLine) moves.Add(pLineMove);
             var perMove = moves.Select(dS => TargetEstimator.Compute(strikeQuotes, dS, _ => 1)).ToList();
             var sb = new System.Text.StringBuilder();
             sb.Append("\n\n**Proyección ").Append(type == "CALL" ? "Calls" : "Puts").Append(" entre el ATM y el strike (dS a favor; Bid proyectado → neto $/contrato (%))**\n\n");
-            sb.Append("| Strike | Ask | Delta | Gamma | dS 0.5 | dS 1.0 | dS 1.5 | dS 2.0 |\n|---|---|---|---|---|---|---|---|\n");
+            sb.Append(string.Create(inv, $"| Strike | Ask | Delta | Gamma | dS 0.5 | dS 1.0 | dS 1.5 | dS 2.0 |{(withPLine ? $" P-Line {pLinePrice:0.##} (dS {pLineMove:0.00}) |" : string.Empty)}\n|---|---|---|---|---|---|---|---|{(withPLine ? "---|" : string.Empty)}\n"));
             for (var i = 0; i < strikeQuotes.Count; i++)
             {
                 var q = strikeQuotes[i];

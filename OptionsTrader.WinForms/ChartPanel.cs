@@ -1006,6 +1006,9 @@ public class ChartPanel : Panel
     // per explicit request) — cleared naturally on a fresh WebView2/new day, nothing to reset here.
     private readonly List<(decimal Price, string Direction)> _pLines = new();
 
+    // The P-Lines still waiting to be reached (a crossed one leaves the list, its drawing stays) — read by the practice projection table.
+    public List<decimal> PendingPLinePrices() => _pLines.Select(l => l.Price).ToList();
+
     // Checks every armed P-Line against the latest live price — called from
     // UpdateLivePriceFromExternalSource, panel 2 (15m RTH) only. A crossed line fires
     // OnPLineCrossedEvent once and is removed from _pLines (so it can't fire twice), but the
