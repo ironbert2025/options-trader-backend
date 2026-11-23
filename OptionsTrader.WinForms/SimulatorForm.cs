@@ -326,6 +326,12 @@ public class SimulatorForm : Form
         _rthChart.OnPLineCrossedEvent += (price, direction) =>
         {
             LogSimEvent($"[P-Line] {_symbol}: precio cruzó {price:F2} {(direction == "above" ? "▲" : "▼")}");
+            // The charts render BEFORE the options grid of the step: written after this render pass finishes, so the grid picture and the table
+            // belong to the same step.
+            BeginInvoke(new Action(() =>
+            {
+                if (!IsDisposed && _currentIndex >= 0 && _currentIndex < _steps.Count) AppendSimPracticePLineReached(price, _steps[_currentIndex]);
+            }));
             // With trades open the replay PAUSES when the spot reaches the P-Line (not a stop: Play continues from here).
             if (_openSimTrades.Count > 0 && _isPlaying)
             {
@@ -2610,6 +2616,7 @@ public class SimulatorForm : Form
         public required SimPriceActionRun Run;
         public required int Number;
         public required List<OpenSimTrade> Range;
+        public required OpenSimTrade Main;
     }
     private readonly Dictionary<DataGridViewRow, SimPractice> _simPractices = new();
 
@@ -2621,7 +2628,7 @@ public class SimulatorForm : Form
             var et = EasternTime(step.Time);
             var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, _simDate, simulation: true);
             var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
-            _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range };
+            _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range, Main = main };
 
             var table = TwoPanelChartsControl.BuildPracticeProjectionTable(step.Quotes, CurrentTickSpot(step), main.OptionType, main.StrikePrice,
                 TwoPanelChartsControl.NearestPLine(_rthChart.PendingPLinePrices(), CurrentTickSpot(step)));
@@ -2658,21 +2665,67 @@ public class SimulatorForm : Form
             var pct = trade.EntryPrice > 0m ? diff / trade.EntryPrice * 100m : 0m;
             var caption = string.Create(inv, $"**Close {EasternTime(step.Time):HH:mm:ss} ET** · Bid {exitPrice:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
                                   $"\n\nDuration: {duration}";
-            if (p.Range.Count > 0)
-            {
-                var sb = new System.Text.StringBuilder("\n\n**Trades simulados entre el ATM y el strike (level 1 en adelante)**\n\n| Strike | Ask | Bid salida | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n");
-                foreach (var r in p.Range.OrderByDescending(x => x.StrikePrice))
-                {
-                    var q = step.Quotes.FirstOrDefault(x => x.StrikePrice == r.StrikePrice && x.OptionType.ToString().ToUpperInvariant() == r.OptionType);
-                    if (q == null || r.EntryPrice <= 0m) { sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | — | — | — | — |\n")); continue; }
-                    var d = q.Bid - r.EntryPrice;
-                    sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | {q.Bid:0.00} | {d:+0.00;-0.00;0.00} | {d / r.EntryPrice * 100m:+0.0;-0.0;0.0}% | {d * 100m:+0.00;-0.00;0.00} |\n"));
-                }
-                caption += sb.ToString();
-            }
-            SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, null, null, null);
+            caption += SimRangeTable(p, step, includeMain: false);
+            // The options grid as it is at the close, at the end of the entry, to compare with the projection of the Open.
+            var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_opts");
+            SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, null, gridPath, null);
         }
         catch { /* best effort */ }
+    }
+
+    // The P-Line was reached while a practice is open: a block at the end of its entry with the spot, how the trades stand and the options grid at
+    // that moment — the real counterpart of the P-Line column of the Open projection.
+    private void AppendSimPracticePLineReached(decimal price, SimulationStep step)
+    {
+        try
+        {
+            if (_simPractices.Count == 0) return;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var et = EasternTime(step.Time);
+            foreach (var p in _simPractices.Values.ToList())
+            {
+                var caption = string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step, includeMain: true);
+                var gridPath = CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_opts");
+                SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: false, null, gridPath, null);
+            }
+        }
+        catch { /* best effort */ }
+    }
+
+    // Table of the practice's trades against the quotes of this step, highest strike on top: entry Ask, current Bid, result. includeMain adds the
+    // clicked strike's own trade (at the Close it already has its own line).
+    private string SimRangeTable(SimPractice p, SimulationStep step, bool includeMain)
+    {
+        var rows = (includeMain ? p.Range.Append(p.Main) : p.Range).OrderByDescending(x => x.StrikePrice).ToList();
+        if (rows.Count == 0) return string.Empty;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var sb = new System.Text.StringBuilder(includeMain
+            ? "\n\n| Strike | Ask | Bid | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n"
+            : "\n\n**Trades simulados entre el ATM y el strike (level 1 en adelante)**\n\n| Strike | Ask | Bid salida | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n");
+        foreach (var r in rows)
+        {
+            var q = step.Quotes.FirstOrDefault(x => x.StrikePrice == r.StrikePrice && x.OptionType.ToString().ToUpperInvariant() == r.OptionType);
+            if (q == null || r.EntryPrice <= 0m) { sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | — | — | — | — |\n")); continue; }
+            var d = q.Bid - r.EntryPrice;
+            sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | {q.Bid:0.00} | {d:+0.00;-0.00;0.00} | {d / r.EntryPrice * 100m:+0.0;-0.0;0.0}% | {d * 100m:+0.00;-0.00;0.00} |\n"));
+        }
+        return sb.ToString();
+    }
+
+    // The simulator's options grid exactly as it is on screen now (same idea as the live practice's grid picture); null when it cannot be saved.
+    private string? CaptureSimGridImage(SimPriceActionRun run, string baseName)
+    {
+        try
+        {
+            if (!_dgvChain.IsHandleCreated || _dgvChain.Width <= 0 || _dgvChain.Height <= 0) return null;
+            Directory.CreateDirectory(run.ImageFolder);
+            using var bmp = new Bitmap(_dgvChain.Width, _dgvChain.Height);
+            _dgvChain.DrawToBitmap(bmp, new Rectangle(Point.Empty, _dgvChain.Size));
+            var path = Path.Combine(run.ImageFolder, baseName + ".png");
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            return path;
+        }
+        catch { return null; }
     }
 
     // Ask click: besides the clicked strike's trade, one trade for every OTHER strike of the same side between the ATM (excluded, the strike nearest
