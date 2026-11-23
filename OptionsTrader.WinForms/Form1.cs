@@ -2002,6 +2002,37 @@ public partial class Form1 : Form
         finally { _fetchGate.Release(); }
     }
 
+    // Before a demo / simulated trade (or a practice) is opened from the Charts tab: make sure the grids hold a chain that is as fresh as
+    // possible. Nothing in flight -> one request right now. A request ALREADY in flight (polling or manual) -> no new one: wait for that one to
+    // finish, its answer refreshes the grids. Returns true when fresh data arrived; false when it could not (no ticker / credentials, or the
+    // wait ran out) — the caller then goes on with the last data it has.
+    internal async Task<bool> EnsureFreshQuotesAsync(int maxWaitMs = 4000)
+    {
+        if (_selectedTicker == null) return false;
+        var creds = SchwabCredentialsStore.Load();
+        if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return false;
+        if (await _fetchGate.WaitAsync(0))
+        {
+            try { await FetchAndUpdateQuotesCoreAsync(); return true; }
+            catch { return false; }
+            finally { _fetchGate.Release(); }
+        }
+        if (!await _fetchGate.WaitAsync(maxWaitMs)) return false;
+        _fetchGate.Release(); // the one in flight has finished: its answer is already in the grids
+        return true;
+    }
+
+    // Duration of every chain request, for the question "how long does a fetch to Schwab take": one line per request.
+    private static void LogFetchDuration(string symbol, long ms)
+    {
+        try
+        {
+            Directory.CreateDirectory(@"C:\OptionsData\Logs");
+            File.AppendAllText(@"C:\OptionsData\Logs\fetch_times.log", $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},{symbol},{ms}{Environment.NewLine}");
+        }
+        catch { /* best effort */ }
+    }
+
     private async Task FetchAndUpdateQuotesCoreAsync()
     {
         if (_selectedTicker == null) return;
@@ -2029,7 +2060,9 @@ public partial class Form1 : Form
             // Single call covering today → nextExpDate, so both grids share one underlying (spot) snapshot.
             var fromDate  = DateOnly.FromDateTime(MarketHours.NowEst);
             var strikeCount = GetStrikeCountFor(_selectedTicker.Symbol);
+            var fetchWatch = System.Diagnostics.Stopwatch.StartNew();
             var fullChain = (await service.GetOptionsChainAsync(_selectedTicker.Symbol, fromDate, nextExpDate, strikeCount)).ToList();
+            LogFetchDuration(_selectedTicker.Symbol, fetchWatch.ElapsedMilliseconds);
             _hubTokenWaitCycles = 0; // got data — any earlier wait for the hub's token is over
             // The time shown is the one of this response (the label was first set when the request left).
             lblLastUpdate.Text = DateTime.Now.ToString("hh:mm:ss tt");

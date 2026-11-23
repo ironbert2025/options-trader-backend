@@ -935,6 +935,7 @@ public class TwoPanelChartsControl : UserControl
     }
     private PracticeState? _practice;
     private bool _practiceBusy;
+    private bool _tradeOpening; // a Strike click is waiting for fresh quotes: further Strike clicks are ignored meanwhile
 
     private bool IsPracticeRow(string? rowType, decimal strike) =>
         _practice is { } p && string.Equals(p.Type, rowType, StringComparison.OrdinalIgnoreCase) && p.Strike == strike;
@@ -963,10 +964,19 @@ public class TwoPanelChartsControl : UserControl
         if (isAsk)
         {
             if (_practice != null) return; // one practice at a time: other Asks do nothing while one is active
-            if (!decimal.TryParse(row.Cells["colAskLive"].Value?.ToString(), out var ask) || ask <= 0m) return;
-            _practiceBusy = true;
+            _practiceBusy = true; // also blocks a second click while the fresh quotes are awaited
             try
             {
+                // Fresh quotes first (a request now, or wait for the one in flight); the grid is rebuilt, so the row is found again by type + strike.
+                try { await _form1.EnsureFreshQuotesAsync(); } catch { /* go on with the last data */ }
+                if (IsDisposed) return;
+                foreach (DataGridViewRow r in _dgvOptions.Rows)
+                {
+                    if (r.Tag is string t && string.Equals(t, rowType, StringComparison.OrdinalIgnoreCase) &&
+                        decimal.TryParse(r.Cells["colStrikeLive"].Value?.ToString(), out var k) && k == strike) { row = r; break; }
+                }
+                if (!decimal.TryParse(row.Cells["colAskLive"].Value?.ToString(), out var ask) || ask <= 0m) return;
+                nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
                 var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
@@ -2809,14 +2819,24 @@ public class TwoPanelChartsControl : UserControl
         // control is embedded standalone on Form1's Charts tab; the checkbox is only ever a live
         // view over this same store (see MultiChartForm's chkAws.CheckedChanged), so reading the
         // store directly is equivalent whether or not that checkbox happens to exist.
-        _dgvOptions.CellClick += (s, e) =>
+        // Demo / simulated trades first make sure the grid holds fresh quotes (EnsureFreshQuotesAsync: a request now, or wait for the one in
+        // flight); the grid is rebuilt by that, so the row is looked up again by type + strike inside Form1. Real trades open at once as before.
+        // _tradeOpening blocks a second click while the first one is waiting.
+        _dgvOptions.CellClick += async (s, e) =>
         {
             if (e.RowIndex < 0 || e.ColumnIndex != _dgvOptions.Columns["colStrikeLive"]!.Index) return;
             var row = _dgvOptions.Rows[e.RowIndex];
             var rowType = row.Tag?.ToString();
             var strikeText = row.Cells["colStrikeLive"].Value?.ToString();
-            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText)) return;
-            _form1.TriggerQuoteStrikeClick(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText) || _tradeOpening) return;
+            _tradeOpening = true;
+            try
+            {
+                if (!_useRealTrade) { try { await _form1.EnsureFreshQuotesAsync(); } catch { /* go on with the last data */ } }
+                if (IsDisposed) return;
+                _form1.TriggerQuoteStrikeClick(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            }
+            finally { _tradeOpening = false; }
         };
 
         // Ask / Bid clicks of the Hoy grid: the practice (see HandlePracticeClickAsync). Próxima does not take part.
@@ -2830,14 +2850,21 @@ public class TwoPanelChartsControl : UserControl
         // "Próxima" tab strike clicks — same idea as _dgvOptions.CellClick above, but forwards into
         // Form1.TriggerQuoteStrikeClickNext, which opens the trade with the NEXT expiration date
         // (tomorrow, for a daily ExpDate code) instead of the ticker's default resolved date.
-        _dgvOptionsNext.CellClick += (s, e) =>
+        _dgvOptionsNext.CellClick += async (s, e) =>
         {
             if (e.RowIndex < 0 || e.ColumnIndex != _dgvOptionsNext.Columns["colStrikeLive"]!.Index) return;
             var row = _dgvOptionsNext.Rows[e.RowIndex];
             var rowType = row.Tag?.ToString();
             var strikeText = row.Cells["colStrikeLive"].Value?.ToString();
-            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText)) return;
-            _form1.TriggerQuoteStrikeClickNext(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText) || _tradeOpening) return;
+            _tradeOpening = true;
+            try
+            {
+                if (!_useRealTrade) { try { await _form1.EnsureFreshQuotesAsync(); } catch { /* go on with the last data */ } }
+                if (IsDisposed) return;
+                _form1.TriggerQuoteStrikeClickNext(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            }
+            finally { _tradeOpening = false; }
         };
 
         _form1.OnQuotesUpdatedEvent += OnForm1QuotesUpdated;
