@@ -1055,7 +1055,8 @@ public class TwoPanelChartsControl : UserControl
 
     // The Close of a practice: from the click on the Bid, or (pLine != null) because the spot reached the P-Line — then the entry says so and is the
     // "P-Line reached" block: the result, the pretend trades table and the images of that moment.
-    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine)
+    // markSpot: the spot for the white rayita (the P-Line close passes the spot of the very instant of the cross, not the one after the fetch).
+    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine, decimal? markSpot = null)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
@@ -1064,7 +1065,7 @@ public class TwoPanelChartsControl : UserControl
         UpdatePracticeTrades(p);
         foreach (var t in p.Trades.Where(x => x.IsClicked)) ApplyPracticeTradeBid(t, bid); // the clicked trade closes at the Bid that was seen
         _dgvOptions.Refresh(); // orange off before the screenshot
-        await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number);
+        await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close");
         var diff = bid - p.Ask;
         var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;
@@ -1075,12 +1076,20 @@ public class TwoPanelChartsControl : UserControl
             closes: true, chart, grid, external);
     }
 
-    // The spot reached a P-Line while a practice is open: the practice closes right there (at the last Bid seen of its strike).
+    // The spot reached a P-Line while a practice is open: the practice closes right there. First a fresh chain request (or waiting for the one in
+    // flight) so the Bids are as current as possible — the options refresh updates the practice's trades — and then the Close is written with them
+    // (if no fresh data comes, with the last Bids seen). The rayita takes the spot of the instant of the cross, not the one after the request.
     private async Task ClosePracticeByPLineAsync(decimal pLine)
     {
         if (_practice is not { } p || _practiceBusy || IsDisposed) return;
         _practiceBusy = true;
-        try { await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine); }
+        try
+        {
+            var spotAtCross = _lastLiveSpotPrice;
+            try { await _form1.EnsureFreshQuotesAsync(); } catch { /* the last Bids stay */ }
+            if (IsDisposed) return;
+            await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine, spotAtCross);
+        }
         catch { /* a practice must never disturb the chart */ }
         finally { _practiceBusy = false; }
     }
@@ -1088,11 +1097,11 @@ public class TwoPanelChartsControl : UserControl
     // The white rayita of a practice click: on the 15m RTH chart (panel 2) at the live spot of this moment, same drawing as a trade's open /
     // close (the close one carries the "C"); its event also reaches the 1-minute candle window when it is open. Both rayitas of a practice
     // share a pair id so Delete removes the pair. No strike is passed: the rayita must not touch any trade's Stk line or ΔS label.
-    private async Task MarkPracticeSpotAsync(bool isClose, string type, int number)
+    private async Task MarkPracticeSpotAsync(bool isClose, string type, int number, decimal? spotOverride = null)
     {
         try
         {
-            if (_rthPanel == null || _lastLiveSpotPrice is not { } spot) return;
+            if (_rthPanel == null || (spotOverride ?? _lastLiveSpotPrice) is not { } spot) return;
             await _rthPanel.MarkEntrySpotAsync(spot, null, "#ffffff", isClose, isCall: type == "CALL", pairId: $"practice-{_symbol}-{number}");
             await Task.Delay(PriceActionPaintDelay); // let the chart paint it before the screenshots
         }
