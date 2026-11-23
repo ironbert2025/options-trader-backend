@@ -2668,8 +2668,28 @@ public class SimulatorForm : Form
             caption += SimRangeTable(p, step, includeMain: false);
             // The trades grid (all the trades with their PnL) as it is at the close, at the end of the entry, to compare with the projection of the Open.
             var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_trades", _dgvTrades);
-            SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, null, gridPath, null);
+            _ = FinishSimPracticeCloseAsync(p, step, caption, gridPath);
         }
+        catch { /* best effort */ }
+    }
+
+    // The exit images go BEFORE the last one (the trades grid, taken right at the close): the charts at the close, painted with the close mark.
+    private async Task FinishSimPracticeCloseAsync(SimPractice p, SimulationStep step, string caption, string? gridPath)
+    {
+        string? chartPath = null;
+        try
+        {
+            await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of the close
+            using var img = await CaptureCombinedPanels12Async();
+            if (img != null)
+            {
+                Directory.CreateDirectory(p.Run.ImageFolder);
+                chartPath = Path.Combine(p.Run.ImageFolder, $"{EasternTime(step.Time):HHmmss}_close{p.Number}.png");
+                img.Save(chartPath, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+        catch { chartPath = null; }
+        try { SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, chartPath, gridPath, null); }
         catch { /* best effort */ }
     }
 
