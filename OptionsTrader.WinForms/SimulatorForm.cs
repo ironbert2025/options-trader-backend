@@ -330,7 +330,7 @@ public class SimulatorForm : Form
             // belong to the same step.
             BeginInvoke(new Action(() =>
             {
-                if (!IsDisposed && _currentIndex >= 0 && _currentIndex < _steps.Count) AppendSimPracticePLineReached(price, _steps[_currentIndex]);
+                if (!IsDisposed && _currentIndex >= 0 && _currentIndex < _steps.Count) _ = AppendSimPracticePLineReachedAsync(price, _steps[_currentIndex]);
             }));
             // With trades open the replay PAUSES when the spot reaches the P-Line (not a stop: Play continues from here).
             if (_openSimTrades.Count > 0 && _isPlaying)
@@ -2695,19 +2695,35 @@ public class SimulatorForm : Form
 
     // The P-Line was reached while a practice is open: a block at the end of its entry with the spot, how the trades stand and the options grid at
     // that moment — the real counterpart of the P-Line column of the Open projection.
-    private void AppendSimPracticePLineReached(decimal price, SimulationStep step)
+    private async Task AppendSimPracticePLineReachedAsync(decimal price, SimulationStep step)
     {
         try
         {
             if (_simPractices.Count == 0) return;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             var et = EasternTime(step.Time);
-            foreach (var p in _simPractices.Values.ToList())
+            // The trades grid pictures are taken first, right now (sync), so they belong to this very step; then the charts picture (shared by the
+            // practices that are open: they are all the same symbol and day).
+            var pending = _simPractices.Values.ToList()
+                .Select(p => (Practice: p,
+                              Caption: string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step, includeMain: true),
+                              Grid: CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_trades", _dgvTrades)))
+                .ToList();
+            string? chartPath = null;
+            try
             {
-                var caption = string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step, includeMain: true);
-                var gridPath = CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_trades", _dgvTrades);
-                SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: false, null, gridPath, null);
+                using var img = await CaptureCombinedPanels12Async();
+                if (img != null)
+                {
+                    var folder = pending[0].Practice.Run.ImageFolder;
+                    Directory.CreateDirectory(folder);
+                    chartPath = Path.Combine(folder, $"{et:HHmmss}_pline.png");
+                    img.Save(chartPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
             }
+            catch { chartPath = null; }
+            foreach (var (p, caption, grid) in pending)
+                SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: false, chartPath, grid, null);
         }
         catch { /* best effort */ }
     }
