@@ -3378,7 +3378,7 @@ public partial class Form1 : Form
             newRow.Cells["colTradePnL"].Value        = initPnl.ToString("F2");
             newRow.Cells["colTradePnLPercent"].Value = initPct.ToString("F1");
             newRow.Cells["colTradePnL"].Style.ForeColor        = initPnl >= 0 ? Color.Green : Color.Red;
-            newRow.Cells["colTradePnLPercent"].Style.ForeColor = initPct >= 0 ? Color.Green : Color.Red;
+            newRow.Cells["colTradePnLPercent"].Style.ForeColor = initPct >= 0 ? Color.DarkGreen : Color.Red;
             newRow.Cells["colTradePnLPercent"].Style.Font      = new Font(dgvTrades.Font, FontStyle.Bold);
             UpdatePnLMinMax(newRow, initPct, now);
         }
@@ -5358,7 +5358,7 @@ public partial class Form1 : Form
 
             // Color PnL
             row.Cells["colTradePnL"].Style.ForeColor        = pnl >= 0 ? Color.Green : Color.Red;
-            row.Cells["colTradePnLPercent"].Style.ForeColor = pnlPct >= 0 ? Color.Green : Color.Red;
+            row.Cells["colTradePnLPercent"].Style.ForeColor = pnlPct >= 0 ? Color.DarkGreen : Color.Red;
             row.Cells["colTradePnLPercent"].Style.Font      = new Font(dgvTrades.Font, FontStyle.Bold);
 
             UpdatePnLMinMax(row, pnlPct, DateTime.Now.ToString("HH:mm:ss"));

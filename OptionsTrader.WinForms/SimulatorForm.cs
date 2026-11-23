@@ -2752,7 +2752,7 @@ public class SimulatorForm : Form
             trade.Row.Cells["colSimPnlPct"].Value  = pnlPct.ToString("F1");
             trade.Row.Cells["colSimCBid"].Style.ForeColor    = Color.Orange;
             trade.Row.Cells["colSimPnl"].Style.ForeColor     = pnl >= 0 ? Color.LimeGreen : Color.OrangeRed;
-            trade.Row.Cells["colSimPnlPct"].Style.ForeColor  = pnlPct >= 0 ? Color.LimeGreen : Color.OrangeRed;
+            trade.Row.Cells["colSimPnlPct"].Style.ForeColor  = pnlPct >= 0 ? Color.DarkGreen : Color.OrangeRed; // same green as the Strike button
             UpdatePnLMinMax(trade.Row, pnlPct, EasternTime(step.Time).ToString("HH:mm:ss"));
             SetSimMoneyness(trade.Row, trade.OptionType, trade.StrikePrice, step.UnderlyingPrice);
 
