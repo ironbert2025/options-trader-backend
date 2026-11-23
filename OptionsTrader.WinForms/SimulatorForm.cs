@@ -2666,8 +2666,8 @@ public class SimulatorForm : Form
             var caption = string.Create(inv, $"**Close {EasternTime(step.Time):HH:mm:ss} ET** · Bid {exitPrice:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
                                   $"\n\nDuration: {duration}";
             caption += SimRangeTable(p, step, includeMain: false);
-            // The options grid as it is at the close, at the end of the entry, to compare with the projection of the Open.
-            var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_opts");
+            // The trades grid (all the trades with their PnL) as it is at the close, at the end of the entry, to compare with the projection of the Open.
+            var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_trades", _dgvTrades);
             SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, null, gridPath, null);
         }
         catch { /* best effort */ }
@@ -2685,7 +2685,7 @@ public class SimulatorForm : Form
             foreach (var p in _simPractices.Values.ToList())
             {
                 var caption = string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step, includeMain: true);
-                var gridPath = CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_opts");
+                var gridPath = CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_trades", _dgvTrades);
                 SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: false, null, gridPath, null);
             }
         }
@@ -2712,15 +2712,15 @@ public class SimulatorForm : Form
         return sb.ToString();
     }
 
-    // The simulator's options grid exactly as it is on screen now (same idea as the live practice's grid picture); null when it cannot be saved.
-    private string? CaptureSimGridImage(SimPriceActionRun run, string baseName)
+    // A grid of the simulator exactly as it is on screen now; null when it cannot be saved.
+    private string? CaptureSimGridImage(SimPriceActionRun run, string baseName, DataGridView grid)
     {
         try
         {
-            if (!_dgvChain.IsHandleCreated || _dgvChain.Width <= 0 || _dgvChain.Height <= 0) return null;
+            if (!grid.IsHandleCreated || grid.Width <= 0 || grid.Height <= 0) return null;
             Directory.CreateDirectory(run.ImageFolder);
-            using var bmp = new Bitmap(_dgvChain.Width, _dgvChain.Height);
-            _dgvChain.DrawToBitmap(bmp, new Rectangle(Point.Empty, _dgvChain.Size));
+            using var bmp = new Bitmap(grid.Width, grid.Height);
+            grid.DrawToBitmap(bmp, new Rectangle(Point.Empty, grid.Size));
             var path = Path.Combine(run.ImageFolder, baseName + ".png");
             bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             return path;
