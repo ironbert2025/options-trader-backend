@@ -2678,6 +2678,18 @@ public partial class Form1 : Form
         return (isCall ? itm.OrderByDescending(k => k) : itm.OrderBy(k => k)).Take(count).ToList();
     }
 
+    // The "ATM" strike for the practice / simulator ranges: the strike on the in-the-money side of the spot, the one just next to it — for a Put the
+    // lowest strike at or above the spot, for a Call the highest strike at or below it (a strike equal to the spot is both). The strikes between it
+    // and the clicked one are then the "level 1, 2, ..." ones. When the spot is outside the chain, the nearest strike.
+    internal static decimal AtmStrike(IEnumerable<decimal> strikes, decimal spot, bool isCall)
+    {
+        var list = strikes.Distinct().OrderBy(k => k).ToList();
+        if (list.Count == 0) return spot;
+        if (isCall) { var below = list.Where(k => k <= spot).ToList(); if (below.Count > 0) return below.Max(); }
+        else { var above = list.Where(k => k >= spot).ToList(); if (above.Count > 0) return above.Min(); }
+        return list.OrderBy(k => Math.Abs(k - spot)).First();
+    }
+
     // Looks of the "+1C" / "+1P" buttons: green "+1C" / red "+1P" like the Strike buttons; "armed" (gold thick border) = at least one ITM strike added.
     internal static void StyleFirstItmToggle(Button button, bool isCall, bool armed)
     {

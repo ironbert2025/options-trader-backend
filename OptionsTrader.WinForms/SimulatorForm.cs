@@ -2598,7 +2598,7 @@ public class SimulatorForm : Form
         var quotes = step.Quotes.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
         if (quotes.Count == 0) return;
         var spot = CurrentTickSpot(step);
-        var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - spot)).First().StrikePrice;
+        var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), spot, isCall: rowType == "CALL");
         if (clicked == atm) return;
         var between = clicked > atm
             ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice < clicked).OrderByDescending(q => q.StrikePrice)

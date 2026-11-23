@@ -718,7 +718,7 @@ public class TwoPanelChartsControl : UserControl
             var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
             var spot = _lastLiveSpotPrice ?? quotes.FirstOrDefault()?.SpotPrice;
             if (spot is not { } sp || quotes.Count == 0) return result;
-            var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - sp)).First().StrikePrice;
+            var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), sp, isCall: type == "CALL");
             var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
             var between = quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi);
             foreach (var q in between.OrderByDescending(q => q.StrikePrice)) // highest strike on top, like the chart
@@ -741,7 +741,7 @@ public class TwoPanelChartsControl : UserControl
             var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
             var spot = _lastLiveSpotPrice ?? quotes.FirstOrDefault()?.SpotPrice;
             if (spot is not { } sp || quotes.Count == 0) return string.Empty;
-            var atm = quotes.OrderBy(q => Math.Abs(q.StrikePrice - sp)).First().StrikePrice;
+            var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), sp, isCall: type == "CALL");
             if (clicked == atm) return string.Empty;
             var rows = clicked > atm
                 ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice <= clicked)
