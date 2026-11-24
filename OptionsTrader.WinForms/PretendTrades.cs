@@ -10,6 +10,7 @@ namespace OptionsTrader.WinForms;
 internal sealed class PretendTrade
 {
     public required decimal Strike { get; init; }
+    public required decimal EntryBid { get; init; } // the Bid of this strike at the moment of entry (the Spread column is Ask - EntryBid)
     public required decimal Ask { get; init; }
     public required int Contracts { get; init; }
     public required DateTime EntryTime { get; init; }
@@ -30,7 +31,7 @@ internal static class PretendTrades
     // Every same-side strike strictly between the ATM (the strike on the ITM side of the spot, excluded) and the clicked one, plus the clicked one;
     // each with its own Ask of this moment and its contracts. Highest strike first.
     public static List<PretendTrade> AtOpen(IReadOnlyCollection<OptionQuoteDto> all, decimal spot, string type, decimal clicked, decimal clickedAsk,
-        int clickedContracts, DateTime entryTime, Func<decimal, int> contractsFor)
+        decimal clickedBid, int clickedContracts, DateTime entryTime, Func<decimal, int> contractsFor)
     {
         var list = new List<PretendTrade>();
         try
@@ -42,11 +43,11 @@ internal static class PretendTrades
                 var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), spot, isCall: type == "CALL");
                 var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
                 foreach (var q in quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi))
-                    list.Add(new PretendTrade { Strike = q.StrikePrice, Ask = q.Ask, Contracts = contractsFor(q.Ask), EntryTime = entryTime });
+                    list.Add(new PretendTrade { Strike = q.StrikePrice, EntryBid = q.Bid, Ask = q.Ask, Contracts = contractsFor(q.Ask), EntryTime = entryTime });
             }
         }
         catch { /* only the clicked one then */ }
-        list.Add(new PretendTrade { Strike = clicked, Ask = clickedAsk, Contracts = clickedContracts, EntryTime = entryTime, IsClicked = true });
+        list.Add(new PretendTrade { Strike = clicked, EntryBid = clickedBid, Ask = clickedAsk, Contracts = clickedContracts, EntryTime = entryTime, IsClicked = true });
         return list.OrderByDescending(x => x.Strike).ToList();
     }
 
@@ -67,18 +68,21 @@ internal static class PretendTrades
         var inv = CultureInfo.InvariantCulture;
         string Pct(decimal? v) => v is { } x ? (x > 0m ? "+" : string.Empty) + x.ToString("0.0", inv) + "%" : string.Empty;
         var sb = new StringBuilder();
-        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Ask | Bid | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|\n");
+        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (var t in trades.OrderByDescending(x => x.Strike))
         {
             var strike = t.IsClicked ? $"**{t.Strike.ToString("0.##", inv)}**" : t.Strike.ToString("0.##", inv);
+            var entryBid = t.EntryBid > 0m ? t.EntryBid.ToString("0.00", inv) : "—";
+            var spread = t.EntryBid > 0m ? (t.Ask - t.EntryBid).ToString("0.00", inv) : "—";
+            var head = $"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
             if (t.CurrentBid is not { } bid || t.Ask <= 0m)
             {
-                sb.Append($"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {t.Ask.ToString("0.00", inv)} | — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+                sb.Append($"{head} — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
                 continue;
             }
             var pnl = (bid - t.Ask) * t.Contracts * 100m;
             var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
-            sb.Append($"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {t.Ask.ToString("0.00", inv)} | {bid.ToString("0.00", inv)} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+            sb.Append($"{head} {bid.ToString("0.00", inv)} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
         }
         return sb.ToString();
     }

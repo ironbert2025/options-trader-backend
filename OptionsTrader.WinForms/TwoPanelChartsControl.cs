@@ -706,14 +706,14 @@ public class TwoPanelChartsControl : UserControl
     }
 
     // The pretend trades of a practice, created at the Open (see PretendTrades.AtOpen): contracts from the settings.
-    private List<PretendTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, DateTime entryEt)
+    private List<PretendTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, decimal clickedBid, DateTime entryEt)
     {
         int ContractsFor(decimal ask) => int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0;
         var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
         var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
         if (all == null || all.Count == 0 || spot is not { } sp)
-            return new List<PretendTrade> { new() { Strike = clicked, Ask = clickedAsk, Contracts = ContractsFor(clickedAsk), EntryTime = entryEt, IsClicked = true } };
-        return PretendTrades.AtOpen(all, sp, type, clicked, clickedAsk, ContractsFor(clickedAsk), entryEt, ContractsFor);
+            return new List<PretendTrade> { new() { Strike = clicked, EntryBid = clickedBid, Ask = clickedAsk, Contracts = ContractsFor(clickedAsk), EntryTime = entryEt, IsClicked = true } };
+        return PretendTrades.AtOpen(all, sp, type, clicked, clickedAsk, clickedBid, ContractsFor(clickedAsk), entryEt, ContractsFor);
     }
 
     // Every options refresh: the live Bid of each pretend trade from the chain, and its Min / Max.
@@ -729,7 +729,7 @@ public class TwoPanelChartsControl : UserControl
 
     // A demo / simulation trade opened from this tab: its projection table (with the pending P-Line, if any) and the pretend trades, for its note.
     // contracts: those of the trade itself. null table when there is no chain yet.
-    internal (string? ProjectionMd, List<PretendTrade> Trades) BuildDemoOpenInfo(string type, decimal strike, decimal ask, int contracts, DateTime entryTime)
+    internal (string? ProjectionMd, List<PretendTrade> Trades) BuildDemoOpenInfo(string type, decimal strike, decimal ask, decimal bid, int contracts, DateTime entryTime)
     {
         try
         {
@@ -738,7 +738,7 @@ public class TwoPanelChartsControl : UserControl
             var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
             if (all == null || all.Count == 0 || spot is not { } sp) return (null, new List<PretendTrade>());
             var table = BuildPracticeProjectionTable(all, sp, type, strike, NearestPLine(_rthPanel?.PendingPLinePrices(), sp));
-            var trades = PretendTrades.AtOpen(all, sp, type, strike, ask, contracts, entryTime, ContractsFor);
+            var trades = PretendTrades.AtOpen(all, sp, type, strike, ask, bid, contracts, entryTime, ContractsFor);
             return (string.IsNullOrWhiteSpace(table) ? null : table, trades);
         }
         catch { return (null, new List<PretendTrade>()); }
@@ -978,7 +978,7 @@ public class TwoPanelChartsControl : UserControl
                 var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
-                _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, nowEt) };
+                _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots

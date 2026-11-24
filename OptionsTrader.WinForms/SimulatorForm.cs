@@ -2665,7 +2665,7 @@ public class SimulatorForm : Form
             var pct = trade.EntryPrice > 0m ? diff / trade.EntryPrice * 100m : 0m;
             var caption = string.Create(inv, $"**Close {EasternTime(step.Time):HH:mm:ss} ET** · Bid {exitPrice:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
                                   $"\n\nDuration: {duration}";
-            caption += SimRangeTable(p, step, includeMain: false);
+            caption += SimRangeTable(p, step);
             // The trades grid (all the trades with their PnL) as it is at the close, at the end of the entry, to compare with the projection of the Open.
             var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_trades", _dgvTrades);
             _ = FinishSimPracticeCloseAsync(p, step, caption, gridPath);
@@ -2706,7 +2706,7 @@ public class SimulatorForm : Form
             // practices that are open: they are all the same symbol and day).
             var pending = _simPractices.Values.ToList()
                 .Select(p => (Practice: p,
-                              Caption: string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step, includeMain: true),
+                              Caption: string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step),
                               Grid: CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_trades", _dgvTrades)))
                 .ToList();
             string? chartPath = null;
@@ -2728,24 +2728,24 @@ public class SimulatorForm : Form
         catch { /* best effort */ }
     }
 
-    // Table of the practice's trades against the quotes of this step, highest strike on top: entry Ask, current Bid, result. includeMain adds the
-    // clicked strike's own trade (at the Close it already has its own line).
-    private string SimRangeTable(SimPractice p, SimulationStep step, bool includeMain)
+    // The practice's trades as the same Markdown table the other notes use (PretendTrades.Table): the clicked trade and the range ones, highest strike on
+    // top, with the entry Bid / Ask / Spread, the C_Bid of this step and the PnL and Min / Max of the trades grid.
+    private string SimRangeTable(SimPractice p, SimulationStep step)
     {
-        var rows = (includeMain ? p.Range.Append(p.Main) : p.Range).OrderByDescending(x => x.StrikePrice).ToList();
-        if (rows.Count == 0) return string.Empty;
-        var inv = System.Globalization.CultureInfo.InvariantCulture;
-        var sb = new System.Text.StringBuilder(includeMain
-            ? "\n\n| Strike | Ask | Bid | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n"
-            : "\n\n**Trades simulados entre el ATM y el strike (level 1 en adelante)**\n\n| Strike | Ask | Bid salida | Resultado | % | $ por contrato |\n|---|---|---|---|---|---|\n");
-        foreach (var r in rows)
+        PretendTrade ToPretend(OpenSimTrade r, bool clicked)
         {
             var q = step.Quotes.FirstOrDefault(x => x.StrikePrice == r.StrikePrice && x.OptionType.ToString().ToUpperInvariant() == r.OptionType);
-            if (q == null || r.EntryPrice <= 0m) { sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | — | — | — | — |\n")); continue; }
-            var d = q.Bid - r.EntryPrice;
-            sb.Append(string.Create(inv, $"| {r.StrikePrice:0.##} | {r.EntryPrice:0.00} | {q.Bid:0.00} | {d:+0.00;-0.00;0.00} | {d / r.EntryPrice * 100m:+0.0;-0.0;0.0}% | {d * 100m:+0.00;-0.00;0.00} |\n"));
+            decimal.TryParse(r.Row.Cells["colSimBid"].Value?.ToString(), out var entryBid); // the Bid of the grid row is the one of the entry
+            decimal? min = decimal.TryParse(r.Row.Cells["colSimPnlMin"].Value?.ToString(), out var mn) ? mn : null;
+            decimal? max = decimal.TryParse(r.Row.Cells["colSimPnlMax"].Value?.ToString(), out var mx) ? mx : null;
+            return new PretendTrade
+            {
+                Strike = r.StrikePrice, EntryBid = entryBid, Ask = r.EntryPrice, Contracts = r.Contracts, EntryTime = EasternTime(r.EntryTime),
+                IsClicked = clicked, CurrentBid = q?.Bid, MinPct = min, MaxPct = max
+            };
         }
-        return sb.ToString();
+        var trades = p.Range.Select(r => ToPretend(r, false)).Append(ToPretend(p.Main, true)).ToList();
+        return PretendTrades.Table(p.Main.OptionType, trades);
     }
 
     // A grid of the simulator exactly as it is on screen now; null when it cannot be saved.

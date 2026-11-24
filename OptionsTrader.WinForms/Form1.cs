@@ -3515,7 +3515,7 @@ public partial class Form1 : Form
             && decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
         {
             int.TryParse(contracts, out var infoContracts);
-            (projectionMd, rangeTrades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, infoContracts, entryTime);
+            (projectionMd, rangeTrades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, bid, infoContracts, entryTime);
         }
         newRow.Tag = new TradeRowTag(tradeId, entryTime, suppressAutoClose, accountHash, occSymbol, quantity,
             ExpirationDate: expDate, EntrySpotPrice: entrySpot, EntrySpotColor: entrySpotColor,
