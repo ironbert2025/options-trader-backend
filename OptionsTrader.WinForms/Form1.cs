@@ -730,7 +730,26 @@ public partial class Form1 : Form
     {
         ApplyRadioStyle(grpCounts);
         if (sender is RadioButton { Checked: true } selected)
+        {
             _selectedCounts = selected.Text;
+            _ = ApplyCountsChangeAsync();
+        }
+    }
+
+    // Counts changed: redraw at once from the cached chain, then do a real fetch.
+    private async Task ApplyCountsChangeAsync()
+    {
+        try
+        {
+            if (_selectedTicker == null) return;
+            if (_lastAllQuotes.Count > 0)
+                CallPutFilter_CheckedChanged(null, EventArgs.Empty);
+            await FetchQuotesNowAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Counts change failed: {ex.Message}");
+        }
     }
 
     private void CallPutFilter_CheckedChanged(object? sender, EventArgs e)
@@ -2767,6 +2786,33 @@ public partial class Form1 : Form
         button.FlatAppearance.BorderSize = armed ? 3 : 1;
     }
 
+    private static (List<decimal> calls, List<decimal> puts) ItmRanks(IEnumerable<OptionQuoteDto> allQuotes)
+    {
+        var list = allQuotes as IList<OptionQuoteDto> ?? allQuotes.ToList();
+        var calls = list.Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Call && q.InTheMoney)
+            .Select(q => q.StrikePrice).Distinct().OrderByDescending(k => k).ToList();
+        var puts = list.Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Put && q.InTheMoney)
+            .Select(q => q.StrikePrice).Distinct().OrderBy(k => k).ToList();
+        return (calls, puts);
+    }
+
+    // Level text of a row: OTM rank for OTM rows; ITM rank (flagged, painted green) for ITM rows.
+    private static (string text, bool itm) LevelText(OptionQuoteDto q, List<decimal> otmRank, List<decimal> itmRank)
+    {
+        if (q.InTheMoney)
+        {
+            var i = itmRank.IndexOf(q.StrikePrice);
+            return ((i + 1).ToString(), i >= 0);
+        }
+        return ((otmRank.IndexOf(q.StrikePrice) + 1).ToString(), false);
+    }
+
+    private static void StyleItmLevel(DataGridViewCell cell)
+    {
+        cell.Style.ForeColor = Color.Green;
+        cell.Style.Font = new Font(cell.DataGridView?.Font ?? SystemFonts.DefaultFont, FontStyle.Bold);
+    }
+
     internal static (List<OptionQuoteDto> otmCalls, List<OptionQuoteDto> otmPuts) PopulateQuotesGrid(
         DataGridView grid, List<OptionQuoteDto> allQuotes, TickerEntry ticker, bool applyCountsFilter = false,
         string? selectedCounts = null, bool callOnly = false, bool putOnly = false,
@@ -2790,6 +2836,9 @@ public partial class Form1 : Form
             .Select(q => q.StrikePrice)
             .ToList();
 
+        // ITM rank (1 = the ITM strike closest to the spot): Calls from the highest strike below spot down, Puts from the lowest strike above spot up
+        var (allItmCallStrikes, allItmPutStrikes) = ItmRanks(allQuotes);
+
         List<OptionQuoteDto> otmCalls;
         List<OptionQuoteDto> otmPuts;
 
@@ -2811,17 +2860,15 @@ public partial class Form1 : Form
         }
         else
         {
-            // Filter OTM options within range (range = Ask price Low-High)
+            // Options (OTM or ITM) whose Ask is within the range Low-High
             otmCalls = allQuotes
                 .Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Call
-                         && !q.InTheMoney
                          && q.Ask >= rangeLow && q.Ask <= rangeHigh)
                 .OrderByDescending(q => q.StrikePrice)
                 .ToList();
 
             otmPuts = allQuotes
                 .Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Put
-                         && !q.InTheMoney
                          && q.Ask >= rangeLow && q.Ask <= rangeHigh)
                 .OrderByDescending(q => q.StrikePrice)
                 .ToList();
@@ -2872,8 +2919,7 @@ public partial class Form1 : Form
         {
             var sprd      = FormatSprd(call.Ask - call.Bid);
             var contracts = GetContractsValue(call.Ask);
-            var levelIdx  = allOtmCallStrikes.IndexOf(call.StrikePrice);
-            var level     = (levelIdx + 1).ToString();
+            var (level, levelItm) = LevelText(call, allOtmCallStrikes, allItmCallStrikes);
             grid.Rows.Add(
                 ticker.Symbol, rangeText,
                 sprd, call.Bid.ToString("F2"), call.Ask.ToString("F2"),
@@ -2883,6 +2929,7 @@ public partial class Form1 : Form
                 contracts, level);
             var newCallRow = grid.Rows[grid.Rows.Count - 1];
             newCallRow.Tag = "CALL";
+            if (levelItm) StyleItmLevel(newCallRow.Cells[grid.Columns.Count - 1]);
             if (highlightedStrikes != null && highlightedStrikes.Contains(("CALL", call.StrikePrice)))
                 HighlightQuoteRow(newCallRow, call.InTheMoney);
         }
@@ -2891,8 +2938,7 @@ public partial class Form1 : Form
         {
             var sprd      = FormatSprd(put.Ask - put.Bid);
             var contracts = GetContractsValue(put.Ask);
-            var levelIdx  = allOtmPutStrikes.IndexOf(put.StrikePrice);
-            var level     = (levelIdx + 1).ToString();
+            var (level, levelItm) = LevelText(put, allOtmPutStrikes, allItmPutStrikes);
             grid.Rows.Add(
                 ticker.Symbol, rangeText,
                 string.Empty, string.Empty, string.Empty,
@@ -2902,6 +2948,7 @@ public partial class Form1 : Form
                 contracts, level);
             var newPutRow = grid.Rows[grid.Rows.Count - 1];
             newPutRow.Tag = "PUT";
+            if (levelItm) StyleItmLevel(newPutRow.Cells[grid.Columns.Count - 1]);
             if (highlightedStrikes != null && highlightedStrikes.Contains(("PUT", put.StrikePrice)))
                 HighlightQuoteRow(newPutRow, put.InTheMoney);
         }
@@ -2939,6 +2986,8 @@ public partial class Form1 : Form
             .OrderByDescending(q => q.StrikePrice)
             .Select(q => q.StrikePrice)
             .ToList();
+
+        var (itmCallRank, itmPutRank) = ItmRanks(allQuotes);
 
         var scrollRowToRestore = grid.Rows.Count > 0 ? grid.FirstDisplayedScrollingRowIndex : -1;
         grid.Rows.Clear();
@@ -2990,14 +3039,14 @@ public partial class Form1 : Form
 
             var sprd      = FormatSprd(quote.Ask - quote.Bid);
             var contracts = GetContractsValue(quote.Ask);
-            var levelIdx  = isCall ? allOtmCallStrikes.IndexOf(quote.StrikePrice) : allOtmPutStrikes.IndexOf(quote.StrikePrice);
-            var level     = (levelIdx + 1).ToString();
+            var (level, levelItm) = LevelText(quote, isCall ? allOtmCallStrikes : allOtmPutStrikes, isCall ? itmCallRank : itmPutRank);
             grid.Rows.Add(
                 FormatStrike(quote.StrikePrice),
                 quote.Bid.ToString("F2"), quote.Ask.ToString("F2"), sprd,
                 contracts, level, rangeText);
             var newLiveRow = grid.Rows[grid.Rows.Count - 1];
             newLiveRow.Tag = isCall ? "CALL" : "PUT";
+            if (levelItm) StyleItmLevel(newLiveRow.Cells["colLevelLive"]);
             // Read by CellFormatting to color a highlighted strike's row gray (OTM) or light green
             // (ITM) — see _chartsTabHighlightedStrikes' own comment. Stashed on the Strike cell
             // (not row.Tag, which callers already read as the plain "CALL"/"PUT" type string).
