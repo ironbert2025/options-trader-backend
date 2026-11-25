@@ -2004,7 +2004,7 @@ public partial class Form1 : Form
 
     private async Task FetchAndUpdateQuotesAsync()
     {
-        if (!await _fetchGate.WaitAsync(0)) return;
+        if (!await _fetchGate.WaitAsync(0)) { LogPollingEvent(_selectedTicker?.Symbol, "tick skipped: a request is still in flight"); return; }
         try { await FetchAndUpdateQuotesCoreAsync(); }
         finally { _fetchGate.Release(); }
     }
@@ -2082,6 +2082,17 @@ public partial class Form1 : Form
         {
             Directory.CreateDirectory(@"C:\OptionsData\Logs");
             File.AppendAllText(@"C:\OptionsData\Logs\fetch_times.log", $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},{symbol},{ms}{Environment.NewLine}");
+        }
+        catch { /* best effort */ }
+    }
+
+    // Persistent trace of everything that pauses / skips / stops the polling (429, token waits, skipped ticks, errors), so a gap in the grid can be explained afterwards.
+    private static void LogPollingEvent(string? symbol, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(@"C:\OptionsData\Logs");
+            File.AppendAllText(@"C:\OptionsData\Logs\polling_events.log", $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},{symbol},{text}{Environment.NewLine}");
         }
         catch { /* best effort */ }
     }
@@ -2196,9 +2207,11 @@ public partial class Form1 : Form
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
         {
             _pollingTimer?.Stop();
+            LogPollingEvent(_selectedTicker?.Symbol, "429 TooManyRequests: polling paused 60s");
             lblLastUpdate.Text = "Rate limited — resuming in 60s...";
             await Task.Delay(60000);
             if (_isPolling) _pollingTimer?.Start();
+            LogPollingEvent(_selectedTicker?.Symbol, "polling resumed after 429");
         }
         catch (HubTokenNotRenewedException ex)
         {
@@ -2207,6 +2220,7 @@ public partial class Form1 : Form
             // the rest of the day). Keep polling: pause the timer, show it, and try again shortly.
             // Gives up (the old behaviour: stop + log) only after ~15 minutes of continuous waiting.
             _hubTokenWaitCycles++;
+            LogPollingEvent(_selectedTicker?.Symbol, $"waiting for the hub's token (cycle {_hubTokenWaitCycles})");
             if (_hubTokenWaitCycles == 1) LogPollingException(ex, stopped: false);
             if (_hubTokenWaitCycles > MaxHubTokenWaitCycles)
             {
@@ -2221,6 +2235,7 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
+            LogPollingEvent(_selectedTicker?.Symbol, $"polling STOPPED by error: {ex.GetType().Name}: {ex.Message}");
             StopPolling();
             // No popup, per explicit request — this used to block with a MessageBox, which just
             // sat there unattended if nobody was looking at the screen. Logged to disk instead
