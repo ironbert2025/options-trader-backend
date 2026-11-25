@@ -933,6 +933,7 @@ public class TwoPanelChartsControl : UserControl
     }
     private PracticeState? _practice;
     private bool _practiceBusy;
+    private Action? _refreshOptionsGrid; // the constructor's RefreshOptionsGrid, for the code outside it
     private bool _tradeOpening; // a Strike click is waiting for fresh quotes: further Strike clicks are ignored meanwhile
 
     private bool IsPracticeRow(string? rowType, decimal strike) =>
@@ -1024,6 +1025,7 @@ public class TwoPanelChartsControl : UserControl
             string.Create(inv, $"{head} · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
                 $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
             closes: true, chart, grid, external);
+        _refreshOptionsGrid?.Invoke(); // the practice's strike is no longer pinned in the grid
     }
 
     // The spot reached a P-Line while a practice is open: the practice closes right there. First a fresh chain request (or waiting for the one in
@@ -2789,6 +2791,8 @@ public class TwoPanelChartsControl : UserControl
                     ? new HashSet<(string Type, decimal Strike)>(_form1.GetChartsTabHighlightedStrikes(todayExp))
                     : new HashSet<(string Type, decimal Strike)>();
                 shownToday.UnionWith(_firstItmToday);
+                // The clicked strike of an open practice stays in the grid (and highlighted) however the ATM moves, until the practice closes.
+                if (_practice is { } openPractice) shownToday.Add((openPractice.Type, openPractice.Strike));
                 Form1.PopulateSingleSideOptionsGrid(
                     _dgvOptions, snapshot.Value.AllQuotes, snapshot.Value.OtmCalls, snapshot.Value.OtmPuts, snapshot.Value.Ticker,
                     shownToday);
@@ -2902,6 +2906,7 @@ public class TwoPanelChartsControl : UserControl
         }
         Disposed += (s, e) => _form1.OnQuotesUpdatedEvent -= OnForm1QuotesUpdated;
         HandleCreated += (s, e) => RefreshOptionsGrid();
+        _refreshOptionsGrid = RefreshOptionsGrid;
 
         // Trades grid — exact same 17 columns as Form1's dgvTrades, mirrored below the charts.
         _dgvTrades.Columns.AddRange(
