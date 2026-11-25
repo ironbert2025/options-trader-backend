@@ -1984,8 +1984,10 @@ public partial class Form1 : Form
     // used to get written every cycle. Per side (Call/Put) independently: the 5 closest ITM strikes
     // + 6 closest OTM strikes to spot. Does NOT affect allQuotes/allQuotesNext themselves — those
     // still feed the grid and UpdateTradesPnL's full-chain PnL lookup, unchanged.
-    private static List<OptionQuoteDto> TrimQuotesForCsv(List<OptionQuoteDto> quotes)
+    private static List<OptionQuoteDto> TrimQuotesForCsv(List<OptionQuoteDto> quotes, string? symbol = null)
     {
+        // $SPX only (per explicit request): the whole fetched chain (StrikeCount per side) is saved, so the Simulator can replay any strike of the In Range filter.
+        if (string.Equals(symbol, "$SPX", StringComparison.OrdinalIgnoreCase)) return quotes;
         var result = new List<OptionQuoteDto>();
         foreach (var optionType in new[] { OptionType.Call, OptionType.Put })
         {
@@ -2135,7 +2137,7 @@ public partial class Form1 : Form
             // Primary chain (current ExpDate)
             if (chkSaveToCsv.Checked)
             {
-                _csvLogger?.AppendRows(TrimQuotesForCsv(allQuotes));
+                _csvLogger?.AppendRows(TrimQuotesForCsv(allQuotes, _selectedTicker.Symbol));
                 // Try right away (not just on the 5-min scheduler tick) so the IVR/IVP opening
                 // snapshot is captured on the very poll where the 9:30-9:35 window fills in.
                 TryAppendIvHistorialSnapshot();
@@ -2170,7 +2172,7 @@ public partial class Form1 : Form
             if (!chkHideNextExpDate.Checked)
             {
                 if (chkSaveToCsv.Checked)
-                    _csvLoggerNext?.AppendRows(TrimQuotesForCsv(allQuotesNext));
+                    _csvLoggerNext?.AppendRows(TrimQuotesForCsv(allQuotesNext, _selectedTicker.Symbol));
 
                 _lastAllQuotesNext = allQuotesNext;
                 // Same filter as "Hoy" (applyCountsFilter/selectedCounts/Call-Put toggle) — per
