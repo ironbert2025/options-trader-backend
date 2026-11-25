@@ -1755,22 +1755,34 @@ public class TwoPanelChartsControl : UserControl
             ManualChartMarkdownStore.AppendEntry(fileName, _symbol, imagePath, externalPath);
         }
 
+        // A clicked button stays highlighted for the whole life of this instance (never cleared, not saved across restarts), so with several instances
+        // open it is clear which ones already ran it: light green = executed; amber = right click ("the conditions were there but it did not happen").
+        // Each click still does its work, the highlight only tells.
+        void MarkDone(Button b, bool happened)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.UseVisualStyleBackColor = false;
+            b.BackColor = happened ? Color.LightGreen : Color.FromArgb(255, 213, 79);
+            b.FlatAppearance.BorderColor = happened ? Color.DarkGreen : Color.FromArgb(191, 120, 0);
+            b.FlatAppearance.BorderSize = 2;
+        }
+
         var btnExpEn3 = new Button { Text = "Exp en 3", Size = new Size(66, 24) }; // 5% narrower than the original 70
-        btnExpEn3.Click += (s, e) => SaveManualSnapshot("ExpEn3", "ExpuestoEn3Charts.md");
+        btnExpEn3.Click += (s, e) => { SaveManualSnapshot("ExpEn3", "ExpuestoEn3Charts.md"); MarkDone(btnExpEn3, true); };
 
         var btnCtHora = new Button { Text = "CT Hora", Size = new Size(60, 24) }; // 15% narrower than the original 70 (59.5 rounded)
-        btnCtHora.Click += (s, e) => SaveManualSnapshot("CTHora", "CTHora.md");
+        btnCtHora.Click += (s, e) => { SaveManualSnapshot("CTHora", "CTHora.md"); MarkDone(btnCtHora, true); };
 
         var btnCt15Min = new Button { Text = "CT 15Min", Size = new Size(70, 24) };
-        btnCt15Min.Click += (s, e) => { SaveManualSnapshot("CT15Min", "CT15Min.md"); TrendDayRecorder.NoteStrategy(_symbol, "CT15Min", TrendLog); };
+        btnCt15Min.Click += (s, e) => { SaveManualSnapshot("CT15Min", "CT15Min.md"); TrendDayRecorder.NoteStrategy(_symbol, "CT15Min", TrendLog); MarkDone(btnCt15Min, true); };
 
         var btnSalBbVol = new Button { Text = "Sal BB Vol", Size = new Size(70, 24) };
-        btnSalBbVol.Click += (s, e) => { SaveManualSnapshot("SalBBVol", "SalBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "SalBBVol", TrendLog); };
+        btnSalBbVol.Click += (s, e) => { SaveManualSnapshot("SalBBVol", "SalBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "SalBBVol", TrendLog); MarkDone(btnSalBbVol, true); };
 
         // "Ent BB Vol": exactly what "Sal BB Vol" does (the combined charts snapshot + ThinkOrSwim region appended to a shared note, and the strategy
         // noted for the trend tables), but into its own note: EntBBVol.md (images under C:\OptionsTraderPush\EntBBVol).
         var btnEntBbVol = new Button { Text = "Ent BB Vol", Size = new Size(70, 24) };
-        btnEntBbVol.Click += (s, e) => { SaveManualSnapshot("EntBBVol", "EntBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "EntBBVol", TrendLog); };
+        btnEntBbVol.Click += (s, e) => { SaveManualSnapshot("EntBBVol", "EntBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "EntBBVol", TrendLog); MarkDone(btnEntBbVol, true); };
 
         // RIGHT click on a strategy button = "the conditions (T-Line) were there but the strategy did not happen": the strategy goes struck through
         // (~~name~~) in the trend tables' Estrategia cell, for the statistics. Only that cell — no snapshot, no image. A normal click later turns it back.
@@ -1778,7 +1790,10 @@ public class TwoPanelChartsControl : UserControl
             b.MouseUp += (s, e) =>
             {
                 if (e.Button == MouseButtons.Right && b.ClientRectangle.Contains(e.Location))
+                {
                     TrendDayRecorder.NoteStrategy(_symbol, strategy, TrendLog, happened: false);
+                    MarkDone(b, false);
+                }
             };
         NotHappenedOnRightClick(btnCt15Min, "CT15Min");
         NotHappenedOnRightClick(btnSalBbVol, "SalBBVol");
