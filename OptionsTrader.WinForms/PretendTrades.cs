@@ -15,11 +15,13 @@ internal sealed class PretendTrade
     public required int Contracts { get; init; }
     public required DateTime EntryTime { get; init; }
     public bool IsClicked { get; init; }
-    public decimal? CurrentBid, MinPct, MaxPct;
+    public decimal? EntrySpot { get; init; } // spot of the chain at entry (dS column)
+    public decimal? CurrentBid, CurrentSpot, MinPct, MaxPct; // CurrentSpot: the spot of the same reading as CurrentBid
 
-    public void ApplyBid(decimal bid)
+    public void ApplyBid(decimal bid, decimal? spot = null) // without a spot the last one stays
     {
         CurrentBid = bid;
+        if (spot is > 0m) CurrentSpot = spot;
         var pct = Ask > 0m ? Math.Round((bid - Ask) / Ask * 100m, 1) : 0m;
         if (pct < 0m && (MinPct == null || pct < MinPct)) MinPct = pct;
         if (pct > 0m && (MaxPct == null || pct > MaxPct)) MaxPct = pct;
@@ -34,6 +36,8 @@ internal static class PretendTrades
         decimal clickedBid, int clickedContracts, DateTime entryTime, Func<decimal, int> contractsFor)
     {
         var list = new List<PretendTrade>();
+        // The spot of the chain itself (the same source as the later readings), the given one only if the chain has none
+        decimal? entrySpot = all.FirstOrDefault(q => q.SpotPrice > 0m)?.SpotPrice ?? spot;
         try
         {
             var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
@@ -43,11 +47,11 @@ internal static class PretendTrades
                 var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), spot, isCall: type == "CALL");
                 var lo = Math.Min(atm, clicked); var hi = Math.Max(atm, clicked);
                 foreach (var q in quotes.Where(q => q.StrikePrice > lo && q.StrikePrice < hi))
-                    list.Add(new PretendTrade { Strike = q.StrikePrice, EntryBid = q.Bid, Ask = q.Ask, Contracts = contractsFor(q.Ask), EntryTime = entryTime });
+                    list.Add(new PretendTrade { Strike = q.StrikePrice, EntryBid = q.Bid, Ask = q.Ask, Contracts = contractsFor(q.Ask), EntryTime = entryTime, EntrySpot = entrySpot });
             }
         }
         catch { /* only the clicked one then */ }
-        list.Add(new PretendTrade { Strike = clicked, EntryBid = clickedBid, Ask = clickedAsk, Contracts = clickedContracts, EntryTime = entryTime, IsClicked = true });
+        list.Add(new PretendTrade { Strike = clicked, EntryBid = clickedBid, Ask = clickedAsk, Contracts = clickedContracts, EntryTime = entryTime, IsClicked = true, EntrySpot = entrySpot });
         return list.OrderByDescending(x => x.Strike).ToList();
     }
 
@@ -57,7 +61,7 @@ internal static class PretendTrades
         var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
         var bySide = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).ToDictionary(g => g.Key, g => g.First());
         foreach (var t in trades)
-            if (bySide.TryGetValue(t.Strike, out var q)) t.ApplyBid(q.Bid);
+            if (bySide.TryGetValue(t.Strike, out var q)) t.ApplyBid(q.Bid, q.SpotPrice);
     }
 
     // The pretend trades as a Markdown table, highest strike on top, columns like the Simulator's trades grid. PnL $ = (Bid - Ask) x contracts x 100
@@ -68,7 +72,7 @@ internal static class PretendTrades
         var inv = CultureInfo.InvariantCulture;
         string Pct(decimal? v) => v is { } x ? (x > 0m ? "+" : string.Empty) + x.ToString("0.0", inv) + "%" : string.Empty;
         var sb = new StringBuilder();
-        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | dS | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (var t in trades.OrderByDescending(x => x.Strike))
         {
             var strike = t.IsClicked ? $"**{t.Strike.ToString("0.##", inv)}**" : t.Strike.ToString("0.##", inv);
@@ -77,12 +81,14 @@ internal static class PretendTrades
             var head = $"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
             if (t.CurrentBid is not { } bid || t.Ask <= 0m)
             {
-                sb.Append($"{head} — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+                sb.Append($"{head} — | — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
                 continue;
             }
+            // dS: spot movement in favor of the option since the entry (Call: up is positive; Put: down is positive)
+            var ds = t.EntrySpot is { } from && t.CurrentSpot is { } to ? (type == "CALL" ? to - from : from - to).ToString("+0.00;-0.00;0.00", inv) : "—";
             var pnl = (bid - t.Ask) * t.Contracts * 100m;
             var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
-            sb.Append($"{head} {bid.ToString("0.00", inv)} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
         }
         return sb.ToString();
     }

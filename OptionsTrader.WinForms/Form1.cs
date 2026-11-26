@@ -5522,7 +5522,7 @@ public partial class Form1 : Form
             {
                 var pretendMap = type == "CALL" ? callMap : putMap;
                 foreach (var pt in pretend)
-                    if (pretendMap.TryGetValue((type, pt.Strike, tag.ExpirationDate), out var pq)) pt.ApplyBid(pq.Bid);
+                    if (pretendMap.TryGetValue((type, pt.Strike, tag.ExpirationDate), out var pq)) pt.ApplyBid(pq.Bid, pq.SpotPrice);
             }
 
             row.Cells["colTradeCBid"].Value                  = currentBid.ToString("F2");

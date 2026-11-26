@@ -2617,6 +2617,7 @@ public class SimulatorForm : Form
         public required int Number;
         public required List<OpenSimTrade> Range;
         public required OpenSimTrade Main;
+        public required decimal EntrySpot; // tick spot at the Ask click (dS column)
     }
     private readonly Dictionary<DataGridViewRow, SimPractice> _simPractices = new();
 
@@ -2628,7 +2629,7 @@ public class SimulatorForm : Form
             var et = EasternTime(step.Time);
             var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, _simDate, simulation: true);
             var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
-            _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range, Main = main };
+            _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range, Main = main, EntrySpot = CurrentTickSpot(step) };
 
             var table = TwoPanelChartsControl.BuildPracticeProjectionTable(step.Quotes, CurrentTickSpot(step), main.OptionType, main.StrikePrice,
                 TwoPanelChartsControl.NearestPLine(_rthChart.PendingPLinePrices(), CurrentTickSpot(step)));
@@ -2741,7 +2742,7 @@ public class SimulatorForm : Form
             return new PretendTrade
             {
                 Strike = r.StrikePrice, EntryBid = entryBid, Ask = r.EntryPrice, Contracts = r.Contracts, EntryTime = EasternTime(r.EntryTime),
-                IsClicked = clicked, CurrentBid = q?.Bid, MinPct = min, MaxPct = max
+                IsClicked = clicked, CurrentBid = q?.Bid, EntrySpot = p.EntrySpot, CurrentSpot = CurrentTickSpot(step), MinPct = min, MaxPct = max
             };
         }
         var trades = p.Range.Select(r => ToPretend(r, false)).Append(ToPretend(p.Main, true)).ToList();
