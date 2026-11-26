@@ -4749,7 +4749,9 @@ public partial class Form1 : Form
             try
             {
                 // Net result: into the balance, or (Premium mode) into the reinvestment fund that grows the position amount.
-                if (ReinvestModeStore.Load() == ReinvestMode.Premium) BalanceStore.AddToPremiumFund(balanceMode, pnlVal - commission);
+                // Demo trades of $SPX leave the demo balance and fund alone (per explicit request).
+                if (isDemoKind && IsSpx(_selectedTicker?.Symbol ?? string.Empty)) { /* the note still shows commission and net */ }
+                else if (ReinvestModeStore.Load() == ReinvestMode.Premium) BalanceStore.AddToPremiumFund(balanceMode, pnlVal - commission);
                 else BalanceStore.AddToBalance(balanceMode, pnlVal - commission);
             }
             catch { /* balance bookkeeping must never get in the way of closing a trade */ }

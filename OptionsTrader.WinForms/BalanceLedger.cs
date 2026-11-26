@@ -18,7 +18,8 @@ internal static class BalanceLedger
         var items = new List<(DateTime Time, bool IsEvent, decimal Value, string Description)>();
         foreach (var e in events.Where(e => string.Equals(e.Mode, mode, StringComparison.OrdinalIgnoreCase)))
             items.Add((e.Time, true, e.Balance, $"Balance = {e.Balance:0.##} added"));
-        foreach (var t in history.Where(t => t.IsDemo == isDemo && !t.IsReinforcement && t.ExitPrice != null && t.Pnl != null))
+        foreach (var t in history.Where(t => t.IsDemo == isDemo && !t.IsReinforcement && t.ExitPrice != null && t.Pnl != null
+                     && !(isDemo && string.Equals(t.Symbol, "$SPX", StringComparison.OrdinalIgnoreCase)))) // Demo $SPX trades never move the demo balance
             items.Add((t.EntryTime + (t.Duration ?? TimeSpan.Zero), false,
                 Math.Round(t.Pnl!.Value - Form1.BrokerCommissionPerContract * t.Contracts, 2),
                 $"{t.Symbol} {t.OptionType} {t.StrikePrice:0.##} x{t.Contracts}"));
