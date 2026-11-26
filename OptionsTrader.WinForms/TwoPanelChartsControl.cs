@@ -980,6 +980,7 @@ public class TwoPanelChartsControl : UserControl
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
                 _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
+                var projection = PracticeProjectionTable(type, strike); // here, before any await: same chain snapshot as the clicked row and the pretend trades
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
@@ -990,7 +991,7 @@ public class TwoPanelChartsControl : UserControl
                 SimPriceActionMarkdownWriter.AppendPractice(run,
                     string.Create(inv, $"### {_symbol} ({type} {strike:0.##}, {nowEt:HH:mm:ss}) — Práctica #{number}{exp}"), // same heading shape as _Sim_Trades.md
                     string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}"),
-                    closes: false, chart, grid, external, PracticeProjectionTable(type, strike));
+                    closes: false, chart, grid, external, projection);
             }
             finally { _practiceBusy = false; }
             return;

@@ -3554,6 +3554,17 @@ public partial class Form1 : Form
         // reused below for the white/yellow entry-spot marker line.
         var entrySpot = _lastLiveSpotPrice ?? _lastSpotPrice;
         decimal? tradeStrike = decimal.TryParse(strike, out var tradeStrikeParsed) ? tradeStrikeParsed : null;
+        // Demo / Simulation trades opened from the Charts tab (not Real, not a Refuerzo's combined row — that one takes them from its source leg):
+        // the Open projection table (with the pending P-Line) and the pretend trades, both for the markdown note.
+        // Built HERE, before DoEvents / any await: a poll landing meanwhile would give the other strikes newer quotes than the clicked one.
+        string? projectionMd = null;
+        List<PretendTrade>? rangeTrades = null;
+        if (openedFromChartsTab && (isDemo || isSimulation) && entryLabel != "Trade Refuerzo" && _chartsTabForm != null && _chartsTabForm.Symbol == symbol
+            && decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
+        {
+            int.TryParse(contracts, out var infoContracts);
+            (projectionMd, rangeTrades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, bid, infoContracts, entryTime);
+        }
         LogLine($"{now} {entryLabel} ({rowType})  SpotPrice: {entrySpot:F2}  StrikePrice: {strike}  Ask: {ask:F2}  Contracts: {contracts}  Level: {level}  Premium={premium:F2}", Color.White);
         LogLine($"{now} EntryPrice: {entryStr}", Color.LimeGreen);
         LogLine($"{now} Set Target: {tBid:F2}", Color.Orange);
@@ -3580,16 +3591,6 @@ public partial class Form1 : Form
         var simulationLocalId = isSimulation ? Guid.NewGuid() : (Guid?)null;
         // Screenshot of the symbol's external screen region at the moment of the Open (null without saved coordinates).
         var openExtPath = ExternalScreenCapture.CaptureForTrade(symbol, rowType, "OpenExt");
-        // Demo / Simulation trades opened from the Charts tab (not Real, not a Refuerzo's combined row — that one takes them from its source leg):
-        // the Open projection table (with the pending P-Line) and the pretend trades, both for the markdown note.
-        string? projectionMd = null;
-        List<PretendTrade>? rangeTrades = null;
-        if (openedFromChartsTab && (isDemo || isSimulation) && entryLabel != "Trade Refuerzo" && _chartsTabForm != null && _chartsTabForm.Symbol == symbol
-            && decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
-        {
-            int.TryParse(contracts, out var infoContracts);
-            (projectionMd, rangeTrades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, bid, infoContracts, entryTime);
-        }
         newRow.Tag = new TradeRowTag(tradeId, entryTime, suppressAutoClose, accountHash, occSymbol, quantity,
             ExpirationDate: expDate, EntrySpotPrice: entrySpot, EntrySpotColor: entrySpotColor,
             LocalId: simulationLocalId, EntryExtImagePath: openExtPath, ProjectionMd: projectionMd, RangeTrades: rangeTrades);
