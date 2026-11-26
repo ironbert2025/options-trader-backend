@@ -790,7 +790,8 @@ public class TwoPanelChartsControl : UserControl
             for (var i = 0; i < strikeQuotes.Count; i++)
             {
                 var q = strikeQuotes[i];
-                sb.Append(string.Create(inv, $"| {q.Strike:0.##} | {q.Ask:0.00} | {q.Delta:0.000} | {q.Gamma:0.000} |"));
+                var strikeCell = q.Strike == clicked ? PretendTrades.ClickedStrike(q.Strike, type) : q.Strike.ToString("0.##", inv);
+                sb.Append(string.Create(inv, $"| {strikeCell} | {q.Ask:0.00} | {q.Delta:0.000} | {q.Gamma:0.000} |"));
                 foreach (var list in perMove)
                 {
                     var e = list[i];

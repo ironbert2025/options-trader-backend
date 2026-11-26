@@ -64,6 +64,10 @@ internal static class PretendTrades
             if (bySide.TryGetValue(t.Strike, out var q)) t.ApplyBid(q.Bid, q.SpotPrice);
     }
 
+    // The selected strike in both tables of a note: bold, in the color of its type (Call green, Put red).
+    public static string ClickedStrike(decimal strike, string type) =>
+        $"<b><span style=\"color:{(type == "CALL" ? "limegreen" : "red")}\">{strike.ToString("0.##", CultureInfo.InvariantCulture)}</span></b>";
+
     // The pretend trades as a Markdown table, highest strike on top, columns like the Simulator's trades grid. PnL $ = (Bid - Ask) x contracts x 100
     // (no commission); the clicked strike is in bold. Empty when there is nothing to show.
     public static string Table(string type, IReadOnlyCollection<PretendTrade> trades)
@@ -80,7 +84,7 @@ internal static class PretendTrades
         sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | dS | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (var t in trades.OrderByDescending(x => x.Strike))
         {
-            var strike = t.IsClicked ? $"**{t.Strike.ToString("0.##", inv)}**" : t.Strike.ToString("0.##", inv);
+            var strike = t.IsClicked ? ClickedStrike(t.Strike, type) : t.Strike.ToString("0.##", inv);
             var entryBid = t.EntryBid > 0m ? t.EntryBid.ToString("0.00", inv) : "—";
             var spread = t.EntryBid > 0m ? (t.Ask - t.EntryBid).ToString("0.00", inv) : "—";
             var head = $"| {t.EntryTime:HH:mm:ss} | {typeCell} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
