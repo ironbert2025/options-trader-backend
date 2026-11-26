@@ -71,6 +71,11 @@ internal static class PretendTrades
         if (trades.Count == 0) return string.Empty;
         var inv = CultureInfo.InvariantCulture;
         string Pct(decimal? v) => v is { } x ? (x > 0m ? "+" : string.Empty) + x.ToString("0.0", inv) + "%" : string.Empty;
+        // Colors as inline HTML (Markdown has none; Obsidian renders it). An empty value stays empty, a "—" is never painted.
+        const string Green = "limegreen", Red = "red";
+        string Paint(string text, string color) => text.Length == 0 ? text : $"<span style=\"color:{color}\">{text}</span>";
+        string Signed(string text, decimal value) => Paint(text, value >= 0m ? Green : Red);
+        var typeCell = Paint(type, type == "CALL" ? Green : Red);
         var sb = new StringBuilder();
         sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | dS | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (var t in trades.OrderByDescending(x => x.Strike))
@@ -78,17 +83,17 @@ internal static class PretendTrades
             var strike = t.IsClicked ? $"**{t.Strike.ToString("0.##", inv)}**" : t.Strike.ToString("0.##", inv);
             var entryBid = t.EntryBid > 0m ? t.EntryBid.ToString("0.00", inv) : "—";
             var spread = t.EntryBid > 0m ? (t.Ask - t.EntryBid).ToString("0.00", inv) : "—";
-            var head = $"| {t.EntryTime:HH:mm:ss} | {type} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
+            var head = $"| {t.EntryTime:HH:mm:ss} | {typeCell} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
             if (t.CurrentBid is not { } bid || t.Ask <= 0m)
             {
-                sb.Append($"{head} — | — | {t.Contracts} | — | — | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+                sb.Append($"{head} — | — | {t.Contracts} | — | — | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
                 continue;
             }
             // dS: spot movement in favor of the option since the entry (Call: up is positive; Put: down is positive)
             var ds = t.EntrySpot is { } from && t.CurrentSpot is { } to ? (type == "CALL" ? to - from : from - to).ToString("+0.00;-0.00;0.00", inv) : "—";
             var pnl = (bid - t.Ask) * t.Contracts * 100m;
             var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
-            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {pnl.ToString("+0.00;-0.00;0.00", inv)} | {Pct(pct)} | {Pct(t.MinPct)} | {Pct(t.MaxPct)} |\n");
+            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl)} | {Signed(Pct(pct), pct)} | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
         }
         return sb.ToString();
     }
