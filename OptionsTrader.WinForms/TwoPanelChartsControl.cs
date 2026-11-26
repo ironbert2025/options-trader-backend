@@ -883,10 +883,9 @@ public class TwoPanelChartsControl : UserControl
     private PracticeTipPopup? _practiceTip;
     private bool _practiceTipShown;
 
-    private List<List<(string Text, Color Color)>> PracticeTipLines()
+    private static List<List<(string Text, Color Color)>> PracticeTipLines(PracticeState p)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
-        var p = _practice!;
         string Money(decimal v) => v.ToString("0.00", inv);
         string Pct(decimal v) => (v > 0m ? "+" : string.Empty) + v.ToString("0.0", inv) + "%";
         Color PctColor(decimal v) => v > 0m ? Color.LimeGreen : v < 0m ? Color.Tomato : Color.White;
@@ -901,6 +900,24 @@ public class TwoPanelChartsControl : UserControl
         };
     }
 
+    // The panel of a practice's close: title (symbol, type, strike), the tooltip's three lines, and below them dS and Duration.
+    private List<List<(string Text, Color Color)>> PracticeClosePanel(PracticeState p, TimeSpan duration)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var typeColor = p.Type == "CALL" ? Color.LimeGreen : Color.Tomato;
+        var lines = new List<List<(string Text, Color Color)>>
+        {
+            new() { (string.Create(inv, $"{_symbol} {p.Type} {p.Strike:0.##}"), typeColor) }
+        };
+        lines.AddRange(PracticeTipLines(p));
+        var clicked = p.Trades.FirstOrDefault(t => t.IsClicked);
+        // dS: spot movement in favor since the entry, as in the pretend-trades table
+        decimal? ds = clicked is { EntrySpot: { } from, CurrentSpot: { } to } ? (p.Type == "CALL" ? to - from : from - to) : null;
+        lines.Add(new() { ("dS ", Color.Silver), (ds is { } d ? d.ToString("+0.00;-0.00;0.00", inv) : "—", Color.White) });
+        lines.Add(new() { ("Duration ", Color.Silver), (duration.ToString(@"hh\:mm\:ss", inv), Color.White) });
+        return lines;
+    }
+
     // A small borderless window drawn by hand (see PracticeTipPopup) — shown next to the cursor while it is over the practice's orange Ask.
     private void ShowPracticeTip()
     {
@@ -910,7 +927,7 @@ public class TwoPanelChartsControl : UserControl
             _practiceTip = new PracticeTipPopup();
             Disposed += (s, e) => _practiceTip?.Dispose();
         }
-        _practiceTip.SetLines(PracticeTipLines());
+        _practiceTip.SetLines(PracticeTipLines(_practice));
         _practiceTip.PlaceNear(Cursor.Position);
         if (!_practiceTip.Visible)
         {
@@ -1018,14 +1035,17 @@ public class TwoPanelChartsControl : UserControl
         UpdatePracticeTrades(p);
         foreach (var t in p.Trades.Where(x => x.IsClicked)) t.ApplyBid(bid); // the clicked trade closes at the Bid that was seen
         _dgvOptions.Refresh(); // orange off before the screenshot
+        var duration = DateTime.UtcNow - p.OpenedUtc;
+        ApplyPracticeBid(p, bid); // C_Bid / PnL% / Min / Max of the close itself
+        var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
-        var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close");
+        var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
         var diff = bid - p.Ask;
         var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;
         var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**") : $"**Close {nowEt:HH:mm:ss} ET**";
         SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
             string.Create(inv, $"{head} · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
-                $"\n\nDuration: {DateTime.UtcNow - p.OpenedUtc:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
+                $"\n\nDuration: {duration:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
             closes: true, chart, grid, external);
         _refreshOptionsGrid?.Invoke(); // the practice's strike is no longer pinned in the grid
     }
@@ -1063,7 +1083,9 @@ public class TwoPanelChartsControl : UserControl
     }
 
     // The 3 pictures of a practice click, same ones as the 1-minute note: the charts (panel 1 + 2), the options grid as on screen, the external screen.
-    private async Task<(string? Chart, string? Grid, string? External)> CapturePracticeImagesAsync(SimPriceActionRun run, string baseName)
+    // sidePanel: drawn to the right of the options grid picture (the close of a practice).
+    private async Task<(string? Chart, string? Grid, string? External)> CapturePracticeImagesAsync(SimPriceActionRun run, string baseName,
+        List<List<(string Text, Color Color)>>? sidePanel = null)
     {
         string? chart = null, grid = null, external = null;
         try { Directory.CreateDirectory(run.ImageFolder); } catch { return (null, null, null); }
@@ -1074,7 +1096,19 @@ public class TwoPanelChartsControl : UserControl
                 using var bmp = new Bitmap(tabs.Width, tabs.Height);
                 tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
                 grid = Path.Combine(run.ImageFolder, baseName + "_opts.png");
-                bmp.Save(grid, System.Drawing.Imaging.ImageFormat.Png);
+                if (sidePanel == null) bmp.Save(grid, System.Drawing.Imaging.ImageFormat.Png);
+                else
+                {
+                    const int gap = 24;
+                    var size = PracticeTipPopup.Measure(sidePanel);
+                    using var wide = new Bitmap(bmp.Width + gap + size.Width, Math.Max(bmp.Height, size.Height));
+                    using (var g = Graphics.FromImage(wide))
+                    {
+                        g.DrawImageUnscaled(bmp, 0, 0);
+                        PracticeTipPopup.DrawPanel(g, sidePanel, new Point(bmp.Width + gap, (wide.Height - size.Height) / 2));
+                    }
+                    wide.Save(grid, System.Drawing.Imaging.ImageFormat.Png);
+                }
             }
         }
         catch { grid = null; }

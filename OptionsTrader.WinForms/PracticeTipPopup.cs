@@ -10,6 +10,7 @@ internal sealed class PracticeTipPopup : Form
     private const int WS_EX_TOOLWINDOW = 0x80;
     private const int WS_EX_NOACTIVATE = 0x08000000;
 
+    private static readonly Color PanelBack = Color.FromArgb(19, 23, 34);
     private static readonly Font TipFont = new("Segoe UI", 9f);
     private static readonly TextFormatFlags Flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
     private List<List<(string Text, Color Color)>> _lines = new();
@@ -19,7 +20,7 @@ internal sealed class PracticeTipPopup : Form
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(19, 23, 34);
+        BackColor = PanelBack;
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
     }
@@ -40,11 +41,36 @@ internal sealed class PracticeTipPopup : Form
     public void SetLines(List<List<(string Text, Color Color)>> lines)
     {
         _lines = lines;
+        ClientSize = Measure(lines);
+        Invalidate();
+    }
+
+    // Size of the panel with these lines.
+    public static Size Measure(List<List<(string Text, Color Color)>> lines)
+    {
         var width = 0;
         foreach (var line in lines)
             width = Math.Max(width, line.Sum(seg => TextRenderer.MeasureText(seg.Text, TipFont, Size.Empty, Flags).Width));
-        ClientSize = new Size(width + 16, lines.Count * (TipFont.Height + 2) + 10);
-        Invalidate();
+        return new Size(width + 16, lines.Count * (TipFont.Height + 2) + 10);
+    }
+
+    // The panel drawn on any surface (the window itself, or beside the options grid in a note's picture).
+    public static void DrawPanel(Graphics g, List<List<(string Text, Color Color)>> lines, Point origin)
+    {
+        var size = Measure(lines);
+        using (var back = new SolidBrush(PanelBack)) g.FillRectangle(back, new Rectangle(origin, size));
+        using (var border = new Pen(Color.FromArgb(70, 76, 92))) g.DrawRectangle(border, origin.X, origin.Y, size.Width - 1, size.Height - 1);
+        var y = origin.Y + 5;
+        foreach (var line in lines)
+        {
+            var x = origin.X + 8;
+            foreach (var (text, color) in line)
+            {
+                TextRenderer.DrawText(g, text, TipFont, new Point(x, y), color, PanelBack, Flags);
+                x += TextRenderer.MeasureText(text, TipFont, Size.Empty, Flags).Width;
+            }
+            y += TipFont.Height + 2;
+        }
     }
 
     // Next to the cursor (screen coordinates), kept inside the working area of that screen: to the left / above when it would not fit.
@@ -61,17 +87,6 @@ internal sealed class PracticeTipPopup : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using (var border = new Pen(Color.FromArgb(70, 76, 92))) e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
-        var y = 5;
-        foreach (var line in _lines)
-        {
-            var x = 8;
-            foreach (var (text, color) in line)
-            {
-                TextRenderer.DrawText(e.Graphics, text, TipFont, new Point(x, y), color, Flags);
-                x += TextRenderer.MeasureText(text, TipFont, Size.Empty, Flags).Width;
-            }
-            y += TipFont.Height + 2;
-        }
+        DrawPanel(e.Graphics, _lines, Point.Empty);
     }
 }
