@@ -1032,11 +1032,17 @@ public partial class Form1 : Form
         TickerSettingsStore.Save(tickers);
     }
 
+    // $SPX only (per explicit request): the grid always shows this many OTM strikes per side when Counts is a number.
+    private const int SpxOtmStrikes = 15;
+    private static bool IsSpx(string symbol) => string.Equals(symbol, "$SPX", StringComparison.OrdinalIgnoreCase);
+
     internal static int GetStrikeCountFor(string symbol)
     {
         var tickers = TickerSettingsStore.Load();
         var entry = tickers.FirstOrDefault(t => t.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
-        return entry?.StrikeCount ?? 40;
+        var count = entry?.StrikeCount ?? 40;
+        // $SPX always asks for enough strikes to have SpxOtmStrikes per side (Schwab splits the count around the money), plus one of margin per side.
+        return IsSpx(symbol) ? Math.Max(count, (SpxOtmStrikes + 1) * 2) : count;
     }
 
     // Startup only (see _isInitialTickerSelection): the saved spot for this ticker if there is one
@@ -2862,6 +2868,7 @@ public partial class Form1 : Form
         if (applyCountsFilter && int.TryParse(selectedCounts, out var count))
         {
             // Show the N closest OTM strikes regardless of the Ask price range.
+            if (IsSpx(ticker.Symbol)) count = SpxOtmStrikes;
             var callStrikeSet = allOtmCallStrikes.Take(count).ToHashSet();
             var putStrikeSet  = allOtmPutStrikes.Take(count).ToHashSet();
 
