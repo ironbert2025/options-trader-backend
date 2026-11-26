@@ -3744,15 +3744,20 @@
                   if (y == null) return;
                   ctx.strokeStyle = '#00c853'; // green
                   ctx.lineWidth = 2 * scope.horizontalPixelRatio;
+                  // dashed (a simulator strike between the ATM and the clicked one): half the length of a solid one
+                  const x0 = x * scope.horizontalPixelRatio;
+                  const x1 = l.dashed ? x0 + (scope.bitmapSize.width - x0) / 2 : scope.bitmapSize.width;
+                  ctx.setLineDash(l.dashed ? [8 * scope.horizontalPixelRatio, 5 * scope.horizontalPixelRatio] : []);
                   ctx.beginPath();
-                  ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
-                  ctx.lineTo(scope.bitmapSize.width, y * scope.verticalPixelRatio);
+                  ctx.moveTo(x0, y * scope.verticalPixelRatio);
+                  ctx.lineTo(x1, y * scope.verticalPixelRatio);
                   ctx.stroke();
+                  ctx.setLineDash([]);
 
                   // Label sits where the line itself starts (its anchor candle), not at the right
                   // edge, per explicit request — stays there as the line extends rightward.
                   ctx.fillStyle = '#00c853';
-                  ctx.font = `bold ${12 * scope.verticalPixelRatio}px sans-serif`;
+                  ctx.font = `${l.dashed ? '' : 'bold '}${12 * scope.verticalPixelRatio}px sans-serif`;
                   ctx.textBaseline = 'bottom';
                   ctx.textAlign = 'left';
                   ctx.fillText(l.label, x * scope.horizontalPixelRatio + 4 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
@@ -3771,7 +3776,7 @@
                     ctx.setLineDash([6 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]);
                     ctx.beginPath();
                     ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
-                    ctx.lineTo(scope.bitmapSize.width, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
+                    ctx.lineTo(x1, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
                     ctx.stroke();
                     ctx.restore();
                   }
@@ -3791,16 +3796,23 @@
   // of the left edge — same "current candle to the right edge" convention as the H-Line tool.
   // label is optional — defaults to "Stk={price}"; TimeframeViewerForm's "5 OTM strikes on
   // rebote" feature passes a custom "Stk={price}   Ask={ask}" label instead.
-  function markStrike(price, label) {
+  function markStrike(price, label, dashed) {
     if (!strikeLinesAttached) { candleSeries.attachPrimitive(strikeLinesPrimitive); strikeLinesAttached = true; }
     if (allCandles.length === 0) return;
     // A trade-open call (no custom label) at a strike that already has its line — a Refuerzo's 2nd
     // trade and its combined result row all land on the SAME strike — must not stack another line on
     // top of the first; markReinforcement puts an "R" on the existing one instead. Calls WITH a
     // custom label (TimeframeViewerForm's Ask=... lines) are unaffected.
-    if (label == null && strikeLinesPrimitive._lines.some(l => l.price === price)) return;
+    if (label == null) {
+      const existing = strikeLinesPrimitive._lines.find(l => l.price === price);
+      if (existing) {
+        // a solid mark over a dashed one turns it solid; a solid one never turns dashed
+        if (existing.dashed && !dashed) { existing.dashed = false; forceRepaint(); }
+        return;
+      }
+    }
     const anchorTime = allCandles[allCandles.length - 1].time;
-    strikeLinesPrimitive._lines.push({ time: anchorTime, price, label: label || `Stk=${price}`, selected: false });
+    strikeLinesPrimitive._lines.push({ time: anchorTime, price, label: label || `Stk=${price}`, selected: false, dashed: !!dashed });
     forceRepaint();
   }
 
@@ -3841,7 +3853,8 @@
       const x = xRaw == null ? 0 : xRaw;
       const y = candleSeries.priceToCoordinate(l.price);
       if (y == null) continue;
-      if (distToSegment(px, py, x, y, chart.timeScale().width(), y) <= tolerance) return i;
+      const xEnd = l.dashed ? x + (chart.timeScale().width() - x) / 2 : chart.timeScale().width();
+      if (distToSegment(px, py, x, y, xEnd, y) <= tolerance) return i;
     }
     return -1;
   }

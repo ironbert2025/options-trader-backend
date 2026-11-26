@@ -2603,6 +2603,8 @@ public class SimulatorForm : Form
         if (isAskClick)
         {
             var range = OpenSimRangeTrades(step, rowType, strike);
+            // the other simulated strikes: half-length dashed green lines on panel 2 (the clicked one keeps its solid line)
+            foreach (var extra in range) _ = _rthChart.MarkStrikeAsync(extra.StrikePrice, dashed: true);
             var mainTrade = _openSimTrades.Last(t => t.Row == gridRow);
             _ = StartSimPracticeNoteAsync(step, mainTrade, range, ask);
         }
