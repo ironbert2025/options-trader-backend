@@ -156,7 +156,7 @@ public class SimulatorForm : Form
     // Strikes force-shown in _dgvChain regardless of the OTM-only filter — same idea as Form1's
     // identical field, set by clicking a trade's Strike button in _dgvTrades. Cleared on day load.
     private readonly HashSet<(string Type, decimal Strike)> _forcedStrikes = new();
-    private string _selectedContracts = "1"; // same default as Form1's rbContracts1.Checked
+    private string _selectedContracts = "PositionSize"; // the simulator starts sizing from the Demo balance x Position Size %
 
     // "Go to time" — two rows of plain buttons (no typing): pick an RTH hour, then which 15-min
     // candle within it, and jump straight to the step nearest that time. Whichever is clicked
