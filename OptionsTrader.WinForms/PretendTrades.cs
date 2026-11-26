@@ -93,7 +93,7 @@ internal static class PretendTrades
             var ds = t.EntrySpot is { } from && t.CurrentSpot is { } to ? (type == "CALL" ? to - from : from - to).ToString("+0.00;-0.00;0.00", inv) : "—";
             var pnl = (bid - t.Ask) * t.Contracts * 100m;
             var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
-            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl)} | {Signed(Pct(pct), pct)} | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
+            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl)} | <b>{Signed(Pct(pct), pct)}</b> | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
         }
         return sb.ToString();
     }
