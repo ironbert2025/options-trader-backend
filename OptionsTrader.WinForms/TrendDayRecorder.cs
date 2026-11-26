@@ -4,9 +4,9 @@ using System.Text;
 namespace OptionsTrader.WinForms;
 
 // "Tendencias del día": at 9:29:45 ET each symbol takes the initial state of the day — the two trend words of the 1h header and whether the
-// price is exposed (outside the Bollinger(20,2) of the 15m RTH chart). When both words are Alcista or both Bajista, one row goes to
-// Alcista-Alcista.md / Bajista-Bajista.md (Fecha, Simbolo, Expuesto, Estrategia). When the "CT 15Min" / "Sal BB Vol" button is touched the
-// row's Estrategia is filled; if the initial state was NOT one of those two pairs, the row goes to General.md instead (button touched only).
+// price is exposed (outside the Bollinger(20,2) of the 15m RTH chart). When both words are Alcista or Bajista (and not struck), one row goes to
+// Alcista-Alcista.md / Bajista-Bajista.md / Alcista-Bajista.md / Bajista-Alcista.md (Fecha, Simbolo, Expuesto, Estrategia). When the "CT 15Min" / "Sal BB Vol" button is touched the
+// row's Estrategia is filled; if the initial state was NOT one of those four pairs, the row goes to General.md instead (button touched only).
 // The notes sit in the 12-DailyTrades folder next to CT15Min.md as Markdown tables (Obsidian renders them). One process per symbol writes the
 // same files, so a write is a read-modify-replace under a cross-process mutex; if the file is in use the write is retried every 30 s (up to 10 minutes).
 internal static class TrendDayRecorder
@@ -83,7 +83,7 @@ internal static class TrendDayRecorder
         catch { /* best effort */ }
     }
 
-    // Called around 9:29:45 ET (once the symbol has live ticks): takes the initial state, once per day, and writes the row when it is one of the pairs.
+    // Called around 9:29:45 ET (once the symbol has live ticks): takes the initial state, once per day, and writes the row when it is one of the four pairs.
     public static void TakeSnapshot(string symbol, (string Text, bool Struck) longWord, (string Text, bool Struck) shortWord, bool exposed, Action<string> log)
     {
         lock (Gate)
@@ -128,7 +128,7 @@ internal static class TrendDayRecorder
     }
 
     private static bool IsPair(DayState st) =>
-        !st.LongStruck && !st.ShortStruck && st.LongText == st.ShortText && st.LongText is "Alcista" or "Bajista";
+        !st.LongStruck && !st.ShortStruck && st.LongText is "Alcista" or "Bajista" && st.ShortText is "Alcista" or "Bajista";
 
     private static string Describe(string text, bool struck) => struck ? $"{text} (tachada)" : text;
 
@@ -142,7 +142,7 @@ internal static class TrendDayRecorder
         string file; string[] header, row;
         if (pair)
         {
-            file = st.LongText == "Alcista" ? "Alcista-Alcista.md" : "Bajista-Bajista.md";
+            file = $"{st.LongText}-{st.ShortText}.md"; // the four combinations, one file each
             header = new[] { "Fecha", "Simbolo", "Expuesto", "Estrategia" };
             row = new[] { date, symbol, expuesto, estrategia };
         }
