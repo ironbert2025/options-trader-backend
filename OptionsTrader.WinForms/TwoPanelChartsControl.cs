@@ -786,12 +786,12 @@ public class TwoPanelChartsControl : UserControl
             var perMove = moves.Select(dS => TargetEstimator.Compute(strikeQuotes, dS, _ => 1)).ToList();
             var sb = new System.Text.StringBuilder();
             sb.Append("\n\n**Proyección ").Append(type == "CALL" ? "Calls" : "Puts").Append(" entre el ATM y el strike (dS a favor; Bid proyectado → neto $/contrato (%))**\n\n");
-            sb.Append(string.Create(inv, $"| Strike | Ask | Delta | Gamma | dS 0.5 | dS 1.0 | dS 1.5 | dS 2.0 |{(withPLine ? $" P-Line {pLinePrice:0.##} (dS {pLineMove:0.00}) |" : string.Empty)}\n|---|---|---|---|---|---|---|---|{(withPLine ? "---|" : string.Empty)}\n"));
+            sb.Append(string.Create(inv, $"| Strike | Bid | Ask | Delta | Gamma | dS 0.5 | dS 1.0 | dS 1.5 | dS 2.0 |{(withPLine ? $" P-Line {pLinePrice:0.##} (dS {pLineMove:0.00}) |" : string.Empty)}\n|---|---|---|---|---|---|---|---|---|{(withPLine ? "---|" : string.Empty)}\n"));
             for (var i = 0; i < strikeQuotes.Count; i++)
             {
                 var q = strikeQuotes[i];
                 var strikeCell = q.Strike == clicked ? PretendTrades.ClickedStrike(q.Strike, type) : q.Strike.ToString("0.##", inv);
-                sb.Append(string.Create(inv, $"| {strikeCell} | {q.Ask:0.00} | {q.Delta:0.000} | {q.Gamma:0.000} |"));
+                sb.Append(string.Create(inv, $"| {strikeCell} | {q.Bid:0.00} | {q.Ask:0.00} | {q.Delta:0.000} | {q.Gamma:0.000} |"));
                 foreach (var list in perMove)
                 {
                     var e = list[i];
