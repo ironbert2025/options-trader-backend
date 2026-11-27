@@ -3744,9 +3744,10 @@
                   if (y == null) return;
                   ctx.strokeStyle = '#00c853'; // green
                   ctx.lineWidth = 2 * scope.horizontalPixelRatio;
-                  // dashed (a simulator strike between the ATM and the clicked one): half the length of a solid one
-                  const x0 = x * scope.horizontalPixelRatio;
-                  const x1 = l.dashed ? x0 + (scope.bitmapSize.width - x0) / 2 : scope.bitmapSize.width;
+                  // dashed (a simulator strike between the ATM and the clicked one): half the length of a solid one, fixed to the right edge
+                  const xStart = x * scope.horizontalPixelRatio;
+                  const x1 = scope.bitmapSize.width;
+                  const x0 = l.dashed ? xStart + (x1 - xStart) / 2 : xStart;
                   ctx.setLineDash(l.dashed ? [8 * scope.horizontalPixelRatio, 5 * scope.horizontalPixelRatio] : []);
                   ctx.beginPath();
                   ctx.moveTo(x0, y * scope.verticalPixelRatio);
@@ -3760,12 +3761,12 @@
                   ctx.font = `${l.dashed ? '' : 'bold '}${12 * scope.verticalPixelRatio}px sans-serif`;
                   ctx.textBaseline = 'bottom';
                   ctx.textAlign = 'left';
-                  ctx.fillText(l.label, x * scope.horizontalPixelRatio + 4 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                  ctx.fillText(l.label, x0 + 4 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
                   if (l.reinforced) {
                     // "R" = a Refuerzo happened at this strike — just past the Stk= label, same baseline.
                     const labelW = ctx.measureText(l.label).width;
                     ctx.fillStyle = '#ffeb3b';
-                    ctx.fillText('R', x * scope.horizontalPixelRatio + 4 * scope.horizontalPixelRatio + labelW + 8 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                    ctx.fillText('R', x0 + 4 * scope.horizontalPixelRatio + labelW + 8 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
                     ctx.fillStyle = '#00c853';
                   }
 
@@ -3775,7 +3776,7 @@
                     ctx.lineWidth = 2 * scope.horizontalPixelRatio;
                     ctx.setLineDash([6 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]);
                     ctx.beginPath();
-                    ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
+                    ctx.moveTo(x0, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
                     ctx.lineTo(x1, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
                     ctx.stroke();
                     ctx.restore();
@@ -3853,8 +3854,9 @@
       const x = xRaw == null ? 0 : xRaw;
       const y = candleSeries.priceToCoordinate(l.price);
       if (y == null) continue;
-      const xEnd = l.dashed ? x + (chart.timeScale().width() - x) / 2 : chart.timeScale().width();
-      if (distToSegment(px, py, x, y, xEnd, y) <= tolerance) return i;
+      const xEnd = chart.timeScale().width();
+      const xFrom = l.dashed ? x + (xEnd - x) / 2 : x; // a dashed line is only its right half
+      if (distToSegment(px, py, xFrom, y, xEnd, y) <= tolerance) return i;
     }
     return -1;
   }
