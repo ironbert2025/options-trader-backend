@@ -326,11 +326,11 @@ public class SimulatorForm : Form
         _rthChart.OnPLineCrossedEvent += (price, direction) =>
         {
             LogSimEvent($"[P-Line] {_symbol}: precio cruzó {price:F2} {(direction == "above" ? "▲" : "▼")}");
-            // The charts render BEFORE the options grid of the step: written after this render pass finishes, so the grid picture and the table
-            // belong to the same step.
+            // The charts render BEFORE the options grid of the step: closed after this render pass finishes, so the exit Bids, the grid picture
+            // and the table belong to the same step.
             BeginInvoke(new Action(() =>
             {
-                if (!IsDisposed && _currentIndex >= 0 && _currentIndex < _steps.Count) _ = AppendSimPracticePLineReachedAsync(price, _steps[_currentIndex]);
+                if (!IsDisposed && _currentIndex >= 0 && _currentIndex < _steps.Count) CloseAllSimTradesByPLine(price, _steps[_currentIndex]);
             }));
             // With trades open the replay PAUSES when the spot reaches the P-Line (not a stop: Play continues from here).
             if (_openSimTrades.Count > 0 && _isPlaying)
@@ -2620,6 +2620,9 @@ public class SimulatorForm : Form
         public required List<OpenSimTrade> Range;
         public required OpenSimTrade Main;
         public required decimal EntrySpot; // tick spot at the Ask click (dS column)
+        // Trades of the group already closed: the real exit of each one, for the table of the group's close
+        public readonly Dictionary<DataGridViewRow, (decimal Bid, decimal Spot, DateTime Time, string CloseType)> Exits = new();
+        public IEnumerable<OpenSimTrade> Members => Range.Append(Main);
     }
     private readonly Dictionary<DataGridViewRow, SimPractice> _simPractices = new();
 
@@ -2657,18 +2660,48 @@ public class SimulatorForm : Form
         catch { /* the note must never disturb the simulation */ }
     }
 
-    // The clicked trade of a practice was closed: its result, plus how the range trades stand at that moment (highest strike on top).
-    private void AppendSimPracticeClose(OpenSimTrade trade, SimulationStep step, decimal exitPrice, string duration)
+    private SimPractice? SimPracticeOf(DataGridViewRow row) => _simPractices.Values.FirstOrDefault(p => p.Members.Any(m => m.Row == row));
+
+    // The whole group of an Ask click closes together (a Close button of any of its trades, the clicked strike's target, or the P-Line): every
+    // trade still open closes at this step's Bid, and the note gets ONE close block.
+    private void CloseSimGroup(SimPractice p, SimulationStep step, string closeType, string head)
+    {
+        foreach (var member in p.Members.ToList())
+        {
+            var open = _openSimTrades.FirstOrDefault(t => t.Row == member.Row);
+            if (open != null) CloseSimTrade(open, step, closeType);
+        }
+        _simPractices.Remove(p.Main.Row);
+        AppendSimPracticeClose(p, step, head);
+    }
+
+    // The spot reached a P-Line: every open trade of the replay closes at this step's Bid (the groups with their note, the others on their own).
+    private void CloseAllSimTradesByPLine(decimal price, SimulationStep step)
+    {
+        if (_openSimTrades.Count == 0) return;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var head = string.Create(inv, $"P-Line {price:0.##} alcanzada — Close");
+        var closeType = string.Create(inv, $"P-LINE {price:0.##}");
+        foreach (var p in _simPractices.Values.ToList()) CloseSimGroup(p, step, closeType, head);
+        foreach (var trade in _openSimTrades.ToList()) CloseSimTrade(trade, step, closeType);
+    }
+
+    // The close block of a group: the clicked trade's result, how every strike of the group closed, and the images.
+    private void AppendSimPracticeClose(SimPractice p, SimulationStep step, string head)
     {
         try
         {
-            if (!_simPractices.Remove(trade.Row, out var p)) return;
+            if (!p.Exits.TryGetValue(p.Main.Row, out var exit)) return;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
-            var diff = exitPrice - trade.EntryPrice;
-            var pct = trade.EntryPrice > 0m ? diff / trade.EntryPrice * 100m : 0m;
-            var caption = string.Create(inv, $"**Close {EasternTime(step.Time):HH:mm:ss} ET** · Bid {exitPrice:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
-                                  $"\n\nDuration: {duration}";
+            var diff = exit.Bid - p.Main.EntryPrice;
+            var pct = p.Main.EntryPrice > 0m ? diff / p.Main.EntryPrice * 100m : 0m;
+            var caption = string.Create(inv, $"**{head} {EasternTime(exit.Time):HH:mm:ss} ET** · Bid {exit.Bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                                  $"\n\nDuration: {(exit.Time - p.Main.EntryTime):hh\\:mm\\:ss}";
             caption += SimRangeTable(p, step);
+            var early = p.Range.Where(r => p.Exits.TryGetValue(r.Row, out var x) && x.Time < exit.Time)
+                .Select(r => { var x = p.Exits[r.Row]; return string.Create(inv, $"{r.StrikePrice:0.##} a las {EasternTime(x.Time):HH:mm:ss} ({x.CloseType}, Bid {x.Bid:0.00})"); })
+                .ToList();
+            if (early.Count > 0) caption += "\nCerrados antes: " + string.Join(" · ", early) + "\n";
             // The trades grid (all the trades with their PnL) as it is at the close, at the end of the entry, to compare with the projection of the Open.
             var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_trades", _dgvTrades);
             _ = FinishSimPracticeCloseAsync(p, step, caption, gridPath);
@@ -2696,41 +2729,6 @@ public class SimulatorForm : Form
         catch { /* best effort */ }
     }
 
-    // The P-Line was reached while a practice is open: a block at the end of its entry with the spot, how the trades stand and the options grid at
-    // that moment — the real counterpart of the P-Line column of the Open projection.
-    private async Task AppendSimPracticePLineReachedAsync(decimal price, SimulationStep step)
-    {
-        try
-        {
-            if (_simPractices.Count == 0) return;
-            var inv = System.Globalization.CultureInfo.InvariantCulture;
-            var et = EasternTime(step.Time);
-            // The trades grid pictures are taken first, right now (sync), so they belong to this very step; then the charts picture (shared by the
-            // practices that are open: they are all the same symbol and day).
-            var pending = _simPractices.Values.ToList()
-                .Select(p => (Practice: p,
-                              Caption: string.Create(inv, $"**P-Line {price:0.##} alcanzada {et:HH:mm:ss} ET** · Spot {CurrentTickSpot(step):0.00}") + SimRangeTable(p, step),
-                              Grid: CaptureSimGridImage(p.Run, $"{et:HHmmss}_pline{p.Number}_trades", _dgvTrades)))
-                .ToList();
-            string? chartPath = null;
-            try
-            {
-                using var img = await CaptureCombinedPanels12Async();
-                if (img != null)
-                {
-                    var folder = pending[0].Practice.Run.ImageFolder;
-                    Directory.CreateDirectory(folder);
-                    chartPath = Path.Combine(folder, $"{et:HHmmss}_pline.png");
-                    img.Save(chartPath, System.Drawing.Imaging.ImageFormat.Png);
-                }
-            }
-            catch { chartPath = null; }
-            foreach (var (p, caption, grid) in pending)
-                SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: false, chartPath, grid, null);
-        }
-        catch { /* best effort */ }
-    }
-
     // The practice's trades as the same Markdown table the other notes use (PretendTrades.Table): the clicked trade and the range ones, highest strike on
     // top, with the entry Bid / Ask / Spread, the C_Bid of this step and the PnL and Min / Max of the trades grid.
     private string SimRangeTable(SimPractice p, SimulationStep step)
@@ -2738,13 +2736,14 @@ public class SimulatorForm : Form
         PretendTrade ToPretend(OpenSimTrade r, bool clicked)
         {
             var q = step.Quotes.FirstOrDefault(x => x.StrikePrice == r.StrikePrice && x.OptionType.ToString().ToUpperInvariant() == r.OptionType);
+            var closed = p.Exits.TryGetValue(r.Row, out var exit);
             decimal.TryParse(r.Row.Cells["colSimBid"].Value?.ToString(), out var entryBid); // the Bid of the grid row is the one of the entry
             decimal? min = decimal.TryParse(r.Row.Cells["colSimPnlMin"].Value?.ToString(), out var mn) ? mn : null;
             decimal? max = decimal.TryParse(r.Row.Cells["colSimPnlMax"].Value?.ToString(), out var mx) ? mx : null;
             return new PretendTrade
             {
                 Strike = r.StrikePrice, EntryBid = entryBid, Ask = r.EntryPrice, Contracts = r.Contracts, EntryTime = EasternTime(r.EntryTime),
-                IsClicked = clicked, CurrentBid = q?.Bid, EntrySpot = p.EntrySpot, CurrentSpot = CurrentTickSpot(step), MinPct = min, MaxPct = max
+                IsClicked = clicked, CurrentBid = closed ? exit.Bid : q?.Bid, EntrySpot = p.EntrySpot, CurrentSpot = closed ? exit.Spot : CurrentTickSpot(step), MinPct = min, MaxPct = max
             };
         }
         var trades = p.Range.Select(r => ToPretend(r, false)).Append(ToPretend(p.Main, true)).ToList();
@@ -2854,15 +2853,21 @@ public class SimulatorForm : Form
 
         // Closed AFTER the loop, not during — CloseSimTrade removes from _openSimTrades, which
         // would otherwise mutate the collection the foreach above is iterating.
+        // The target of a group's clicked strike closes the whole group (first event wins); any other trade closes on its own. The others go first,
+        // so one that reached its target on this same step is recorded as such.
         if (toAutoClose != null)
-            foreach (var trade in toAutoClose)
-                CloseSimTrade(trade, step, auto: true);
+            foreach (var trade in toAutoClose.OrderBy(t => _simPractices.ContainsKey(t.Row) ? 1 : 0).ToList())
+            {
+                if (!_openSimTrades.Contains(trade)) continue; // closed with its group meanwhile
+                if (_simPractices.TryGetValue(trade.Row, out var p)) CloseSimGroup(p, step, "TARGET (auto)", "Target (auto) — Close");
+                else CloseSimTrade(trade, step, "TARGET (auto)");
+            }
     }
 
     // Shared by the manual Close button and the auto-close-at-target check above — same PnL math,
     // SimTradesStore.Append, and grid/log updates either way; only the log message says whether it
     // was manual or automatic (simulating a real Trade-Target's LIMIT exit at the broker).
-    private void CloseSimTrade(OpenSimTrade trade, SimulationStep step, bool auto)
+    private void CloseSimTrade(OpenSimTrade trade, SimulationStep step, string closeType)
     {
         var quote = step.Quotes.FirstOrDefault(q =>
             q.StrikePrice == trade.StrikePrice &&
@@ -2899,12 +2904,11 @@ public class SimulatorForm : Form
 
         // Same log message shape as Form1.CloseTradeRowAsync's live log lines.
         var nowStr      = EasternTime(step.Time).ToString("HH:mm:ss");
-        var closeType   = auto ? "TARGET (auto)" : "MANUAL";
         var duration    = step.Time - trade.EntryTime;
         LogSimEvent($"{nowStr} Close {closeType} ({trade.OptionType})  SpotPrice: {closeSpot:F2}  Strike: {trade.StrikePrice:F2}  C_Bid: {exitPrice:F2}");
         LogSimEvent($"{nowStr} PnL: {pnl:F2}  PnL_Percent: {pnlPct:F1}");
         LogSimEvent($"{nowStr} Duration: {duration:hh\\:mm\\:ss}");
-        if (!trade.Extra) AppendSimPracticeClose(trade, step, exitPrice, duration.ToString(@"hh\:mm\:ss"));
+        if (SimPracticeOf(row) is { } practice) practice.Exits[row] = (exitPrice, closeSpot, step.Time, closeType);
     }
 
     // Same rule as Form1's SetMoneyness: CALL is ITM once spot > strike, PUT once spot < strike.
@@ -2962,7 +2966,9 @@ public class SimulatorForm : Form
         var trade = _openSimTrades.FirstOrDefault(t => t.Row == row);
         if (trade == null) return; // already closed
 
-        CloseSimTrade(trade, _steps[_currentIndex], auto: false);
+        // A Close of any trade of an Ask-click group closes the whole group
+        if (SimPracticeOf(row) is { } practice) CloseSimGroup(practice, _steps[_currentIndex], "MANUAL", "Close (manual)");
+        else CloseSimTrade(trade, _steps[_currentIndex], "MANUAL");
     }
 
     // Same idea as Form1.ForceStrikeInQuotesGrid — pin a trade's (type, strike) so it keeps
