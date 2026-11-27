@@ -113,6 +113,30 @@ internal sealed class CandleDetailForm : Form
     private readonly Dictionary<decimal, decimal> _pnlStart = new();   // PnL% at the very moment of the 2nd click
     private bool P3Fixed => _p3Minute != null && !_p3Live;
 
+    // Picture of the window as it is (its controls plus the chart); null when it is hidden, minimized, not ready or the capture does not answer.
+    public async Task<Bitmap?> CaptureImageAsync()
+    {
+        try
+        {
+            if (IsDisposed || !Visible || WindowState == FormWindowState.Minimized || _web.CoreWebView2 == null) return null;
+            if (_pageReady?.Task.IsCompletedSuccessfully != true || ClientSize.Width <= 0 || ClientSize.Height <= 0) return null;
+            using var stream = new MemoryStream();
+            var capture = _web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, stream);
+            if (await Task.WhenAny(capture, Task.Delay(TimeSpan.FromSeconds(15))) != capture) return null;
+            await capture;
+            stream.Position = 0;
+            using var chart = new Bitmap(stream);
+            var image = new Bitmap(ClientSize.Width, ClientSize.Height);
+            using var g = Graphics.FromImage(image);
+            g.Clear(BackColor);
+            foreach (Control c in Controls)
+                if (c != _web && c.Visible && c.Width > 0 && c.Height > 0) c.DrawToBitmap(image, c.Bounds);
+            g.DrawImage(chart, _web.Bounds); // the WebView2 does not paint through DrawToBitmap
+            return image;
+        }
+        catch { return null; }
+    }
+
     private void ResetP3()
     {
         _p3Armed = false; _p3Minute = null; _p3Live = false; _p3Note = null;

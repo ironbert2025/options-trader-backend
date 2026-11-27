@@ -1541,6 +1541,29 @@ public class SimulatorForm : Form
         finally { _prWorking = false; }
     }
 
+    // The combined panels with the 1-minute candle window to their right, when that window is open (otherwise the same picture). Takes
+    // ownership of the combined image.
+    private async Task<Bitmap?> WithOneMinuteImageAsync(Bitmap? combined)
+    {
+        if (combined == null || _candleDetail == null || _candleDetail.IsDisposed) return combined;
+        using var oneMinute = await _candleDetail.CaptureImageAsync();
+        if (oneMinute == null) return combined;
+        try
+        {
+            const int gap = 4;
+            var wide = new Bitmap(combined.Width + gap + oneMinute.Width, Math.Max(combined.Height, oneMinute.Height));
+            using (var g = Graphics.FromImage(wide))
+            {
+                g.Clear(Color.Black);
+                g.DrawImage(combined, 0, 0, combined.Width, combined.Height);
+                g.DrawImage(oneMinute, combined.Width + gap, 0, oneMinute.Width, oneMinute.Height);
+            }
+            combined.Dispose();
+            return wide;
+        }
+        catch { return combined; }
+    }
+
     // Panel 1 (1h) + panel 2 (15m RTH) side by side, same layout and header strips as the live app's combined image.
     private async Task<Bitmap?> CaptureCombinedPanels12Async()
     {
@@ -2716,7 +2739,7 @@ public class SimulatorForm : Form
         try
         {
             await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of the close
-            using var img = await CaptureCombinedPanels12Async();
+            using var img = await WithOneMinuteImageAsync(await CaptureCombinedPanels12Async()); // the close only: the 1-minute window goes to the right
             if (img != null)
             {
                 Directory.CreateDirectory(p.Run.ImageFolder);
