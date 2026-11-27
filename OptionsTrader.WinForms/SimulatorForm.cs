@@ -2593,6 +2593,7 @@ public class SimulatorForm : Form
             ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", pnlTargetCell)];
 
         gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+        ApplySimEntryPnl(gridRow, bid, ask, contracts, EasternTime(step.Time).ToString("HH:mm:ss"));
 
         var entrySpotColor = NextEntrySpotColor();
         _openSimTrades.Add(new OpenSimTrade(gridRow, rowType, strike, contracts, step.Time, ask, tBid, suppressAutoClose, entrySpotColor, _entrySpotColorCounter.ToString()));
@@ -2829,6 +2830,7 @@ public class SimulatorForm : Form
             else at = _dgvTrades.Rows.Add(values);
             var gridRow = _dgvTrades.Rows[at];
             gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+            ApplySimEntryPnl(gridRow, q.Bid, q.Ask, contracts, EasternTime(step.Time).ToString("HH:mm:ss"));
             var extraTrade = new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
                 main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true);
             _openSimTrades.Add(extraTrade);
@@ -2941,6 +2943,21 @@ public class SimulatorForm : Form
         var isItm = optionType == "CALL" ? spot > strike : spot < strike;
         cell.Value           = isItm ? "ITM" : "OTM";
         cell.Style.ForeColor = isItm ? Color.Green : Color.Red;
+    }
+
+    // PnL from the very first moment (as the live grid): bought at the Ask, worth the Bid, so a new trade starts at the spread (negative) and
+    // Min starts there too; C_Bid shows that Bid. Closing is still decided only by the steps.
+    private void ApplySimEntryPnl(DataGridViewRow row, decimal bid, decimal ask, int contracts, string whenText)
+    {
+        if (ask <= 0m || bid <= 0m) return;
+        var pnl = Math.Round((bid - ask) * contracts * 100, 2);
+        var pct = Math.Round((bid - ask) / ask * 100, 1);
+        row.Cells["colSimCBid"].Value = bid.ToString("F2");
+        row.Cells["colSimPnl"].Value = pnl.ToString("F2");
+        row.Cells["colSimPnlPct"].Value = pct.ToString("F1");
+        row.Cells["colSimPnl"].Style.ForeColor = pnl >= 0 ? Color.LimeGreen : Color.OrangeRed;
+        row.Cells["colSimPnlPct"].Style.ForeColor = pct >= 0 ? Color.DarkGreen : Color.OrangeRed;
+        UpdatePnLMinMax(row, pct, whenText);
     }
 
     // Same logic as Form1's private static UpdatePnLMinMax — kept as its own copy since that one
