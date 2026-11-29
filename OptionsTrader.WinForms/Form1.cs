@@ -3472,10 +3472,22 @@ public partial class Form1 : Form
 
     // Records an opened position in the Trades grid + backend API + local persistence + entry screenshot.
     // Shared by simulated trades and real (broker) trades. Returns the API trade id and the new grid row.
+    // Open projection table and pretend trades of a trade's note; nothing when the Charts tab is not on this symbol. Never throws.
+    private (string? ProjectionMd, List<PretendTrade>? Trades) BuildNoteOpenInfo(string symbol, string rowType, string strike, decimal bid, decimal ask,
+        string contracts, DateTime entryTime)
+    {
+        if (_chartsTabForm == null || _chartsTabForm.Symbol != symbol
+            || !decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
+            return (null, null);
+        int.TryParse(contracts, out var infoContracts);
+        var (projection, trades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, bid, infoContracts, entryTime);
+        return (projection, trades);
+    }
+
     private async Task<(int TradeId, DataGridViewRow Row)> RecordEntryAsync(string symbol, string rowType, string strike, string level,
         decimal bid, decimal ask, string contracts, string entryLabel, bool isDemo, bool suppressAutoClose = false,
         string? accountHash = null, string? occSymbol = null, int quantity = 0, decimal? overrideTargetPct = null, bool sendToApi = true,
-        DateOnly? expDateOverride = null, bool isSimulation = false)
+        DateOnly? expDateOverride = null, bool isSimulation = false, (string? ProjectionMd, List<PretendTrade>? Trades)? noteInfo = null)
     {
         decimal targetPct;
         if (overrideTargetPct.HasValue) targetPct = overrideTargetPct.Value;
@@ -3554,17 +3566,12 @@ public partial class Form1 : Form
         // reused below for the white/yellow entry-spot marker line.
         var entrySpot = _lastLiveSpotPrice ?? _lastSpotPrice;
         decimal? tradeStrike = decimal.TryParse(strike, out var tradeStrikeParsed) ? tradeStrikeParsed : null;
-        // Demo / Simulation trades opened from the Charts tab (not Real, not a Refuerzo's combined row — that one takes them from its source leg):
+        // Trades opened from the Charts tab, Demo / Simulation / Real (not a Refuerzo's combined row — that one takes them from its source leg):
         // the Open projection table (with the pending P-Line) and the pretend trades, both for the markdown note.
         // Built HERE, before DoEvents / any await: a poll landing meanwhile would give the other strikes newer quotes than the clicked one.
-        string? projectionMd = null;
-        List<PretendTrade>? rangeTrades = null;
-        if (openedFromChartsTab && (isDemo || isSimulation) && entryLabel != "Trade Refuerzo" && _chartsTabForm != null && _chartsTabForm.Symbol == symbol
-            && decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
-        {
-            int.TryParse(contracts, out var infoContracts);
-            (projectionMd, rangeTrades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, bid, infoContracts, entryTime);
-        }
+        // A Real trade brings them already built (noteInfo): taken before the order was sent, so they match the clicked Bid / Ask.
+        var (projectionMd, rangeTrades) = noteInfo
+            ?? (openedFromChartsTab && entryLabel != "Trade Refuerzo" ? BuildNoteOpenInfo(symbol, rowType, strike, bid, ask, contracts, entryTime) : (null, null));
         LogLine($"{now} {entryLabel} ({rowType})  SpotPrice: {entrySpot:F2}  StrikePrice: {strike}  Ask: {ask:F2}  Contracts: {contracts}  Level: {level}  Premium={premium:F2}", Color.White);
         LogLine($"{now} EntryPrice: {entryStr}", Color.LimeGreen);
         LogLine($"{now} Set Target: {tBid:F2}", Color.Orange);
@@ -4360,6 +4367,10 @@ public partial class Form1 : Form
         var strikeStr = FormatStrike(strike);
 
         if (ask <= 0) return;
+        // The note's tables of a trade from the Charts tab: from the chain of the click, before the confirmation dialog and the order (informative only).
+        var noteInfo = _lastTradeOpenFromChartsTab
+            ? BuildNoteOpenInfo(symbol, rowType, strikeStr, bid, ask, contractsStr, DateTime.Now)
+            : (null, null);
         if (!int.TryParse(contractsStr, out var qty) || qty <= 0)
         {
             MessageBox.Show("Invalid contract quantity.", "Order", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -4402,7 +4413,7 @@ public partial class Form1 : Form
             // Trade-Target rows still auto-close in the log (mirrors the real LIMIT order closing
             // on the server); plain Trade rows are manual-close only.
             var (_, tradeRow) = await RecordEntryAsync(symbol, rowType, strikeStr, level, bid, ask, contractsStr, "Trade REAL (Schwab)", isDemo: false, suppressAutoClose: !withTarget,
-                accountHash: account.HashValue, occSymbol: occ, quantity: qty, sendToApi: sendToApi, expDateOverride: expDateOverride);
+                accountHash: account.HashValue, occSymbol: occ, quantity: qty, sendToApi: sendToApi, expDateOverride: expDateOverride, noteInfo: noteInfo);
 
             // Poll for the real fill, sync it into the log, then (if Trade-Target) send the LIMIT exit.
             _ = FinalizeRealEntryAsync(trading, account.HashValue, occ, qty, entryOrderId, targetPct, withTarget, tradeRow);

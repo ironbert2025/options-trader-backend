@@ -68,8 +68,7 @@ internal static class PretendTrades
     public static string ClickedStrike(decimal strike, string type) =>
         $"<b><span style=\"color:{(type == "CALL" ? "limegreen" : "red")}\">{strike.ToString("0.##", CultureInfo.InvariantCulture)}</span></b>";
 
-    // The pretend trades as a Markdown table, highest strike on top, columns like the Simulator's trades grid. PnL $ = (Bid - Ask) x contracts x 100
-    // (no commission); the clicked strike is in bold. Empty when there is nothing to show.
+    // The pretend trades as a Markdown table, highest strike on top. PnL $ = (Bid - Ask) x contracts x 100 - commission; the clicked strike is in bold. Empty when there is nothing to show.
     public static string Table(string type, IReadOnlyCollection<PretendTrade> trades)
     {
         if (trades.Count == 0) return string.Empty;
@@ -81,23 +80,28 @@ internal static class PretendTrades
         string Signed(string text, decimal value) => Paint(text, value >= 0m ? Green : Red);
         var typeCell = Paint(type, type == "CALL" ? Green : Red);
         var sb = new StringBuilder();
-        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | dS | Contratos | PnL $ | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | dS | Contratos | Commission | PnL $ | PnL % (Bruto) | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (var t in trades.OrderByDescending(x => x.Strike))
         {
             var strike = t.IsClicked ? ClickedStrike(t.Strike, type) : t.Strike.ToString("0.##", inv);
             var entryBid = t.EntryBid > 0m ? t.EntryBid.ToString("0.00", inv) : "—";
             var spread = t.EntryBid > 0m ? (t.Ask - t.EntryBid).ToString("0.00", inv) : "—";
             var head = $"| {t.EntryTime:HH:mm:ss} | {typeCell} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
+            var commission = Math.Round(Form1.BrokerCommissionPerContract * t.Contracts, 2);
+            var commissionText = commission.ToString("0.00", inv);
             if (t.CurrentBid is not { } bid || t.Ask <= 0m)
             {
-                sb.Append($"{head} — | — | {t.Contracts} | — | — | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
+                sb.Append($"{head} — | — | {t.Contracts} | {commissionText} | — | — | — | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
                 continue;
             }
             // dS: spot movement in favor of the option since the entry (Call: up is positive; Put: down is positive)
             var ds = t.EntrySpot is { } from && t.CurrentSpot is { } to ? (type == "CALL" ? to - from : from - to).ToString("+0.00;-0.00;0.00", inv) : "—";
-            var pnl = (bid - t.Ask) * t.Contracts * 100m;
+            // PnL $ and PnL % are NET of the broker commission; PnL % (Bruto), Min and Max are before it
+            var pnl = (bid - t.Ask) * t.Contracts * 100m - commission;
             var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
-            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl)} | <b>{Signed(Pct(pct), pct)}</b> | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
+            var paid = t.Ask * t.Contracts * 100m;
+            var netPct = paid > 0m ? Math.Round(pnl / paid * 100m, 1) : 0m;
+            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {commissionText} | {Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl)} | {Signed(Pct(pct), pct)} | <b>{Signed(Pct(netPct), netPct)}</b> | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
         }
         return sb.ToString();
     }
