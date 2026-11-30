@@ -6,7 +6,7 @@ namespace OptionsTrader.WinForms;
 // One strike of the graph: its readings as [seconds of the day (Eastern), bid, ask].
 internal sealed record StrikeGraphSeries(decimal Strike, List<decimal[]> Points);
 
-// The "Graph Call" / "Graph Put" window: the Ask of a few strikes as dots on a black chart (ChartAssets/strikegraph.html), one gray vertical
+// The "Graph Call" / "Graph Put" window: the Ask (and, through its "Bid" button, a twin window with the Bid) of a few strikes as dots on a black chart (ChartAssets/strikegraph.html), one gray vertical
 // line per minute. It only draws what the host hands it (SetData) — display only, it never touches trades. Remembers where it was left.
 internal sealed class StrikeGraphForm : Form
 {
@@ -14,10 +14,14 @@ internal sealed class StrikeGraphForm : Form
     private readonly string _positionKey;
     private bool _ready;
     private string? _pending;
+    private readonly bool _bid;                // this window draws the Bid (the twin of an Ask window)
+    private StrikeGraphForm? _bidWindow;       // the Ask window's Bid twin, while open
+    private (string Title, int Start, IReadOnlyList<StrikeGraphSeries> Series, string? Note)? _data;
 
-    public StrikeGraphForm(string positionKey)
+    public StrikeGraphForm(string positionKey, bool bid = false)
     {
         _positionKey = positionKey;
+        _bid = bid;
         ClientSize = new Size(760, 420);
         BackColor = Color.Black;
         StartPosition = FormStartPosition.Manual;
@@ -32,7 +36,25 @@ internal sealed class StrikeGraphForm : Form
             if (WindowState == FormWindowState.Normal)
                 try { WindowPositionStore.Save(_positionKey, Location); } catch { /* the position is only a convenience */ }
         };
+        FormClosed += (s, e) => _bidWindow?.Close(); // the Bid twin goes with its Ask window
         Load += async (s, e) => await InitAsync();
+    }
+
+    // The "Bid" button of the Ask window: opens the twin window with the same strikes and readings, drawn by their Bid; again closes it.
+    private void ToggleBidWindow()
+    {
+        if (_bidWindow != null) { _bidWindow.Close(); return; }
+        var window = new StrikeGraphForm(_positionKey + "_Bid", bid: true);
+        window.FormClosed += (s, e) =>
+        {
+            _bidWindow = null;
+            if (!IsDisposed) Push(); // the button goes off
+        };
+        _bidWindow = window;
+        // first time: just below the Ask window
+        if (WindowPositionStore.Load(_positionKey + "_Bid") == null) window.Location = new Point(Left + 40, Top + 80);
+        window.Show(Owner ?? this);
+        Push();
     }
 
     private async Task InitAsync()
@@ -40,6 +62,11 @@ internal sealed class StrikeGraphForm : Form
         try
         {
             await _web.EnsureCoreWebView2Async();
+            _web.CoreWebView2.WebMessageReceived += (s, e) =>
+            {
+                // opening a window from inside the WebView2 event is deferred (re-entrancy)
+                if (!_bid && e.WebMessageAsJson == "\"bid\"") BeginInvoke(ToggleBidWindow);
+            };
             _web.CoreWebView2.NavigationCompleted += async (s, e) =>
             {
                 if (!e.IsSuccess) return;
@@ -58,9 +85,25 @@ internal sealed class StrikeGraphForm : Form
     // startSeconds: the second of the day where the chosen minute begins. note: shown while there is nothing to draw.
     public void SetData(string title, int startSeconds, IReadOnlyList<StrikeGraphSeries> series, string? note = null)
     {
+        _data = (title, startSeconds, series, note);
+        Push();
+    }
+
+    // Draws the last data, here and in the Bid twin.
+    private void Push()
+    {
+        if (_data is not var (title, startSeconds, series, note))
+        {
+            return;
+        }
+        if (_bid) title = title.Replace("Ask", "Bid");
         Text = title;
+        _bidWindow?.SetData(title, startSeconds, series, note);
         var json = JsonSerializer.Serialize(new
         {
+            bid = _bid,
+            bidButton = !_bid,
+            bidOpen = _bidWindow != null,
             title,
             note,
             start = startSeconds,
