@@ -1271,6 +1271,7 @@ public class SimulatorForm : Form
     {
         _bbLoggedHighWater = -1;
         _candleDetail?.ResetAnalysis(); // a new day: the 1-minute window forgets its target / fixed move
+        CloseStrikeGraphs();
         _setupLoggedHighWater = -1;
         _openRevisitLoggedHighWater = -1;
         _bbFirstIdx = _intradayCandles.FindIndex(c =>
@@ -2199,8 +2200,89 @@ public class SimulatorForm : Form
     // ◀/▶ buttons) can drive the grid off the tick clock's OWN position without also re-rendering
     // the charts off _currentIndex's (coarser) step time, which would immediately undo whatever
     // candle position StepTick just moved to.
+    // ---- "Graph Call" / "Graph Put" (1-minute window): the Ask of the 4 OTM strikes nearest to the spot at the chosen minute, fed with every
+    // step that reaches the options grid (and trimmed when the replay goes back). One window per side.
+    private sealed class StrikeGraph
+    {
+        public required StrikeGraphForm Window;
+        public required int FromStep;                 // the last chain reading at / before the end of the chosen minute
+        public required DateTime MinuteUtc;
+        public required List<decimal> Strikes;        // fixed for the life of the graph
+        public int ShownStep = -2;
+    }
+    private readonly Dictionary<bool, StrikeGraph> _strikeGraphs = new(); // key: calls
+
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls)
+    {
+        try
+        {
+            var from = _steps.FindLastIndex(s => s.Time <= minuteUtc.AddSeconds(59));
+            if (from > _currentIndex) from = _currentIndex;
+            if (from < 0) { LogSimEvent("[Graph] No hay cadena de opciones para ese minuto."); return; }
+            var strikes = StrikeQuotePicker.Nearest(_steps[from].Quotes, calls, _steps[from].UnderlyingPrice).Select(q => q.Strike).OrderBy(k => k).ToList();
+            if (strikes.Count == 0) { LogSimEvent("[Graph] No hay strikes con Bid y Ask en ese minuto."); return; }
+            var window = _strikeGraphs.TryGetValue(calls, out var old) && !old.Window.IsDisposed ? old.Window : null;
+            if (window == null)
+            {
+                window = new StrikeGraphForm($"strikegraph_sim_{(calls ? "Call" : "Put")}");
+                var opened = window;
+                opened.FormClosed += (s, e) =>
+                {
+                    if (_strikeGraphs.TryGetValue(calls, out var g) && g.Window == opened) _strikeGraphs.Remove(calls);
+                };
+                opened.Show(this);
+            }
+            _strikeGraphs[calls] = new StrikeGraph { Window = window, FromStep = from, MinuteUtc = minuteUtc, Strikes = strikes };
+            window.Activate();
+            UpdateStrikeGraphs();
+        }
+        catch (Exception ex) { LogSimEvent($"[Graph] No se pudo abrir el gráfico: {ex.Message}"); }
+    }
+
+    private void UpdateStrikeGraphs()
+    {
+        foreach (var (calls, graph) in _strikeGraphs.ToList())
+        {
+            try
+            {
+                if (graph.Window.IsDisposed || graph.ShownStep == _currentIndex) continue;
+                graph.ShownStep = _currentIndex;
+                var side = calls ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+                var series = graph.Strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList();
+                List<OptionQuoteDto>? previous = null;
+                for (var i = graph.FromStep; i <= _currentIndex && i < _steps.Count; i++)
+                {
+                    var step = _steps[i];
+                    // a step that only repeats the previous reading (a recording gap filled by the loader) is not a new point
+                    if (ReferenceEquals(step.Quotes, previous)) continue;
+                    previous = step.Quotes;
+                    var seconds = (decimal)(int)EasternTime(step.Time).TimeOfDay.TotalSeconds;
+                    foreach (var s in series)
+                    {
+                        var q = step.Quotes.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == s.Strike);
+                        if (q != null && q.Ask > 0m) s.Points.Add(new[] { seconds, q.Bid, q.Ask });
+                    }
+                }
+                var start = EasternTime(graph.MinuteUtc);
+                var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {_simDate:yyyy-MM-dd} (Simulator)";
+                graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, series,
+                    _currentIndex < graph.FromStep ? "El replay está antes del minuto elegido" : null);
+            }
+            catch { /* display only — never disturb the playback */ }
+        }
+    }
+
+    // Another day was loaded: its graphs are gone with it.
+    private void CloseStrikeGraphs()
+    {
+        foreach (var graph in _strikeGraphs.Values.ToList())
+            if (!graph.Window.IsDisposed) graph.Window.Close();
+        _strikeGraphs.Clear();
+    }
+
     private void RenderGridForStep()
     {
+        UpdateStrikeGraphs();
         UpdateStepButtons();
         if (_currentIndex < 0 || _ticker == null)
         {
@@ -2285,6 +2367,7 @@ public class SimulatorForm : Form
             };
             // P-Line / .50 / 1.00 live in the 1-minute window itself; they need the contracts the position budget buys.
             window.EnableAnalysisBar(ask => int.TryParse(GetSimContractsValue(ask), out var n) ? n : 0);
+            window.EnableStrikeGraphs(OpenStrikeGraph);
             _candleDetail = window;
             // a trade opened/closed while the window is open gets its rayita too
             Action<decimal, long, bool> onMark = (price, seconds, isClose) => window.AddTrade(price, seconds, isClose);

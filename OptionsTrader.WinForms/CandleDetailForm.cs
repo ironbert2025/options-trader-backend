@@ -363,6 +363,36 @@ internal sealed class CandleDetailForm : Form
 
     private const decimal DefaultMove = 0.50m;
 
+    private Button _btnGraphCall = null!, _btnGraphPut = null!;
+    private bool? _graphArmed; // true = Call, false = Put: the next candle click is the start of that graph
+    private Action<DateTime, bool>? _graphRequested; // (minute start UTC, calls)
+
+    private Button MakeGraphButton(string text, Color color, bool calls)
+    {
+        var b = new Button { Text = text, Dock = DockStyle.Left, Width = 80, FlatStyle = FlatStyle.Flat, Visible = false,
+            ForeColor = Color.White, BackColor = color, UseVisualStyleBackColor = false, Font = new Font("Segoe UI", 8F, FontStyle.Bold) };
+        b.FlatAppearance.BorderColor = Color.DimGray;
+        b.Click += (s, e) => ArmGraph(_graphArmed == calls ? null : calls);
+        return b;
+    }
+
+    // The armed button gets a thick gold border; pressing it again disarms.
+    private void ArmGraph(bool? calls)
+    {
+        _graphArmed = calls;
+        foreach (var (button, side) in new[] { (_btnGraphCall, true), (_btnGraphPut, false) })
+        {
+            button.FlatAppearance.BorderColor = calls == side ? Color.Gold : Color.DimGray;
+            button.FlatAppearance.BorderSize = calls == side ? 3 : 1;
+        }
+    }
+
+    public void EnableStrikeGraphs(Action<DateTime, bool> onRequested)
+    {
+        _graphRequested = onRequested;
+        _btnGraphCall.Visible = _btnGraphPut.Visible = true;
+    }
+
     // A new day was loaded: forget the target, the fixed move and what was drawn from them.
     public async void ResetAnalysis()
     {
@@ -441,6 +471,13 @@ internal sealed class CandleDetailForm : Form
         var topBar = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Color.FromArgb(19, 23, 34) };
         topBar.Controls.Add(_btnNow);   // added first: docks after the reset button (the last one added docks first)
         topBar.Controls.Add(resetButton);
+        // "Graph Call" / "Graph Put" (hidden until a host enables them): arm the button, then click the 1-minute candle the graph starts at.
+        _btnGraphCall = MakeGraphButton("Graph Call", Color.DarkGreen, calls: true);
+        _btnGraphPut = MakeGraphButton("Graph Put", Color.Firebrick, calls: false);
+        topBar.Controls.Add(_btnGraphPut); // the last one added docks first: reset, Ahora, Graph Call, Graph Put
+        topBar.Controls.Add(_btnGraphCall);
+        topBar.Controls.SetChildIndex(_btnGraphPut, 0);
+        topBar.Controls.SetChildIndex(_btnGraphCall, 1);
         BuildAnalysisBar();
         Controls.Add(_web);
         Controls.Add(_analysisBar!);   // below the top bar, above the chart (hidden until the Simulator enables it)
@@ -622,6 +659,13 @@ internal sealed class CandleDetailForm : Form
             if (StrikeProvider == null || !root.TryGetProperty("time", out var tEl) || !tEl.TryGetInt64(out var seconds)) return;
             var minute = ChartPanel.UtcFromFakeEpochSeconds(seconds);
             var forming = IsMinuteForming(minute);
+            if (_graphArmed is { } graphCalls)
+            {
+                // this click only picks the start of the graph: the strike drawings are left as they are
+                ArmGraph(null);
+                _graphRequested?.Invoke(minute, graphCalls);
+                return;
+            }
             if (_p3Armed) { await HandleP3ClickAsync(minute, forming, seconds); return; }
             _targetCrossed = _estFrozen = false; // a new selection: the calculation starts again
             StopPnl();
