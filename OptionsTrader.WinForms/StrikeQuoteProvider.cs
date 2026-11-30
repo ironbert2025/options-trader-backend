@@ -47,6 +47,44 @@ internal static class OptionChainHistory
 {
     private const string Folder = @"C:\OptionsData\Trades\Iv";
 
+    // Every saved reading of those strikes from the chosen minute on: it starts at the last poll at or before the end of that minute (or the
+    // first one after it when there is none). Times come back as UTC. Empty when there is no file.
+    public static List<(DateTime TimeUtc, decimal Strike, decimal Bid, decimal Ask)> GetSeries(string symbol, DateOnly expiration, bool calls,
+        DateTime minuteStartUtc, IReadOnlyList<decimal> strikes)
+    {
+        var result = new List<(DateTime, decimal, decimal, decimal)>();
+        var startLocal = TimeZoneInfo.ConvertTimeFromUtc(minuteStartUtc, TimeZoneInfo.Local);
+        var day = DateOnly.FromDateTime(startLocal);
+        var path = Path.Combine(Folder, $"{symbol}_{(calls ? "Call" : "Put")}_{day:yyyyMMdd}_{expiration:yyyyMMdd}.csv");
+        if (strikes.Count == 0 || !File.Exists(path)) return result;
+        var minuteEnd = startLocal.TimeOfDay + TimeSpan.FromSeconds(59);
+        var lowerBound = startLocal.TimeOfDay - TimeSpan.FromMinutes(2);
+        var rows = new List<(TimeSpan Time, decimal Strike, decimal Bid, decimal Ask)>();
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs);
+            reader.ReadLine(); // header
+            while (reader.ReadLine() is { } line)
+            {
+                var p = line.Split(',');
+                if (p.Length < 5 || !TimeSpan.TryParse(p[0], CultureInfo.InvariantCulture, out var t) || t < lowerBound) continue;
+                if (decimal.TryParse(p[2], NumberStyles.Any, CultureInfo.InvariantCulture, out var k) && strikes.Contains(k) &&
+                    decimal.TryParse(p[3], NumberStyles.Any, CultureInfo.InvariantCulture, out var bid) &&
+                    decimal.TryParse(p[4], NumberStyles.Any, CultureInfo.InvariantCulture, out var ask) && ask > 0)
+                    rows.Add((t, k, bid, ask));
+            }
+        }
+        catch (IOException) { return result; }
+        var from = rows.Where(r => r.Time <= minuteEnd).Select(r => (TimeSpan?)r.Time).Max() ?? TimeSpan.Zero;
+        foreach (var r in rows.Where(r => r.Time >= from))
+        {
+            var local = DateTime.SpecifyKind(day.ToDateTime(TimeOnly.FromTimeSpan(r.Time)), DateTimeKind.Unspecified);
+            result.Add((TimeZoneInfo.ConvertTimeToUtc(local, TimeZoneInfo.Local), r.Strike, r.Bid, r.Ask));
+        }
+        return result;
+    }
+
     // strikes: when given, exactly those strikes (ITM or not); otherwise the 4 nearest OTM.
     public static StrikeQuoteResult GetAtEndOfMinute(string symbol, DateOnly expiration, bool calls, DateTime minuteStartUtc, IReadOnlyList<decimal>? strikes = null)
     {

@@ -1,0 +1,136 @@
+using OptionsTrader.Application.DTOs.Options;
+
+namespace OptionsTrader.WinForms;
+
+// The live "Graph Call" / "Graph Put" of one symbol (Charts tab's 1-minute window; the same for demo and real trading — display only, it never
+// touches trades or orders). The part already past comes from the saved chain (CSV, needs "Save to CSV" on); from then on every new chain that
+// reaches the options grid adds one reading. One window per side; the 4 strikes are fixed for the life of a graph.
+internal sealed class LiveStrikeGraphs : IDisposable
+{
+    private static readonly TimeZoneInfo Eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+
+    private sealed class Graph
+    {
+        public required StrikeGraphForm Window;
+        public required DateTime MinuteUtc;
+        public required DateOnly Expiration;
+        public required List<StrikeGraphSeries> Series;
+        public List<OptionQuoteDto>? LastChain;   // the chain already added (a grid redraw of the same one is not a new reading)
+        public decimal LastSeconds = -1;
+    }
+
+    private readonly Form1 _form1;
+    private readonly string _symbol;
+    private readonly Func<Form?> _owner;
+    private readonly Dictionary<bool, Graph> _graphs = new(); // key: calls
+    private bool _disposed;
+
+    public LiveStrikeGraphs(Form1 form1, string symbol, Func<Form?> owner)
+    {
+        _form1 = form1;
+        _symbol = symbol;
+        _owner = owner;
+        _form1.OnQuotesUpdatedEvent += OnQuotes;
+    }
+
+    public void Open(DateTime minuteUtc, bool calls)
+    {
+        if (_disposed) return;
+        try
+        {
+            var chain = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            if (chain == null || chain.Count == 0) return;
+            var expiration = chain[0].ExpirationDate;
+            var now = DateTime.UtcNow;
+            // the minute still forming takes the live chain; a past one, the last poll saved at or before its last second
+            var picked = minuteUtc.AddMinutes(1) > now
+                ? StrikeQuotePicker.Nearest(chain, calls, chain[0].SpotPrice)
+                : OptionChainHistory.GetAtEndOfMinute(_symbol, expiration, calls, minuteUtc).Quotes;
+            var strikes = picked.Select(q => q.Strike).OrderBy(k => k).ToList();
+
+            var window = _graphs.TryGetValue(calls, out var old) && !old.Window.IsDisposed ? old.Window : null;
+            if (window == null)
+            {
+                window = new StrikeGraphForm($"strikegraph_live_{_symbol}_{(calls ? "Call" : "Put")}");
+                var opened = window;
+                opened.FormClosed += (s, e) =>
+                {
+                    if (_graphs.TryGetValue(calls, out var g) && g.Window == opened) _graphs.Remove(calls);
+                };
+                if (_owner() is { } owner) opened.Show(owner);
+                else opened.Show();
+            }
+
+            var graph = new Graph
+            {
+                Window = window, MinuteUtc = minuteUtc, Expiration = expiration,
+                Series = strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList()
+            };
+            foreach (var (time, strike, bid, ask) in OptionChainHistory.GetSeries(_symbol, expiration, calls, minuteUtc, strikes))
+            {
+                var seconds = SecondsEastern(time);
+                graph.Series.First(s => s.Strike == strike).Points.Add(new[] { seconds, bid, ask });
+                graph.LastSeconds = Math.Max(graph.LastSeconds, seconds);
+            }
+            _graphs[calls] = graph;
+            // nothing saved for it: the chain on screen is its first reading
+            if (graph.LastSeconds < 0) Append(graph, calls, chain);
+            else graph.LastChain = chain;
+            window.Activate();
+            Show(graph, calls, strikes.Count == 0 ? "No hay strikes guardados para ese minuto (¿\"Save to CSV\" apagado?)" : null);
+        }
+        catch { /* display only — never disturb the charts */ }
+    }
+
+    private void OnQuotes(string symbol)
+    {
+        if (_disposed || symbol != _symbol || _graphs.Count == 0) return;
+        try
+        {
+            var chain = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            if (chain == null || chain.Count == 0) return;
+            foreach (var (calls, graph) in _graphs.ToList())
+                if (!graph.Window.IsDisposed && Append(graph, calls, chain)) Show(graph, calls, null);
+        }
+        catch { /* display only */ }
+    }
+
+    // One reading from a new chain of the graph's expiration; false when it is not new.
+    private static bool Append(Graph graph, bool calls, List<OptionQuoteDto> chain)
+    {
+        if (ReferenceEquals(chain, graph.LastChain) || chain[0].ExpirationDate != graph.Expiration) return false;
+        graph.LastChain = chain;
+        var seconds = SecondsEastern(DateTime.UtcNow);
+        if (seconds <= graph.LastSeconds) return false;
+        var side = calls ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var added = false;
+        foreach (var s in graph.Series)
+        {
+            var q = chain.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == s.Strike);
+            if (q == null || q.Ask <= 0m) continue;
+            s.Points.Add(new[] { seconds, q.Bid, q.Ask });
+            added = true;
+        }
+        if (added) graph.LastSeconds = seconds;
+        return added;
+    }
+
+    private void Show(Graph graph, bool calls, string? note)
+    {
+        var start = TimeZoneInfo.ConvertTimeFromUtc(graph.MinuteUtc, Eastern);
+        var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {start:yyyy-MM-dd}";
+        graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, graph.Series, note);
+    }
+
+    private static decimal SecondsEastern(DateTime utc) => (int)TimeZoneInfo.ConvertTimeFromUtc(utc, Eastern).TimeOfDay.TotalSeconds;
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _form1.OnQuotesUpdatedEvent -= OnQuotes;
+        foreach (var graph in _graphs.Values.ToList())
+            if (!graph.Window.IsDisposed) graph.Window.Close();
+        _graphs.Clear();
+    }
+}

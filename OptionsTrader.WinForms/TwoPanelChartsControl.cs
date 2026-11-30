@@ -2056,6 +2056,9 @@ public class TwoPanelChartsControl : UserControl
             // One window per symbol, re-targeted by each double click; it hooks the panel's minute updates
             // only while it is open.
             CandleDetailForm? candleDetail = null;
+            // "Graph Call" / "Graph Put" of the 1-minute window: their own windows, which live on if that one closes
+            LiveStrikeGraphs? strikeGraphs = null;
+            Disposed += (s, e) => strikeGraphs?.Dispose();
             Action? minutesChanged = null;
             rthPanel.OnCandleDetailRequested += async (bucketStartUtc, priceMin, priceMax, barSpacing, linesJson) =>
             {
@@ -2082,6 +2085,8 @@ public class TwoPanelChartsControl : UserControl
                     };
                     // P-Line / .50 / 1.00 and the PnL path, like in the Simulator; the estimate sizes the position with the live settings.
                     window.EnableAnalysisBar(ask => int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0);
+                    window.EnableStrikeGraphs((minuteUtc, calls) =>
+                        (strikeGraphs ??= new LiveStrikeGraphs(_form1, _symbol, () => FindForm())).Open(minuteUtc, calls));
                     candleDetail = window;
                     minutesChanged = () => window.MarkDirty();
                     rthPanel.OnMinuteCandlesChanged += minutesChanged;
