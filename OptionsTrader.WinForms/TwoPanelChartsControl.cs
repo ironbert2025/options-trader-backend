@@ -716,6 +716,26 @@ public class TwoPanelChartsControl : UserControl
         return PretendTrades.AtOpen(all, sp, type, clicked, clickedAsk, clickedBid, ContractsFor(clickedAsk), entryEt, ContractsFor);
     }
 
+    private Func<CandleDetailForm?>? _openCandleDetail; // the 1-minute window, while it is open
+
+    // A picture of the 1-minute window for the note of a close; null when it is not open (or hidden / minimized).
+    internal async Task<string?> CaptureOneMinuteWindowAsync()
+    {
+        try
+        {
+            if (_openCandleDetail?.Invoke() is not { } window) return null;
+            await Task.Delay(PriceActionPaintDelay); // let it paint the white mark of the close
+            using var image = await window.CaptureImageAsync();
+            if (image == null) return null;
+            var folder = Path.Combine(@"C:\OptionsData\ChartSnapshots", _symbol, "OneMinClose");
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{_symbol}_{DateTime.Now:yyyyMMdd_HHmmssfff}.png");
+            image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            return path;
+        }
+        catch { return null; }
+    }
+
     // Every options refresh: the live Bid of each pretend trade from the chain, and its Min / Max.
     private void UpdatePracticeTrades(PracticeState p)
     {
@@ -1040,13 +1060,14 @@ public class TwoPanelChartsControl : UserControl
         var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
+        var oneMinute = await CaptureOneMinuteWindowAsync(); // goes under the external (ToS) picture
         var diff = bid - p.Ask;
         var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;
         var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**") : $"**Close {nowEt:HH:mm:ss} ET**";
         SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
             string.Create(inv, $"{head} · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
                 $"\n\nDuration: {duration:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
-            closes: true, chart, grid, external);
+            closes: true, chart, grid, external, belowExternalPath: oneMinute);
         _refreshOptionsGrid?.Invoke(); // the practice's strike is no longer pinned in the grid
     }
 
@@ -2056,6 +2077,7 @@ public class TwoPanelChartsControl : UserControl
             // One window per symbol, re-targeted by each double click; it hooks the panel's minute updates
             // only while it is open.
             CandleDetailForm? candleDetail = null;
+            _openCandleDetail = () => candleDetail is { IsDisposed: false } open ? open : null; // for the notes of a close
             // "Graph Call" / "Graph Put" of the 1-minute window: their own windows, which live on if that one closes
             LiveStrikeGraphs? strikeGraphs = null;
             Disposed += (s, e) => strikeGraphs?.Dispose();

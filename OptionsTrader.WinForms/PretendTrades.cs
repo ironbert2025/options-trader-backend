@@ -69,9 +69,11 @@ internal static class PretendTrades
         $"<b><span style=\"color:{(type == "CALL" ? "limegreen" : "red")}\">{strike.ToString("0.##", CultureInfo.InvariantCulture)}</span></b>";
 
     // The pretend trades as a Markdown table, highest strike on top. PnL $ = (Bid - Ask) x contracts x 100 - commission; the clicked strike is in bold. Empty when there is nothing to show.
-    public static string Table(string type, IReadOnlyCollection<PretendTrade> trades)
+    // sideImagePath: a picture to the RIGHT of the table (the 1-minute chart of a close). Markdown cannot nest a table beside an image, so then
+    // the whole block is written as HTML (same cells, same colors).
+    public static string Table(string type, IReadOnlyCollection<PretendTrade> trades, string? sideImagePath = null)
     {
-        if (trades.Count == 0) return string.Empty;
+        if (trades.Count == 0) return sideImagePath == null ? string.Empty : $"\n\n![]({new Uri(sideImagePath).AbsoluteUri})";
         var inv = CultureInfo.InvariantCulture;
         string Pct(decimal? v) => v is { } x ? (x > 0m ? "+" : string.Empty) + x.ToString("0.0", inv) + "%" : string.Empty;
         // Colors as inline HTML (Markdown has none; Obsidian renders it). An empty value stays empty, a "—" is never painted.
@@ -79,19 +81,20 @@ internal static class PretendTrades
         string Paint(string text, string color) => text.Length == 0 ? text : $"<span style=\"color:{color}\">{text}</span>";
         string Signed(string text, decimal value) => Paint(text, value >= 0m ? Green : Red);
         var typeCell = Paint(type, type == "CALL" ? Green : Red);
-        var sb = new StringBuilder();
-        sb.Append("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n| Hora | Tipo | Strike | Bid | Ask | Spread | C_Bid | dS | Contratos | Commission | PnL $ | PnL % (Bruto) | PnL % | Min % | Max % |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+        var rows = new List<string[]>();
         foreach (var t in trades.OrderByDescending(x => x.Strike))
         {
             var strike = t.IsClicked ? ClickedStrike(t.Strike, type) : t.Strike.ToString("0.##", inv);
             var entryBid = t.EntryBid > 0m ? t.EntryBid.ToString("0.00", inv) : "—";
             var spread = t.EntryBid > 0m ? (t.Ask - t.EntryBid).ToString("0.00", inv) : "—";
-            var head = $"| {t.EntryTime:HH:mm:ss} | {typeCell} | {strike} | {entryBid} | {t.Ask.ToString("0.00", inv)} | {spread} |";
             var commission = Math.Round(Form1.BrokerCommissionPerContract * t.Contracts, 2);
             var commissionText = commission.ToString("0.00", inv);
+            var head = new[] { t.EntryTime.ToString("HH:mm:ss", inv), typeCell, strike, entryBid, t.Ask.ToString("0.00", inv), spread };
+            var min = Paint(Pct(t.MinPct), Red);
+            var max = Paint(Pct(t.MaxPct), Green);
             if (t.CurrentBid is not { } bid || t.Ask <= 0m)
             {
-                sb.Append($"{head} — | — | {t.Contracts} | {commissionText} | — | — | — | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
+                rows.Add(head.Concat(new[] { "—", "—", t.Contracts.ToString(inv), commissionText, "—", "—", "—", min, max }).ToArray());
                 continue;
             }
             // dS: spot movement in favor of the option since the entry (Call: up is positive; Put: down is positive)
@@ -101,7 +104,26 @@ internal static class PretendTrades
             var pct = Math.Round((bid - t.Ask) / t.Ask * 100m, 1);
             var paid = t.Ask * t.Contracts * 100m;
             var netPct = paid > 0m ? Math.Round(pnl / paid * 100m, 1) : 0m;
-            sb.Append($"{head} {bid.ToString("0.00", inv)} | {ds} | {t.Contracts} | {commissionText} | {Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl)} | {Signed(Pct(pct), pct)} | <b>{Signed(Pct(netPct), netPct)}</b> | {Paint(Pct(t.MinPct), Red)} | {Paint(Pct(t.MaxPct), Green)} |\n");
+            rows.Add(head.Concat(new[]
+            {
+                bid.ToString("0.00", inv), ds, t.Contracts.ToString(inv), commissionText, Signed(pnl.ToString("+0.00;-0.00;0.00", inv), pnl),
+                Signed(Pct(pct), pct), $"<b>{Signed(Pct(netPct), netPct)}</b>", min, max
+            }).ToArray());
+        }
+
+        var columns = new[] { "Hora", "Tipo", "Strike", "Bid", "Ask", "Spread", "C_Bid", "dS", "Contratos", "Commission", "PnL $", "PnL % (Bruto)", "PnL %", "Min %", "Max %" };
+        var sb = new StringBuilder("\n\n**Trades simulados (strikes entre el ATM y el seleccionado, incluido)**\n\n");
+        if (sideImagePath == null)
+        {
+            sb.Append("| ").Append(string.Join(" | ", columns)).Append(" |\n|").Append(string.Concat(columns.Select(_ => "---|"))).Append('\n');
+            foreach (var row in rows) sb.Append("| ").Append(string.Join(" | ", row)).Append(" |\n");
+        }
+        else
+        {
+            // one HTML block, no blank lines inside it
+            sb.Append("<table><tr><td valign=\"top\"><table><tr>").Append(string.Concat(columns.Select(c => $"<th>{c}</th>"))).Append("</tr>");
+            foreach (var row in rows) sb.Append("<tr>").Append(string.Concat(row.Select(c => $"<td>{c}</td>"))).Append("</tr>");
+            sb.Append("</table></td><td valign=\"top\"><img src=\"").Append(new Uri(sideImagePath).AbsoluteUri).Append("\"></td></tr></table>\n");
         }
         return sb.ToString();
     }

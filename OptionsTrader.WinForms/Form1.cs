@@ -4927,11 +4927,12 @@ public partial class Form1 : Form
         else if (tag != null)
         {
             noteProjection = tag.ProjectionMd;
-            if (tag.RangeTrades is { Count: > 0 } closingTrades)
-            {
-                foreach (var ct in closingTrades.Where(x => x.IsClicked)) ct.ApplyBid(exitBid); // the clicked trade closes at this exit Bid
-                noteTable = PretendTrades.Table(type.ToUpperInvariant(), closingTrades);
-            }
+            // The 1-minute chart, when its window is open, goes to the right of the trades table (alone when the trade has no table)
+            var oneMinutePath = _chartsTabForm != null && _chartsTabForm.Symbol == symbol ? await _chartsTabForm.CaptureOneMinuteWindowAsync() : null;
+            var closingTrades = tag.RangeTrades ?? new List<PretendTrade>();
+            foreach (var ct in closingTrades.Where(x => x.IsClicked)) ct.ApplyBid(exitBid); // the clicked trade closes at this exit Bid
+            var table = PretendTrades.Table(type.ToUpperInvariant(), closingTrades, oneMinutePath);
+            if (table.Length > 0) noteTable = table;
         }
         if (isSimulation)
         {
