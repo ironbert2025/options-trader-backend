@@ -14,25 +14,38 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="bar"><button id="bid" style="display:none">Bid</button><button id="last">Últimos 15 min</button></div>
+<div id="bar"><button id="bid" style="display:none">Bid</button><button id="both" style="display:none">Ask+Bid</button><button id="last">Últimos 15 min</button></div>
 <div id="tip"></div>
 <script>
   // data: { bid (true = this window draws the Bid), bidButton, bidOpen, title, note, start (seconds of day of the chosen minute), series: [{ k, p: [[seconds of day, bid, ask], ...] }] }
   const COLORS = ['#ff5252', '#29b6f6', '#66bb6a', '#ffb74d', '#ba68c8', '#fff176'];
-  const c = document.getElementById('c'), g = c.getContext('2d'), tip = document.getElementById('tip'), lastBtn = document.getElementById('last'), bidBtn = document.getElementById('bid');
+  const c = document.getElementById('c'), g = c.getContext('2d'), tip = document.getElementById('tip'), lastBtn = document.getElementById('last'), bidBtn = document.getElementById('bid'), bothBtn = document.getElementById('both');
   const L = 52, R = 16, T = 40, B = 30, MIN_SPAN = 15 * 60;
   let data = { title: '', note: '', start: 0, series: [] }, onlyLast = false, mouse = null, W = 0, H = 0;
   const hm = s => Math.floor(s / 3600) + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0');
   const hms = s => hm(s) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
 
   let F = 2; // the value drawn in a reading [seconds, bid, ask]: 2 = Ask, 1 = Bid
+  let both = false;  // Ask+Bid: the Bid too, in a lighter tone of the strike's color (Ask window only)
+  let solo = null;   // a click on a strike of the legend shows it alone (the scale zooms on it); again shows them all
+  let legend = [];   // [{ k, x0, x1 }] of the drawn legend, for that click
+  // the same color mixed with white
+  const light = c => '#' + [1, 3, 5].map(i => Math.round(parseInt(c.substr(i, 2), 16) * .4 + 255 * .6).toString(16).padStart(2, '0')).join('');
   function setData(d) {
     data = d; F = d.bid ? 1 : 2;
     bidBtn.style.display = d.bidButton ? '' : 'none';
     bidBtn.classList.toggle('on', !!d.bidOpen);
+    if (d.bid) both = false;
+    bothBtn.style.display = d.bid ? 'none' : '';
+    if (solo !== null && !d.series.some(s => s.k === solo)) solo = null; // a new graph with other strikes
     draw();
   }
   bidBtn.onclick = () => window.chrome && window.chrome.webview && window.chrome.webview.postMessage('bid');
+  bothBtn.onclick = () => { both = !both; bothBtn.classList.toggle('on', both); draw(); };
+  c.onclick = e => {
+    const hit = e.clientY >= 8 && e.clientY <= 28 && legend.find(l => e.clientX >= l.x0 && e.clientX <= l.x1);
+    if (hit) { solo = solo === hit.k ? null : hit.k; draw(); }
+  };
   lastBtn.onclick = () => { onlyLast = !onlyLast; lastBtn.classList.toggle('on', onlyLast); draw(); };
 
   function dot(x, y, r, color) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
@@ -46,10 +59,11 @@
     if (onlyLast) x0 = Math.max(x0, x1 - 15 * 60);
     const end = Math.max(x1, x0 + MIN_SPAN); // a fixed minimum span: the points stay close together and several minutes fit on screen; longer runs compress
     const series = data.series.map((s, i) => ({ k: s.k, c: COLORS[i % COLORS.length], p: s.p.filter(p => p[0] >= x0) }));
-    const asks = series.flatMap(s => s.p.map(p => p[F]));
+    const shown = series.filter(s => solo === null || s.k === solo);
+    const asks = shown.flatMap(s => s.p.flatMap(p => both ? [p[1], p[2]] : [p[F]]));
     if (!asks.length) return null;
-    const lo = Math.min(...asks), hi = Math.max(...asks), m = Math.max((hi - lo) * .1, .03);
-    return { x0, x1: end, lo: lo - m, hi: hi + m, series };
+    const lo = Math.min(...asks), hi = Math.max(...asks), m = Math.max((hi - lo) * .1, both ? .005 : .03); // Ask+Bid: tight, so the spread shows
+    return { x0, x1: end, lo: lo - m, hi: hi + m, series: shown, all: series };
   }
 
   function draw() {
@@ -62,7 +76,13 @@
     const Y = a => T + (v.hi - a) / (v.hi - v.lo) * (H - T - B);
     g.font = '12px Segoe UI';
     let lx = 10;
-    v.series.forEach(s => { const t = '● ' + s.k; g.fillStyle = s.c; g.fillText(t, lx, 18); lx += g.measureText(t).width + 16; });
+    legend = [];
+    v.all.forEach(s => {
+      const t = '● ' + s.k, w = g.measureText(t).width;
+      g.fillStyle = solo === null || solo === s.k ? s.c : '#555a66'; g.fillText(t, lx, 18);
+      legend.push({ k: s.k, x0: lx - 4, x1: lx + w + 4 }); lx += w + 16;
+    });
+    if (both) { g.fillStyle = '#9598a1'; g.fillText('color fuerte = Ask · claro = Bid', lx, 18); }
     for (let i = 0; i <= 6; i++) {
       const y = T + i * (H - T - B) / 6;
       g.strokeStyle = '#1c1f26'; g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
@@ -77,6 +97,7 @@
       if ((t / 60) % every === 0) { g.fillStyle = '#9598a1'; g.fillText(hm(t), x, H - B + 14); }
     }
     // only the dots: the value of a reading is in the mouse box
+    if (both) v.series.forEach(s => { const lc = light(s.c); s.p.forEach(p => dot(X(p[0]), Y(p[1]), 1.2, lc)); });
     v.series.forEach(s => s.p.forEach(p => dot(X(p[0]), Y(p[F]), 1.2, s.c)));
     // mouse: the reading nearest to the cursor
     if (mouse) {
@@ -86,7 +107,7 @@
       const x = X(best[0]);
       g.strokeStyle = '#787b86'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(x, T); g.lineTo(x, H - B); g.stroke(); g.setLineDash([]);
       let text = hms(best[0]);
-      v.series.forEach(s => { const p = s.p.find(r => r[0] === best[0]); if (p) { dot(x, Y(p[F]), 4, '#ffeb3b'); text += '\n' + s.k + '  Ask ' + p[2].toFixed(2) + '  Bid ' + p[1].toFixed(2); } });
+      v.series.forEach(s => { const p = s.p.find(r => r[0] === best[0]); if (p) { dot(x, Y(p[F]), 4, '#ffeb3b'); if (both) dot(x, Y(p[1]), 3, '#fff59d'); text += '\n' + s.k + '  Ask ' + p[2].toFixed(2) + '  Bid ' + p[1].toFixed(2) + '  Spread ' + (p[2] - p[1]).toFixed(2); } });
       tip.textContent = text; tip.style.display = 'block';
       tip.style.left = Math.max(0, Math.min(mouse.x + 14, W - tip.offsetWidth - 4)) + 'px';
       tip.style.top = Math.max(0, Math.min(mouse.y + 14, H - tip.offsetHeight - 4)) + 'px';
