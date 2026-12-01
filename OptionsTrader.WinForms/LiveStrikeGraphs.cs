@@ -33,7 +33,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         _form1.OnQuotesUpdatedEvent += OnQuotes;
     }
 
-    public void Open(DateTime minuteUtc, bool calls)
+    public void Open(DateTime minuteUtc, bool calls, bool askAndBid = false)
     {
         if (_disposed) return;
         try
@@ -73,6 +73,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
                 graph.LastSeconds = Math.Max(graph.LastSeconds, seconds);
             }
             _graphs[calls] = graph;
+            if (askAndBid) window.ShowAskAndBid();
             // nothing saved for it: the chain on screen is its first reading
             if (graph.LastSeconds < 0) Append(graph, calls, chain);
             else graph.LastChain = chain;

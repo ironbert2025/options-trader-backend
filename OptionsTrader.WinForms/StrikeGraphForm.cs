@@ -16,6 +16,7 @@ internal sealed class StrikeGraphForm : Form
     private string? _pending;
     private readonly bool _bid;                // this window draws the Bid (the twin of an Ask window)
     private StrikeGraphForm? _bidWindow;       // the Ask window's Bid twin, while open
+    private int _openBoth;                     // bumped each time the host wants Ask+Bid switched on
     private (string Title, int Start, IReadOnlyList<StrikeGraphSeries> Series, string? Note)? _data;
 
     public StrikeGraphForm(string positionKey, bool bid = false)
@@ -82,6 +83,9 @@ internal sealed class StrikeGraphForm : Form
         }
     }
 
+    // Switches Ask+Bid on (the "Ask/Bid" button of the charts); it takes effect with the next data.
+    public void ShowAskAndBid() => _openBoth++;
+
     // startSeconds: the second of the day where the chosen minute begins. note: shown while there is nothing to draw.
     public void SetData(string title, int startSeconds, IReadOnlyList<StrikeGraphSeries> series, string? note = null)
     {
@@ -104,6 +108,7 @@ internal sealed class StrikeGraphForm : Form
             bid = _bid,
             bidButton = !_bid,
             bidOpen = _bidWindow != null,
+            openBoth = _bid ? 0 : _openBoth,
             title,
             note,
             start = startSeconds,

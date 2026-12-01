@@ -28,6 +28,7 @@
   let F = 2; // the value drawn in a reading [seconds, bid, ask]: 2 = Ask, 1 = Bid
   let both = false;  // Ask+Bid: the Bid too, in a lighter tone of the strike's color (Ask window only)
   let solo = null;   // a click on a strike of the legend shows it alone (the scale zooms on it); again shows them all
+  let openedBoth = 0; // the last "open with Ask+Bid" request applied
   let legend = [];   // [{ k, x0, x1 }] of the drawn legend, for that click
   // the same color mixed with white
   const light = c => '#' + [1, 3, 5].map(i => Math.round(parseInt(c.substr(i, 2), 16) * .4 + 255 * .6).toString(16).padStart(2, '0')).join('');
@@ -36,6 +37,8 @@
     bidBtn.style.display = d.bidButton ? '' : 'none';
     bidBtn.classList.toggle('on', !!d.bidOpen);
     if (d.bid) both = false;
+    else if (d.openBoth && d.openBoth !== openedBoth) { openedBoth = d.openBoth; both = true; }
+    bothBtn.classList.toggle('on', both);
     bothBtn.style.display = d.bid ? 'none' : '';
     if (solo !== null && !d.series.some(s => s.k === solo)) solo = null; // a new graph with other strikes
     draw();

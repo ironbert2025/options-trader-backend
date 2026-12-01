@@ -1287,6 +1287,17 @@
 
   chart.subscribeClick(param => {
     if (!param.point) return;
+    // "Ask/Bid" button: the next click on a candle asks C# for its strike graph and does nothing else (green candle = calls, red = puts;
+    // a doji says neither, so it stays armed).
+    if (askBidPick) {
+      const picked = param.time == null ? null : allCandles.find(k => k.time === param.time);
+      if (picked && picked.close !== picked.open) {
+        askBidPick = false;
+        if (window.chrome && window.chrome.webview)
+          window.chrome.webview.postMessage({ type: 'askbid_candle', time: picked.time, up: picked.close > picked.open });
+      }
+      return;
+    }
     // Arrow tool handled here, BEFORE the clickTime/price guard below — clickTime falls back to
     // coordinateToTime, which (unlike coordinateToLogical) still returns null in truly empty
     // space (e.g. right of the last candle), which used to make the whole handler return early
@@ -2070,6 +2081,8 @@
   let pLineSingle = false;
   let pLinePlacedAt = -1e9; // when the last P-Line was placed (the 1-minute window ignores that click as a candle click)
   function setPLineSingle(on) { pLineSingle = !!on; }
+  var askBidPick = false; // armed by C#'s "Ask/Bid" button, see subscribeClick
+  function setAskBidPick(on) { askBidPick = !!on; return askBidPick; }
   function clearPLines() { pLinePrimitive._segments = []; forceRepaint(); }
 
   // 1-minute window: the P-Line the fixed spot move (.50 / 1.00) draws by itself — the price the spot has to reach, from the clicked candle

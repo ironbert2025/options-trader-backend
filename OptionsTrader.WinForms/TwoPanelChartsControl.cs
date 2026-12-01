@@ -716,6 +716,18 @@ public class TwoPanelChartsControl : UserControl
         return PretendTrades.AtOpen(all, sp, type, clicked, clickedAsk, clickedBid, ContractsFor(clickedAsk), entryEt, ContractsFor);
     }
 
+    // The strike graph windows ("Graph Call" / "Graph Put" of the 1-minute window and the "Ask/Bid" button); they live on if the former closes.
+    private LiveStrikeGraphs? _strikeGraphs;
+    private LiveStrikeGraphs StrikeGraphs()
+    {
+        if (_strikeGraphs == null)
+        {
+            _strikeGraphs = new LiveStrikeGraphs(_form1, _symbol, () => FindForm());
+            Disposed += (s, e) => _strikeGraphs?.Dispose();
+        }
+        return _strikeGraphs;
+    }
+
     private Func<CandleDetailForm?>? _openCandleDetail; // the 1-minute window, while it is open
 
     // A picture of the 1-minute window for the note of a close; null when it is not open (or hidden / minimized).
@@ -2078,9 +2090,6 @@ public class TwoPanelChartsControl : UserControl
             // only while it is open.
             CandleDetailForm? candleDetail = null;
             _openCandleDetail = () => candleDetail is { IsDisposed: false } open ? open : null; // for the notes of a close
-            // "Graph Call" / "Graph Put" of the 1-minute window: their own windows, which live on if that one closes
-            LiveStrikeGraphs? strikeGraphs = null;
-            Disposed += (s, e) => strikeGraphs?.Dispose();
             Action? minutesChanged = null;
             rthPanel.OnCandleDetailRequested += async (bucketStartUtc, priceMin, priceMax, barSpacing, linesJson) =>
             {
@@ -2108,7 +2117,7 @@ public class TwoPanelChartsControl : UserControl
                     // P-Line / .50 / 1.00 and the PnL path, like in the Simulator; the estimate sizes the position with the live settings.
                     window.EnableAnalysisBar(ask => int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0);
                     window.EnableStrikeGraphs((minuteUtc, calls) =>
-                        (strikeGraphs ??= new LiveStrikeGraphs(_form1, _symbol, () => FindForm())).Open(minuteUtc, calls));
+                        StrikeGraphs().Open(minuteUtc, calls));
                     candleDetail = window;
                     minutesChanged = () => window.MarkDirty();
                     rthPanel.OnMinuteCandlesChanged += minutesChanged;
@@ -2268,6 +2277,25 @@ public class TwoPanelChartsControl : UserControl
             if (!dzSzOn) dzSzAutoDisarmTimer.Stop(); // turned off by hand: nothing to count down
         };
 
+        // "Ask/Bid": the next click on a candle of panel 2 opens the Ask+Bid strike graph from that candle's start (green = calls, red = puts),
+        // fed live. Display only.
+        var btnAskBid = new Button { Text = "Ask/Bid", Size = new Size(56, 24) };
+        var askBidArmed = false;
+        btnAskBid.Click += async (s, e) =>
+        {
+            if (rthPanel == null) return;
+            askBidArmed = await rthPanel.SetAskBidPickAsync(!askBidArmed);
+            btnAskBid.BackColor = askBidArmed ? Color.Gold : SystemColors.Control;
+        };
+        if (rthPanel != null)
+            rthPanel.OnAskBidCandlePicked += (bucketUtc, calls) => BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                askBidArmed = false;
+                btnAskBid.BackColor = SystemColors.Control;
+                StrikeGraphs().Open(bucketUtc, calls, askAndBid: true);
+            }));
+
         // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual
         // reminder that a Bollinger exit with volatility is awaited. It shares the page's arrow state with the plain Arrow tool, so each button
         // disarms the other before arming. It does not count for the red/green pair of the wick analysis nor for the options-grid scroll.
@@ -2415,6 +2443,7 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(TextButton);
         toolbarRight.Controls.Add(ArrowButton);
         toolbarRight.Controls.Add(btnDzSz);
+        toolbarRight.Controls.Add(btnAskBid);
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnBbVolArrow);

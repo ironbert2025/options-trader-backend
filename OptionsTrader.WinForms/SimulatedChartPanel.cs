@@ -998,6 +998,11 @@ public class SimulatedChartPanel : Panel
     }
 
     // Double click on a candle of the 15m RTH chart -> the 15-minute bucket's start (UTC); see SimulatorForm.OpenCandleDetail.
+    // The "Ask/Bid" button (same as ChartPanel's).
+    public event Action<DateTime, bool>? OnAskBidCandlePicked;
+    public async Task<bool> SetAskBidPickAsync(bool on) =>
+        _webView.CoreWebView2 != null && await _webView.CoreWebView2.ExecuteScriptAsync($"setAskBidPick({(on ? "true" : "false")});") == "true";
+
     public event Action<DateTime, double?, double?, double?, string?>? OnCandleDetailRequested;
 
     // The user deleted the "open revisit" line (click + Delete) — the Simulator re-arms the opposite direction.
@@ -1223,6 +1228,13 @@ public class SimulatedChartPanel : Panel
             if (type == "open_revisit_deleted")
             {
                 OnOpenRevisitDeleted?.Invoke();
+                return;
+            }
+
+            if (type == "askbid_candle")
+            {
+                if (root.TryGetProperty("time", out var abTime) && abTime.TryGetInt64(out var abSeconds) && root.TryGetProperty("up", out var abUp))
+                    OnAskBidCandlePicked?.Invoke(CandleAggregation.FifteenMinRthBucketStartUtc(ChartPanel.UtcFromFakeEpochSeconds(abSeconds)), abUp.GetBoolean());
                 return;
             }
 

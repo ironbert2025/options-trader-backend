@@ -218,6 +218,11 @@ public class ChartPanel : Panel
     private readonly MinuteCandleStore _minuteStore = new();
 
     // Fired with the 15-minute bucket's start (UTC) when the user double-clicks one of this panel's candles.
+    // The "Ask/Bid" button: armed, the next candle click raises this with the 15m bucket start and whether the candle is green (calls).
+    internal event Action<DateTime, bool>? OnAskBidCandlePicked;
+    public async Task<bool> SetAskBidPickAsync(bool on) =>
+        _webView.CoreWebView2 != null && await _webView.CoreWebView2.ExecuteScriptAsync($"setAskBidPick({(on ? "true" : "false")});") == "true";
+
     internal event Action<DateTime, double?, double?, double?, string?>? OnCandleDetailRequested; // bucket start, price min, price max and bar width (px) of this chart's view
 
     // Fired (on the UI thread) when the 1-minute candles changed — a tick or a bar; the window redraws.
@@ -1749,6 +1754,12 @@ public class ChartPanel : Panel
                 case "open_revisit_deleted":
                     _openRevisit?.AllowOppositeAfterDelete(); // the user removed the line: report a cross the other way
                     break;
+                case "askbid_candle":
+                {
+                    if (root.TryGetProperty("time", out var abTime) && abTime.TryGetInt64(out var abSeconds) && root.TryGetProperty("up", out var abUp))
+                        OnAskBidCandlePicked?.Invoke(CandleAggregation.FifteenMinRthBucketStartUtc(UtcFromFakeEpochSeconds(abSeconds)), abUp.GetBoolean());
+                    break;
+                }
                 case "candle_detail":
                 {
                     if (root.TryGetProperty("time", out var cdTime) && cdTime.TryGetInt64(out var cdSeconds))

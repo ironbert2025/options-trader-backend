@@ -308,15 +308,31 @@ public class SimulatorForm : Form
 
         _pnlDzSz.Controls.Add(btnDzSz);
 
+        // "Ask/Bid": the next click on a 15m candle of panel 2 opens the Ask+Bid strike graph from that candle's start (green = calls, red = puts).
+        var btnAskBid = new Button { Text = "Ask/Bid", Location = new Point(84, 0), Size = new Size(66, 26) };
+        var askBidArmed = false;
+        btnAskBid.Click += async (s, e) =>
+        {
+            askBidArmed = await _rthChart.SetAskBidPickAsync(!askBidArmed);
+            btnAskBid.BackColor = askBidArmed ? Color.Gold : SystemColors.Control;
+        };
+        _rthChart.OnAskBidCandlePicked += (bucketUtc, calls) => BeginInvoke(new Action(() =>
+        {
+            askBidArmed = false;
+            btnAskBid.BackColor = SystemColors.Control;
+            OpenStrikeGraph(bucketUtc, calls, askAndBid: true);
+        }));
+        _pnlDzSz.Controls.Add(btnAskBid);
+
         // "1 Min Chart": the 1-minute candles window of the candle forming at the replay clock (a double click
         // on any candle of panel 2 opens it too).
-        var btnOneMinChart = new Button { Text = "1 Min Chart", Location = new Point(88, 0), Size = new Size(100, 26) };
+        var btnOneMinChart = new Button { Text = "1 Min Chart", Location = new Point(154, 0), Size = new Size(100, 26) };
         btnOneMinChart.Click += (s, e) => { _ = _rthChart.RequestLastCandleDetailAsync(); };
         _pnlDzSz.Controls.Add(btnOneMinChart);
 
         // "P-Line": price-alert line on the 15m RTH chart (panel 2), same tool as the live app's P-Line button. Single-shot: the button lights up while
         // armed and resets when the line is placed. When the simulated spot reaches the line, the event log says so (once per line).
-        var btnPLine = new Button { Text = "P-Line", Location = new Point(192, 0), Size = new Size(60, 26) };
+        var btnPLine = new Button { Text = "P-Line", Location = new Point(258, 0), Size = new Size(60, 26) };
         btnPLine.Click += async (s, e) =>
         {
             var on = await _rthChart.TogglePLineModeAsync();
@@ -2212,7 +2228,9 @@ public class SimulatorForm : Form
     }
     private readonly Dictionary<bool, StrikeGraph> _strikeGraphs = new(); // key: calls
 
-    private void OpenStrikeGraph(DateTime minuteUtc, bool calls)
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls) => OpenStrikeGraph(minuteUtc, calls, askAndBid: false);
+
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls, bool askAndBid)
     {
         try
         {
@@ -2233,6 +2251,7 @@ public class SimulatorForm : Form
                 opened.Show(this);
             }
             _strikeGraphs[calls] = new StrikeGraph { Window = window, FromStep = from, MinuteUtc = minuteUtc, Strikes = strikes };
+            if (askAndBid) window.ShowAskAndBid();
             window.Activate();
             UpdateStrikeGraphs();
         }
@@ -2367,7 +2386,7 @@ public class SimulatorForm : Form
             };
             // P-Line / .50 / 1.00 live in the 1-minute window itself; they need the contracts the position budget buys.
             window.EnableAnalysisBar(ask => int.TryParse(GetSimContractsValue(ask), out var n) ? n : 0);
-            window.EnableStrikeGraphs(OpenStrikeGraph);
+            window.EnableStrikeGraphs((minuteUtc, calls) => OpenStrikeGraph(minuteUtc, calls));
             _candleDetail = window;
             // a trade opened/closed while the window is open gets its rayita too
             Action<decimal, long, bool> onMark = (price, seconds, isClose) => window.AddTrade(price, seconds, isClose);
