@@ -16,6 +16,7 @@ internal sealed class StrikeGraphForm : Form
     private string? _pending;
     private readonly bool _bid;                // this window draws the Bid (the twin of an Ask window)
     private StrikeGraphForm? _bidWindow;       // the Ask window's Bid twin, while open
+    private int? _end;
     private int _openBoth;                     // bumped each time the host wants Ask+Bid switched on
     private (string Title, int Start, IReadOnlyList<StrikeGraphSeries> Series, string? Note)? _data;
 
@@ -87,8 +88,10 @@ internal sealed class StrikeGraphForm : Form
     public void ShowAskAndBid() => _openBoth++;
 
     // startSeconds: the second of the day where the chosen minute begins. note: shown while there is nothing to draw.
-    public void SetData(string title, int startSeconds, IReadOnlyList<StrikeGraphSeries> series, string? note = null)
+    // endSeconds: when given, the graph is of ONE candle: exactly from startSeconds to endSeconds.
+    public void SetData(string title, int startSeconds, IReadOnlyList<StrikeGraphSeries> series, string? note = null, int? endSeconds = null)
     {
+        _end = endSeconds;
         _data = (title, startSeconds, series, note);
         Push();
     }
@@ -102,7 +105,7 @@ internal sealed class StrikeGraphForm : Form
         }
         if (_bid) title = title.Replace("Ask", "Bid");
         Text = title;
-        _bidWindow?.SetData(title, startSeconds, series, note);
+        _bidWindow?.SetData(title, startSeconds, series, note, _end);
         var json = JsonSerializer.Serialize(new
         {
             bid = _bid,
@@ -112,6 +115,7 @@ internal sealed class StrikeGraphForm : Form
             title,
             note,
             start = startSeconds,
+            end = _end,
             series = series.Select(s => new { k = s.Strike.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), p = s.Points })
         });
         _pending = json;

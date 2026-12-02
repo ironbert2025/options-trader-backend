@@ -2293,7 +2293,7 @@ public class TwoPanelChartsControl : UserControl
                 if (IsDisposed) return;
                 askBidArmed = false;
                 btnAskBid.BackColor = SystemColors.Control;
-                StrikeGraphs().Open(bucketUtc, calls, askAndBid: true);
+                StrikeGraphs().Open(bucketUtc, calls, askAndBid: true, spanMinutes: 15);
             }));
 
         // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual

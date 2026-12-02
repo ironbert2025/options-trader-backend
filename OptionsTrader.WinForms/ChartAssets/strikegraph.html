@@ -54,14 +54,15 @@
   function dot(x, y, r, color) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
 
   function view() {
-    const all = data.series.flatMap(s => s.p);
+    // a graph of one candle ("Ask/Bid" button): exactly its minutes, from its start to its end, nothing outside them
+    const all = data.series.flatMap(s => s.p).filter(p => !data.end || p[0] <= data.end);
     if (!all.length) return null;
     const x1 = Math.max(...all.map(p => p[0]));
     let x0 = data.start || Math.min(...all.map(p => p[0]));
-    x0 = Math.min(x0, ...all.map(p => p[0]));
-    if (onlyLast) x0 = Math.max(x0, x1 - 15 * 60);
-    const end = Math.max(x1, x0 + MIN_SPAN); // a fixed minimum span: the points stay close together and several minutes fit on screen; longer runs compress
-    const series = data.series.map((s, i) => ({ k: s.k, c: COLORS[i % COLORS.length], p: s.p.filter(p => p[0] >= x0) }));
+    if (!data.end) x0 = Math.min(x0, ...all.map(p => p[0]));
+    if (onlyLast && !data.end) x0 = Math.max(x0, x1 - 15 * 60);
+    const end = data.end ? data.end : Math.max(x1, x0 + MIN_SPAN); // a fixed minimum span: the points stay close together and several minutes fit on screen; longer runs compress
+    const series = data.series.map((s, i) => ({ k: s.k, c: COLORS[i % COLORS.length], p: s.p.filter(p => p[0] >= x0 && (!data.end || p[0] <= data.end)) }));
     const shown = series.filter(s => solo === null || s.k === solo);
     const asks = shown.flatMap(s => s.p.flatMap(p => both ? [p[1], p[2]] : [p[F]]));
     if (!asks.length) return null;

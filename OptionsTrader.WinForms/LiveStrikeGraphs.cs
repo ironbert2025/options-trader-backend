@@ -17,6 +17,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         public required List<StrikeGraphSeries> Series;
         public List<OptionQuoteDto>? LastChain;   // the chain already added (a grid redraw of the same one is not a new reading)
         public decimal LastSeconds = -1;
+        public int? EndSeconds;                   // a one-candle graph stops here
     }
 
     private readonly Form1 _form1;
@@ -33,7 +34,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         _form1.OnQuotesUpdatedEvent += OnQuotes;
     }
 
-    public void Open(DateTime minuteUtc, bool calls, bool askAndBid = false)
+    public void Open(DateTime minuteUtc, bool calls, bool askAndBid = false, int? spanMinutes = null)
     {
         if (_disposed) return;
         try
@@ -64,11 +65,13 @@ internal sealed class LiveStrikeGraphs : IDisposable
             var graph = new Graph
             {
                 Window = window, MinuteUtc = minuteUtc, Expiration = expiration,
-                Series = strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList()
+                Series = strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList(),
+                EndSeconds = spanMinutes is { } span ? (int)TimeZoneInfo.ConvertTimeFromUtc(minuteUtc, Eastern).TimeOfDay.TotalSeconds + span * 60 : null
             };
             foreach (var (time, strike, bid, ask) in OptionChainHistory.GetSeries(_symbol, expiration, calls, minuteUtc, strikes))
             {
                 var seconds = SecondsEastern(time);
+                if (graph.EndSeconds is { } last && seconds > last) continue;
                 graph.Series.First(s => s.Strike == strike).Points.Add(new[] { seconds, bid, ask });
                 graph.LastSeconds = Math.Max(graph.LastSeconds, seconds);
             }
@@ -102,7 +105,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         if (ReferenceEquals(chain, graph.LastChain) || chain[0].ExpirationDate != graph.Expiration) return false;
         graph.LastChain = chain;
         var seconds = SecondsEastern(DateTime.UtcNow);
-        if (seconds <= graph.LastSeconds) return false;
+        if (seconds <= graph.LastSeconds || (graph.EndSeconds is { } end && seconds > end)) return false;
         var side = calls ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
         var added = false;
         foreach (var s in graph.Series)
@@ -120,7 +123,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
     {
         var start = TimeZoneInfo.ConvertTimeFromUtc(graph.MinuteUtc, Eastern);
         var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {start:yyyy-MM-dd}";
-        graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, graph.Series, note);
+        graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, graph.Series, note, graph.EndSeconds);
     }
 
     private static decimal SecondsEastern(DateTime utc) => (int)TimeZoneInfo.ConvertTimeFromUtc(utc, Eastern).TimeOfDay.TotalSeconds;

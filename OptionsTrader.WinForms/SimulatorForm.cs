@@ -320,7 +320,7 @@ public class SimulatorForm : Form
         {
             askBidArmed = false;
             btnAskBid.BackColor = SystemColors.Control;
-            OpenStrikeGraph(bucketUtc, calls, askAndBid: true);
+            OpenStrikeGraph(bucketUtc, calls, askAndBid: true, spanMinutes: 15);
         }));
         _pnlDzSz.Controls.Add(btnAskBid);
 
@@ -2225,12 +2225,13 @@ public class SimulatorForm : Form
         public required DateTime MinuteUtc;
         public required List<decimal> Strikes;        // fixed for the life of the graph
         public int ShownStep = -2;
+        public int? SpanMinutes;                      // a one-candle graph (the "Ask/Bid" button)
     }
     private readonly Dictionary<bool, StrikeGraph> _strikeGraphs = new(); // key: calls
 
     private void OpenStrikeGraph(DateTime minuteUtc, bool calls) => OpenStrikeGraph(minuteUtc, calls, askAndBid: false);
 
-    private void OpenStrikeGraph(DateTime minuteUtc, bool calls, bool askAndBid)
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls, bool askAndBid, int? spanMinutes = null)
     {
         try
         {
@@ -2250,7 +2251,7 @@ public class SimulatorForm : Form
                 };
                 opened.Show(this);
             }
-            _strikeGraphs[calls] = new StrikeGraph { Window = window, FromStep = from, MinuteUtc = minuteUtc, Strikes = strikes };
+            _strikeGraphs[calls] = new StrikeGraph { Window = window, FromStep = from, MinuteUtc = minuteUtc, Strikes = strikes, SpanMinutes = spanMinutes };
             if (askAndBid) window.ShowAskAndBid();
             window.Activate();
             UpdateStrikeGraphs();
@@ -2272,6 +2273,7 @@ public class SimulatorForm : Form
                 for (var i = graph.FromStep; i <= _currentIndex && i < _steps.Count; i++)
                 {
                     var step = _steps[i];
+                    if (graph.SpanMinutes is { } span && step.Time > graph.MinuteUtc.AddMinutes(span)) break; // a one-candle graph ends with its candle
                     // a step that only repeats the previous reading (a recording gap filled by the loader) is not a new point
                     if (ReferenceEquals(step.Quotes, previous)) continue;
                     previous = step.Quotes;
@@ -2285,7 +2287,8 @@ public class SimulatorForm : Form
                 var start = EasternTime(graph.MinuteUtc);
                 var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {_simDate:yyyy-MM-dd} (Simulator)";
                 graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, series,
-                    _currentIndex < graph.FromStep ? "El replay está antes del minuto elegido" : null);
+                    _currentIndex < graph.FromStep ? "El replay está antes del minuto elegido" : null,
+                    graph.SpanMinutes is { } spanMin ? (int)start.TimeOfDay.TotalSeconds + spanMin * 60 : null);
             }
             catch { /* display only — never disturb the playback */ }
         }
