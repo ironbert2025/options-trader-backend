@@ -4643,12 +4643,14 @@
       const diff = days[k].open - days[k - 1].close;
       if (diff === 0) continue;
       const up = diff > 0;
-      if (up === crossUp) {
-        saltoLabelPrimitive._label = {
-          time: days[k - 1].lastTime, price: days[k - 1].close,
-          text: `1er Salto ${up ? '▲' : '▼'} Diff=${Math.abs(diff).toFixed(2)}`,
-        };
-      }
+      // DISABLED (user request): the "1er Salto ▲/▼ Diff=..." label is no longer drawn on panel 1. The Salto detection
+      // below (reportSaltoSetup) is kept because the 15m panel's "Salto en Efecto" depends on it.
+      // if (up === crossUp) {
+      //   saltoLabelPrimitive._label = {
+      //     time: days[k - 1].lastTime, price: days[k - 1].close,
+      //     text: `1er Salto ${up ? '▲' : '▼'} Diff=${Math.abs(diff).toFixed(2)}`,
+      //   };
+      // }
       break; // only the FIRST Salto after the cross counts, matching direction or not
     }
     const saltoDays = [];
