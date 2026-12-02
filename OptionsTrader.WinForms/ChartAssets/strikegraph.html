@@ -28,7 +28,7 @@
 
   let F = 2; // the value drawn in a reading [seconds, bid, ask]: 2 = Ask, 1 = Bid
   let both = false;  // Ask+Bid: the Bid too, in a lighter tone of the strike's color (Ask window only)
-  let solo = null;   // a click on a strike of the legend shows it alone (the scale zooms on it); again shows them all
+  const hidden = new Set(); // a click on a strike of the legend hides / shows its dots (the scale follows the strikes shown); the last one shown stays
   let openedBoth = 0; // the last "open with Ask+Bid" request applied
   let legend = [];   // [{ k, x0, x1 }] of the drawn legend, for that click
   // the same color mixed with white
@@ -41,7 +41,7 @@
     else if (d.openBoth && d.openBoth !== openedBoth) { openedBoth = d.openBoth; both = true; }
     bothBtn.classList.toggle('on', both);
     bothBtn.style.display = d.bid ? 'none' : '';
-    if (solo !== null && !d.series.some(s => s.k === solo)) solo = null; // a new graph with other strikes
+    [...hidden].forEach(k => { if (!d.series.some(s => s.k === k)) hidden.delete(k); }); // a new graph with other strikes
     draw();
   }
   bidBtn.onclick = () => window.chrome && window.chrome.webview && window.chrome.webview.postMessage('bid');
@@ -50,7 +50,10 @@
   bothBtn.onclick = () => { both = !both; bothBtn.classList.toggle('on', both); draw(); };
   c.onclick = e => {
     const hit = e.clientY >= 8 && e.clientY <= 28 && legend.find(l => e.clientX >= l.x0 && e.clientX <= l.x1);
-    if (hit) { solo = solo === hit.k ? null : hit.k; draw(); }
+    if (!hit) return;
+    if (hidden.has(hit.k)) hidden.delete(hit.k);
+    else if (legend.length - hidden.size > 1) hidden.add(hit.k);
+    draw();
   };
   lastBtn.onclick = () => { onlyLast = !onlyLast; lastBtn.classList.toggle('on', onlyLast); draw(); };
 
@@ -66,7 +69,7 @@
     if (onlyLast && !data.end) x0 = Math.max(x0, x1 - 15 * 60);
     const end = data.end ? data.end : Math.max(x1, x0 + MIN_SPAN); // a fixed minimum span: the points stay close together and several minutes fit on screen; longer runs compress
     const series = data.series.map((s, i) => ({ k: s.k, c: COLORS[i % COLORS.length], p: s.p.filter(p => p[0] >= x0 && (!data.end || p[0] <= data.end)) }));
-    const shown = series.filter(s => solo === null || s.k === solo);
+    const shown = series.filter(s => !hidden.has(s.k));
     const asks = shown.flatMap(s => s.p.flatMap(p => both ? [p[1], p[2]] : [p[F]]));
     if (!asks.length) return null;
     const lo = Math.min(...asks), hi = Math.max(...asks), m = Math.max((hi - lo) * .1, both ? .005 : .03); // Ask+Bid: tight, so the spread shows
@@ -97,7 +100,7 @@
     legend = [];
     v.all.forEach(s => {
       const t = '● ' + s.k, w = g.measureText(t).width;
-      g.fillStyle = solo === null || solo === s.k ? s.c : '#555a66'; g.fillText(t, lx, 18);
+      g.fillStyle = hidden.has(s.k) ? '#555a66' : s.c; g.fillText(t, lx, 18);
       legend.push({ k: s.k, x0: lx - 4, x1: lx + w + 4 }); lx += w + 16;
     });
     if (both) { g.fillStyle = '#9598a1'; g.fillText('color fuerte = Ask · claro = Bid', lx, 18); }
