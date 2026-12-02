@@ -2281,7 +2281,7 @@ public class SimulatorForm : Form
                     foreach (var s in series)
                     {
                         var q = step.Quotes.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == s.Strike);
-                        if (q != null && q.Ask > 0m) s.Points.Add(new[] { seconds, q.Bid, q.Ask });
+                        if (q != null && q.Ask > 0m) s.Points.Add(new[] { seconds, q.Bid, q.Ask, step.UnderlyingPrice > 0m ? step.UnderlyingPrice : q.SpotPrice });
                     }
                 }
                 var start = EasternTime(graph.MinuteUtc);

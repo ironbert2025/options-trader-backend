@@ -75,11 +75,11 @@ internal sealed class LiveStrikeGraphs : IDisposable
                 Frozen = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(minuteUtc, Eastern)) < DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, Eastern)),
                 EndSeconds = spanMinutes is { } span ? (int)TimeZoneInfo.ConvertTimeFromUtc(minuteUtc, Eastern).TimeOfDay.TotalSeconds + span * 60 : null
             };
-            foreach (var (time, strike, bid, ask) in OptionChainHistory.GetSeries(_symbol, expiration, calls, minuteUtc, strikes))
+            foreach (var (time, strike, bid, ask, spot) in OptionChainHistory.GetSeries(_symbol, expiration, calls, minuteUtc, strikes))
             {
                 var seconds = SecondsEastern(time);
                 if (graph.EndSeconds is { } last && seconds > last) continue;
-                graph.Series.First(s => s.Strike == strike).Points.Add(new[] { seconds, bid, ask });
+                graph.Series.First(s => s.Strike == strike).Points.Add(new[] { seconds, bid, ask, spot });
                 graph.LastSeconds = Math.Max(graph.LastSeconds, seconds);
             }
             _graphs[calls] = graph;
@@ -132,7 +132,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         {
             var q = chain.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == s.Strike);
             if (q == null || q.Ask <= 0m) continue;
-            s.Points.Add(new[] { seconds, q.Bid, q.Ask });
+            s.Points.Add(new[] { seconds, q.Bid, q.Ask, q.SpotPrice });
             added = true;
         }
         if (added) graph.LastSeconds = seconds;
