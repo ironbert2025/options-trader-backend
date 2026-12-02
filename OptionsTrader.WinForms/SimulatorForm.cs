@@ -2225,6 +2225,7 @@ public class SimulatorForm : Form
         public required DateTime MinuteUtc;
         public required List<decimal> Strikes;        // fixed for the life of the graph
         public int ShownStep = -2;
+        public string MarksSignature = string.Empty;
         public int? SpanMinutes;                      // a one-candle graph (the "Ask/Bid" button)
     }
     private readonly Dictionary<bool, StrikeGraph> _strikeGraphs = new(); // key: calls
@@ -2259,14 +2260,37 @@ public class SimulatorForm : Form
         catch (Exception ex) { LogSimEvent($"[Graph] No se pudo abrir el gráfico: {ex.Message}"); }
     }
 
+    // The trades of the simulator's grid (open or closed), as seconds of the Eastern day, for the white circles.
+    private List<GraphTradeMark> SimTradeMarks()
+    {
+        var marks = new List<GraphTradeMark>();
+        foreach (DataGridViewRow row in _dgvTrades.Rows)
+        {
+            try
+            {
+                var type = row.Cells["colSimType"].Value?.ToString();
+                if (type == null || !TimeSpan.TryParse(row.Cells["colSimTime"].Value?.ToString(), out var entry)
+                    || !decimal.TryParse(row.Cells["colSimStrike"].Value?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var strike)) continue;
+                int? exitSec = TimeSpan.TryParse(row.Cells["colSimExitTime"].Value?.ToString(), out var exit) && exit >= entry ? (int)exit.TotalSeconds : null;
+                marks.Add(new GraphTradeMark(string.Equals(type, "CALL", StringComparison.OrdinalIgnoreCase), strike, (int)entry.TotalSeconds, exitSec));
+            }
+            catch { /* a row that cannot be read is left out */ }
+        }
+        return marks;
+    }
+
     private void UpdateStrikeGraphs()
     {
+        var allMarks = _strikeGraphs.Count > 0 ? SimTradeMarks() : new List<GraphTradeMark>();
         foreach (var (calls, graph) in _strikeGraphs.ToList())
         {
             try
             {
-                if (graph.Window.IsDisposed || graph.ShownStep == _currentIndex) continue;
+                var marks = allMarks.Where(m => m.Calls == calls && graph.Strikes.Contains(m.Strike)).ToList();
+                var signature = string.Join("|", marks.Select(m => $"{m.Strike}:{m.EntrySec}:{m.ExitSec}"));
+                if (graph.Window.IsDisposed || (graph.ShownStep == _currentIndex && graph.MarksSignature == signature)) continue;
                 graph.ShownStep = _currentIndex;
+                graph.MarksSignature = signature;
                 var side = calls ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
                 var series = graph.Strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList();
                 List<OptionQuoteDto>? previous = null;
@@ -2288,7 +2312,7 @@ public class SimulatorForm : Form
                 var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {_simDate:yyyy-MM-dd} (Simulator)";
                 graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, series,
                     _currentIndex < graph.FromStep ? "El replay está antes del minuto elegido" : null,
-                    graph.SpanMinutes is { } spanMin ? (int)start.TimeOfDay.TotalSeconds + spanMin * 60 : null);
+                    graph.SpanMinutes is { } spanMin ? (int)start.TimeOfDay.TotalSeconds + spanMin * 60 : null, marks);
             }
             catch { /* display only — never disturb the playback */ }
         }
@@ -2737,6 +2761,7 @@ public class SimulatorForm : Form
             var mainTrade = _openSimTrades.Last(t => t.Row == gridRow);
             _ = StartSimPracticeNoteAsync(step, mainTrade, range, ask);
         }
+        UpdateStrikeGraphs(); // the new trade's white circle
     }
 
     // ---- The Ask click's practice note (same note as the live Charts tab, in its own "_Sim_Practice.md"): at the click the heading, the Open
@@ -3039,6 +3064,7 @@ public class SimulatorForm : Form
         LogSimEvent($"{nowStr} PnL: {pnl:F2}  PnL_Percent: {pnlPct:F1}");
         LogSimEvent($"{nowStr} Duration: {duration:hh\\:mm\\:ss}");
         if (SimPracticeOf(row) is { } practice) practice.Exits[row] = (exitPrice, closeSpot, step.Time, closeType);
+        UpdateStrikeGraphs(); // its exit circle
     }
 
     // Same rule as Form1's SetMoneyness: CALL is ITM once spot > strike, PUT once spot < strike.

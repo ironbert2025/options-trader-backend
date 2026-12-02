@@ -3472,6 +3472,35 @@ public partial class Form1 : Form
 
     // Records an opened position in the Trades grid + backend API + local persistence + entry screenshot.
     // Shared by simulated trades and real (broker) trades. Returns the API trade id and the new grid row.
+    // The trades of the grid (Demo, Real and Simulation; open or closed) of this symbol, for the strike graphs: entry and exit as seconds of the
+    // Eastern day. A Refuerzo's combined result row is left out (its two legs are there).
+    internal List<GraphTradeMark> GetTradeMarks(string symbol)
+    {
+        var marks = new List<GraphTradeMark>();
+        if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return marks;
+        var eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+        foreach (DataGridViewRow row in dgvTrades.Rows)
+        {
+            try
+            {
+                if (row.Tag is not TradeRowTag tag || tag.IsReinforcementResult) continue;
+                var type = row.Cells["colTradeType"].Value?.ToString();
+                if (!decimal.TryParse(row.Cells["colTradeStrike"].Value?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var strike)) continue;
+                var entryEt = TimeZoneInfo.ConvertTime(tag.EntryTime, eastern);
+                int? exitSec = null;
+                if (TimeSpan.TryParse(row.Cells["colTradeExitTime"].Value?.ToString(), out var exitClock))
+                {
+                    var exitLocal = tag.EntryTime.Date + exitClock;
+                    if (exitLocal >= tag.EntryTime) exitSec = (int)TimeZoneInfo.ConvertTime(exitLocal, eastern).TimeOfDay.TotalSeconds;
+                }
+                marks.Add(new GraphTradeMark(string.Equals(type, "CALL", StringComparison.OrdinalIgnoreCase), strike, (int)entryEt.TimeOfDay.TotalSeconds, exitSec,
+                    tag.ExpirationDate == default ? null : tag.ExpirationDate));
+            }
+            catch { /* a row that cannot be read is left out */ }
+        }
+        return marks;
+    }
+
     // Open projection table and pretend trades of a trade's note; nothing when the Charts tab is not on this symbol. Never throws.
     private (string? ProjectionMd, List<PretendTrade>? Trades) BuildNoteOpenInfo(string symbol, string rowType, string strike, decimal bid, decimal ask,
         string contracts, DateTime entryTime)

@@ -82,6 +82,22 @@
     g.textBaseline = 'middle'; g.textAlign = 'left';
     const v = view();
     if (!v) { g.font = '13px Segoe UI'; g.fillStyle = '#9598a1'; g.fillText(data.note || 'Sin datos todavía', 10, 18); tip.style.display = 'none'; return; }
+    const marks = (data.trades || []).filter(t => v.series.some(s => s.k === t.k));
+    // the trades of the strikes shown: a white circle at the entry (its Ask) and at the exit (its Bid when both are drawn), with the time;
+    // the exit also says how long the trade lasted
+    const tmark = (t, sec, bidSide, label, label2) => {
+      const s = v.series.find(r => r.k === t.k);
+      if (!s || !s.p.length || sec < v.x0 || sec > v.x1) return;
+      let best = s.p[0];
+      s.p.forEach(p => { if (Math.abs(p[0] - sec) < Math.abs(best[0] - sec)) best = p; });
+      const x = X(best[0]), y = Y(best[bidSide ? 1 : F]);
+      g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 6, 0, 7); g.stroke(); g.lineWidth = 1;
+      g.font = '11px Segoe UI'; g.fillStyle = '#ffffff'; g.textAlign = 'left';
+      const w = Math.max(g.measureText(label).width, label2 ? g.measureText(label2).width : 0);
+      const lx = Math.min(x + 9, W - R - w - 2), ly = Math.max(T + 8, Math.min(y - 9, H - B - 14));
+      g.fillText(label, lx, ly); if (label2) g.fillText(label2, lx, ly + 12);
+    };
+    const dur = s => { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), q = s % 60, two = n => String(n).padStart(2, '0'); return (h ? h + ':' : '') + two(m) + ':' + two(q); };
     const spots = showSpot ? v.series.flatMap(s => s.p).filter(p => p[3] > 0).sort((p, q) => p[0] - q[0]) : [];
     R = spots.length ? 62 : 16;
     const X = s => L + (s - v.x0) / (v.x1 - v.x0) * (W - L - R);
@@ -120,6 +136,10 @@
     // only the dots: the value of a reading is in the mouse box
     if (both) v.series.forEach(s => { const lc = light(s.c); s.p.forEach(p => dot(X(p[0]), Y(p[1]), 1.2, lc)); });
     v.series.forEach(s => s.p.forEach(p => dot(X(p[0]), Y(p[F]), 1.2, s.c)));
+    marks.forEach(t => {
+      tmark(t, t.e, false, 'E ' + hms(t.e));
+      if (t.x != null) tmark(t, t.x, both || F === 1, 'S ' + hms(t.x), 'd=' + dur(t.x - t.e));
+    });
     // mouse: the reading nearest to the cursor
     if (mouse) {
       const base = v.series.find(s => s.p.length);

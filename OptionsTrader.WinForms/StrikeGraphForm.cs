@@ -3,6 +3,9 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace OptionsTrader.WinForms;
 
+// A trade on a strike of the graph (any kind: Demo, Real, Simulation, a practice): entry and exit as seconds of the Eastern day; no exit = open.
+internal sealed record GraphTradeMark(bool Calls, decimal Strike, int EntrySec, int? ExitSec, DateOnly? Expiration = null);
+
 // One strike of the graph: its readings as [seconds of the day (Eastern), bid, ask].
 internal sealed record StrikeGraphSeries(decimal Strike, List<decimal[]> Points);
 
@@ -17,6 +20,7 @@ internal sealed class StrikeGraphForm : Form
     private readonly bool _bid;                // this window draws the Bid (the twin of an Ask window)
     private StrikeGraphForm? _bidWindow;       // the Ask window's Bid twin, while open
     private int? _end;
+    private IReadOnlyList<GraphTradeMark>? _trades;
     private int _openBoth;                     // bumped each time the host wants Ask+Bid switched on
     private (string Title, int Start, IReadOnlyList<StrikeGraphSeries> Series, string? Note)? _data;
 
@@ -89,9 +93,11 @@ internal sealed class StrikeGraphForm : Form
 
     // startSeconds: the second of the day where the chosen minute begins. note: shown while there is nothing to draw.
     // endSeconds: when given, the graph is of ONE candle: exactly from startSeconds to endSeconds.
-    public void SetData(string title, int startSeconds, IReadOnlyList<StrikeGraphSeries> series, string? note = null, int? endSeconds = null)
+    public void SetData(string title, int startSeconds, IReadOnlyList<StrikeGraphSeries> series, string? note = null, int? endSeconds = null,
+        IReadOnlyList<GraphTradeMark>? trades = null)
     {
         _end = endSeconds;
+        _trades = trades;
         _data = (title, startSeconds, series, note);
         Push();
     }
@@ -105,7 +111,7 @@ internal sealed class StrikeGraphForm : Form
         }
         if (_bid) title = title.Replace("Ask", "Bid");
         Text = title;
-        _bidWindow?.SetData(title, startSeconds, series, note, _end);
+        _bidWindow?.SetData(title, startSeconds, series, note, _end, _trades);
         var json = JsonSerializer.Serialize(new
         {
             bid = _bid,
@@ -116,6 +122,7 @@ internal sealed class StrikeGraphForm : Form
             note,
             start = startSeconds,
             end = _end,
+            trades = _trades?.Select(t => new { k = t.Strike.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), e = t.EntrySec, x = t.ExitSec }),
             series = series.Select(s => new { k = s.Strike.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), p = s.Points })
         });
         _pending = json;

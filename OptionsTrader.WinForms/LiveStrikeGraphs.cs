@@ -19,20 +19,47 @@ internal sealed class LiveStrikeGraphs : IDisposable
         public decimal LastSeconds = -1;
         public int? EndSeconds;                   // a one-candle graph stops here
         public bool Frozen;                       // a candle of a past day: only the saved readings, nothing live
+        public string MarksSignature = string.Empty;
     }
 
     private readonly Form1 _form1;
     private readonly string _symbol;
     private readonly Func<Form?> _owner;
+    private readonly Func<List<GraphTradeMark>>? _marks;   // every trade of the symbol (any type), for the white circles
     private readonly Dictionary<bool, Graph> _graphs = new(); // key: calls
     private bool _disposed;
 
-    public LiveStrikeGraphs(Form1 form1, string symbol, Func<Form?> owner)
+    public LiveStrikeGraphs(Form1 form1, string symbol, Func<Form?> owner, Func<List<GraphTradeMark>>? marks = null)
     {
         _form1 = form1;
         _symbol = symbol;
         _owner = owner;
+        _marks = marks;
         _form1.OnQuotesUpdatedEvent += OnQuotes;
+        _form1.OnTradesUpdatedEvent += OnTrades;
+    }
+
+    // A trade opened / closed / refreshed: the circles follow at once (only redrawn when they changed).
+    private void OnTrades(string symbol) => RefreshMarks();
+
+    public void RefreshMarks()
+    {
+        if (_disposed || _graphs.Count == 0) return;
+        try
+        {
+            foreach (var (calls, graph) in _graphs.ToList())
+                if (!graph.Window.IsDisposed && MarksFor(graph, calls).Signature != graph.MarksSignature) Show(graph, calls, null);
+        }
+        catch { /* display only */ }
+    }
+
+    // The trades on the strikes of this graph (same side, same expiration), and a signature to know whether they changed.
+    private (List<GraphTradeMark> Marks, string Signature) MarksFor(Graph graph, bool calls)
+    {
+        var marks = (_marks?.Invoke() ?? new List<GraphTradeMark>())
+            .Where(m => m.Calls == calls && graph.Series.Any(s => s.Strike == m.Strike) && (m.Expiration == null || m.Expiration == graph.Expiration))
+            .ToList();
+        return (marks, string.Join("|", marks.Select(m => $"{m.Strike}:{m.EntrySec}:{m.ExitSec}")));
     }
 
     public void Open(DateTime minuteUtc, bool calls, bool askAndBid = false, int? spanMinutes = null)
@@ -143,7 +170,9 @@ internal sealed class LiveStrikeGraphs : IDisposable
     {
         var start = TimeZoneInfo.ConvertTimeFromUtc(graph.MinuteUtc, Eastern);
         var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {start:yyyy-MM-dd}";
-        graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, graph.Series, note, graph.EndSeconds);
+        var (marks, signature) = MarksFor(graph, calls);
+        graph.MarksSignature = signature;
+        graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, graph.Series, note, graph.EndSeconds, marks);
     }
 
     private static decimal SecondsEastern(DateTime utc) => (int)TimeZoneInfo.ConvertTimeFromUtc(utc, Eastern).TimeOfDay.TotalSeconds;
@@ -153,6 +182,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         if (_disposed) return;
         _disposed = true;
         _form1.OnQuotesUpdatedEvent -= OnQuotes;
+        _form1.OnTradesUpdatedEvent -= OnTrades;
         foreach (var graph in _graphs.Values.ToList())
             if (!graph.Window.IsDisposed) graph.Window.Close();
         _graphs.Clear();

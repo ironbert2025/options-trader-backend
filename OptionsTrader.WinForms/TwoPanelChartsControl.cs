@@ -690,6 +690,7 @@ public class TwoPanelChartsControl : UserControl
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
         public DateTime OpenedUtc { get; init; } = DateTime.UtcNow; // the first click, for the Duration written at the Close
+        public List<PracticeMark> Marks { get; } = new();           // its trades on the strike graphs
         public List<PretendTrade> Trades { get; init; } = new(); // the pretend trades (memory only): the strikes between the ATM and the clicked one + the clicked one
         public decimal? CurrentBid, CurrentPct, MinPct, MaxPct; // live: refreshed with every options-grid update
     }
@@ -722,10 +723,21 @@ public class TwoPanelChartsControl : UserControl
     {
         if (_strikeGraphs == null)
         {
-            _strikeGraphs = new LiveStrikeGraphs(_form1, _symbol, () => FindForm());
+            _strikeGraphs = new LiveStrikeGraphs(_form1, _symbol, () => FindForm(), TradeMarksForGraphs);
             Disposed += (s, e) => _strikeGraphs?.Dispose();
         }
         return _strikeGraphs;
+    }
+
+    // The trades the strike graphs mark: those of the trades grid plus the practices (a click on an Ask), also the finished ones of the day.
+    private sealed class PracticeMark { public bool Calls; public decimal Strike; public int EntrySec; public int? ExitSec; }
+    private readonly List<PracticeMark> _practiceMarks = new();
+
+    private List<GraphTradeMark> TradeMarksForGraphs()
+    {
+        var marks = _form1.GetTradeMarks(_symbol);
+        marks.AddRange(_practiceMarks.Select(m => new GraphTradeMark(m.Calls, m.Strike, m.EntrySec, m.ExitSec)));
+        return marks;
     }
 
     private Func<CandleDetailForm?>? _openCandleDetail; // the 1-minute window, while it is open
@@ -1031,6 +1043,13 @@ public class TwoPanelChartsControl : UserControl
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
                 _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
                 var projection = PracticeProjectionTable(type, strike); // here, before any await: same chain snapshot as the clicked row and the pretend trades
+                foreach (var pt in _practice.Trades)
+                {
+                    var mark = new PracticeMark { Calls = type == "CALL", Strike = pt.Strike, EntrySec = (int)nowEt.TimeOfDay.TotalSeconds };
+                    _practice.Marks.Add(mark);
+                    _practiceMarks.Add(mark);
+                }
+                _strikeGraphs?.RefreshMarks();
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
@@ -1063,6 +1082,8 @@ public class TwoPanelChartsControl : UserControl
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
         _practice = null;
+        foreach (var mark in p.Marks) mark.ExitSec ??= (int)nowEt.TimeOfDay.TotalSeconds;
+        _strikeGraphs?.RefreshMarks();
         HidePracticeTip();
         UpdatePracticeTrades(p);
         foreach (var t in p.Trades.Where(x => x.IsClicked)) t.ApplyBid(bid); // the clicked trade closes at the Bid that was seen
