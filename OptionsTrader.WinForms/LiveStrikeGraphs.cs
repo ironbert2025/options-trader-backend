@@ -18,6 +18,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         public List<OptionQuoteDto>? LastChain;   // the chain already added (a grid redraw of the same one is not a new reading)
         public decimal LastSeconds = -1;
         public int? EndSeconds;                   // a one-candle graph stops here
+        public bool Frozen;                       // a candle of a past day: only the saved readings, nothing live
     }
 
     private readonly Form1 _form1;
@@ -71,6 +72,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
             {
                 Window = window, MinuteUtc = minuteUtc, Expiration = expiration,
                 Series = strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList(),
+                Frozen = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(minuteUtc, Eastern)) < DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, Eastern)),
                 EndSeconds = spanMinutes is { } span ? (int)TimeZoneInfo.ConvertTimeFromUtc(minuteUtc, Eastern).TimeOfDay.TotalSeconds + span * 60 : null
             };
             foreach (var (time, strike, bid, ask) in OptionChainHistory.GetSeries(_symbol, expiration, calls, minuteUtc, strikes))
@@ -120,7 +122,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
     // One reading from a new chain of the graph's expiration; false when it is not new.
     private static bool Append(Graph graph, bool calls, List<OptionQuoteDto> chain)
     {
-        if (ReferenceEquals(chain, graph.LastChain) || chain[0].ExpirationDate != graph.Expiration) return false;
+        if (graph.Frozen || ReferenceEquals(chain, graph.LastChain) || chain[0].ExpirationDate != graph.Expiration) return false;
         graph.LastChain = chain;
         var seconds = SecondsEastern(DateTime.UtcNow);
         if (seconds <= graph.LastSeconds || (graph.EndSeconds is { } end && seconds > end)) return false;

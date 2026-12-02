@@ -47,6 +47,17 @@ internal static class OptionChainHistory
 {
     private const string Folder = @"C:\OptionsData\Trades\Iv";
 
+    // The file of that day. The expiration asked for is today's setting; a past day was recorded with the expiration it had then, so when
+    // that exact file is not there the day's nearest-expiration one is taken (the Simulator picks the same way).
+    private static string? FindFile(string symbol, bool calls, DateOnly day, DateOnly expiration)
+    {
+        var side = calls ? "Call" : "Put";
+        var exact = Path.Combine(Folder, $"{symbol}_{side}_{day:yyyyMMdd}_{expiration:yyyyMMdd}.csv");
+        if (File.Exists(exact)) return exact;
+        try { return Directory.EnumerateFiles(Folder, $"{symbol}_{side}_{day:yyyyMMdd}_*.csv").OrderBy(f => f).FirstOrDefault(); }
+        catch (IOException) { return null; }
+    }
+
     // Every saved reading of those strikes from the chosen minute on: it starts at the last poll at or before the end of that minute (or the
     // first one after it when there is none). Times come back as UTC. Empty when there is no file.
     public static List<(DateTime TimeUtc, decimal Strike, decimal Bid, decimal Ask)> GetSeries(string symbol, DateOnly expiration, bool calls,
@@ -55,8 +66,8 @@ internal static class OptionChainHistory
         var result = new List<(DateTime, decimal, decimal, decimal)>();
         var startLocal = TimeZoneInfo.ConvertTimeFromUtc(minuteStartUtc, TimeZoneInfo.Local);
         var day = DateOnly.FromDateTime(startLocal);
-        var path = Path.Combine(Folder, $"{symbol}_{(calls ? "Call" : "Put")}_{day:yyyyMMdd}_{expiration:yyyyMMdd}.csv");
-        if (strikes.Count == 0 || !File.Exists(path)) return result;
+        var path = FindFile(symbol, calls, day, expiration);
+        if (strikes.Count == 0 || path == null) return result;
         var minuteEnd = startLocal.TimeOfDay + TimeSpan.FromSeconds(59);
         var lowerBound = startLocal.TimeOfDay - TimeSpan.FromMinutes(2);
         var rows = new List<(TimeSpan Time, decimal Strike, decimal Bid, decimal Ask)>();
@@ -90,8 +101,8 @@ internal static class OptionChainHistory
     {
         var startLocal = TimeZoneInfo.ConvertTimeFromUtc(minuteStartUtc, TimeZoneInfo.Local);
         var day = DateOnly.FromDateTime(startLocal);
-        var path = Path.Combine(Folder, $"{symbol}_{(calls ? "Call" : "Put")}_{day:yyyyMMdd}_{expiration:yyyyMMdd}.csv");
-        if (!File.Exists(path)) return new StrikeQuoteResult(Array.Empty<StrikeQuote>(), "sin datos de opciones guardados (CSV)");
+        var path = FindFile(symbol, calls, day, expiration);
+        if (path == null) return new StrikeQuoteResult(Array.Empty<StrikeQuote>(), "sin datos de opciones guardados (CSV)");
 
         var cutoff = startLocal.TimeOfDay + TimeSpan.FromSeconds(59);
         var lowerBound = startLocal.TimeOfDay - TimeSpan.FromMinutes(2); // a poll older than this is not "that minute's" data
