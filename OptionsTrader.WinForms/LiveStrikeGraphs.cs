@@ -40,14 +40,19 @@ internal sealed class LiveStrikeGraphs : IDisposable
         try
         {
             var chain = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
-            if (chain == null || chain.Count == 0) return;
-            var expiration = chain[0].ExpirationDate;
+            var hasChain = chain != null && chain.Count > 0;
+            // without a chain on screen (polling off) the expiration comes from the ticker's setting, so a past candle can still be drawn from the CSV
+            var expiration = hasChain ? chain![0].ExpirationDate
+                : ExpirationDateResolver.Resolve(TickerSettingsStore.Load().FirstOrDefault(t => t.Symbol == _symbol)?.ExpDate ?? string.Empty);
             var now = DateTime.UtcNow;
+            Log($"graph {(calls ? "CALL" : "PUT")} minute {minuteUtc:HH:mm} UTC, chain {(hasChain ? chain!.Count + " quotes" : "none")}, expiration {expiration:yyyy-MM-dd}");
             // the minute still forming takes the live chain; a past one, the last poll saved at or before its last second
-            var picked = minuteUtc.AddMinutes(1) > now
-                ? StrikeQuotePicker.Nearest(chain, calls, chain[0].SpotPrice)
+            var forming = minuteUtc.AddMinutes(1) > now;
+            var picked = forming
+                ? (hasChain ? StrikeQuotePicker.Nearest(chain!, calls, chain![0].SpotPrice) : Array.Empty<StrikeQuote>())
                 : OptionChainHistory.GetAtEndOfMinute(_symbol, expiration, calls, minuteUtc).Quotes;
             var strikes = picked.Select(q => q.Strike).OrderBy(k => k).ToList();
+            Log($"strikes: {string.Join(", ", strikes)}");
 
             var window = _graphs.TryGetValue(calls, out var old) && !old.Window.IsDisposed ? old.Window : null;
             if (window == null)
@@ -78,12 +83,25 @@ internal sealed class LiveStrikeGraphs : IDisposable
             _graphs[calls] = graph;
             if (askAndBid) window.ShowAskAndBid();
             // nothing saved for it: the chain on screen is its first reading
-            if (graph.LastSeconds < 0) Append(graph, calls, chain);
-            else graph.LastChain = chain;
+            if (hasChain && graph.LastSeconds < 0) Append(graph, calls, chain!);
+            else if (hasChain) graph.LastChain = chain;
             window.Activate();
-            Show(graph, calls, strikes.Count == 0 ? "No hay strikes guardados para ese minuto (¿\"Save to CSV\" apagado?)" : null);
+            Show(graph, calls, strikes.Count > 0 ? null
+                : !hasChain && forming ? "No hay cadena de opciones: enciende el polling (Start Polling) para ver esta vela"
+                : "No hay strikes guardados para ese minuto (¿\"Save to CSV\" apagado?)");
         }
-        catch { /* display only — never disturb the charts */ }
+        catch (Exception ex) { Log($"ERROR {ex}"); /* display only — never disturb the charts */ }
+    }
+
+    // A line per step in C:\OptionsData\Logs\strikegraph.log, to know what happened when a click seems to do nothing.
+    public static void Log(string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(@"C:\OptionsData\Logs");
+            File.AppendAllText(@"C:\OptionsData\Logs\strikegraph.log", $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {text}{Environment.NewLine}");
+        }
+        catch { /* best effort */ }
     }
 
     private void OnQuotes(string symbol)

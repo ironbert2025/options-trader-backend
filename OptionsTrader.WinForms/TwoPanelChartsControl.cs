@@ -2290,6 +2290,7 @@ public class TwoPanelChartsControl : UserControl
         if (rthPanel != null)
             rthPanel.OnAskBidCandlePicked += (bucketUtc, calls) => BeginInvoke(new Action(() =>
             {
+                LiveStrikeGraphs.Log($"candle picked {bucketUtc:HH:mm} UTC, {(calls ? "green" : "red")}");
                 if (IsDisposed) return;
                 askBidArmed = false;
                 btnAskBid.BackColor = SystemColors.Control;
