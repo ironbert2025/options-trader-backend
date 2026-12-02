@@ -102,14 +102,16 @@
     R = spots.length ? 62 : 16;
     const X = s => L + (s - v.x0) / (v.x1 - v.x0) * (W - L - R);
     const Y = a => T + (v.hi - a) / (v.hi - v.lo) * (H - T - B);
-    // spot: its own scale on the right, gray dots (one per reading)
+    // spot: its own scale on the right, small white dashes (one per reading)
     if (spots.length) {
       const sv = spots.map(p => p[3]), slo = Math.min(...sv), shi = Math.max(...sv), sm = Math.max((shi - slo) * .1, .02);
       const SY = a => T + (shi + sm - a) / (shi - slo + 2 * sm) * (H - T - B);
       g.font = '12px Segoe UI'; g.textAlign = 'left'; g.fillStyle = '#9598a1';
       for (let i = 0; i <= 6; i++) g.fillText((shi + sm - i * (shi - slo + 2 * sm) / 6).toFixed(2), W - R + 6, T + i * (H - T - B) / 6);
       const seen = new Set(); // one dot per reading (every strike repeats the same spot)
-      spots.forEach(p => { if (seen.has(p[0])) return; seen.add(p[0]); dot(X(p[0]), SY(p[3]), 1.4, '#9a9ea9'); });
+      g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.beginPath(); // a small white dash per reading, so it does not look like a strike's dot
+      spots.forEach(p => { if (seen.has(p[0])) return; seen.add(p[0]); const x = X(p[0]), y = SY(p[3]); g.moveTo(x - 3, y); g.lineTo(x + 3, y); });
+      g.stroke(); g.lineWidth = 1;
     }
     g.font = '12px Segoe UI';
     let lx = 10;
