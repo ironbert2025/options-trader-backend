@@ -1987,7 +1987,7 @@ public partial class Form1 : Form
     // ITM strikes except a trade's own forced one, IvHistorialWriter only needs the single ATM
     // strike (always the closest strike overall, so always included here), and the Simulator
     // replays through the same grid filter — none of them need the full StrikeCount*2 chain that
-    // used to get written every cycle. Per side (Call/Put) independently: the 5 closest ITM strikes
+    // used to get written every cycle. Per side (Call/Put) independently: the 6 closest ITM strikes
     // + 6 closest OTM strikes to spot. Does NOT affect allQuotes/allQuotesNext themselves — those
     // still feed the grid and UpdateTradesPnL's full-chain PnL lookup, unchanged.
     private static List<OptionQuoteDto> TrimQuotesForCsv(List<OptionQuoteDto> quotes, string? symbol = null)
@@ -1998,7 +1998,7 @@ public partial class Form1 : Form
         foreach (var optionType in new[] { OptionType.Call, OptionType.Put })
         {
             var sideQuotes = quotes.Where(q => q.OptionType == optionType).ToList();
-            result.AddRange(sideQuotes.Where(q => q.InTheMoney).OrderBy(q => Math.Abs(q.StrikePrice - q.SpotPrice)).Take(5));
+            result.AddRange(sideQuotes.Where(q => q.InTheMoney).OrderBy(q => Math.Abs(q.StrikePrice - q.SpotPrice)).Take(6));
             result.AddRange(sideQuotes.Where(q => !q.InTheMoney).OrderBy(q => Math.Abs(q.StrikePrice - q.SpotPrice)).Take(6));
         }
         return result;
