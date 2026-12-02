@@ -62,7 +62,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
         return (marks, string.Join("|", marks.Select(m => $"{m.Strike}:{m.EntrySec}:{m.ExitSec}")));
     }
 
-    public void Open(DateTime minuteUtc, bool calls, bool askAndBid = false, int? spanMinutes = null)
+    public void Open(DateTime minuteUtc, bool calls, bool askAndBid = false, int? spanMinutes = null, IReadOnlyList<decimal>? explicitStrikes = null)
     {
         if (_disposed) return;
         try
@@ -79,7 +79,7 @@ internal sealed class LiveStrikeGraphs : IDisposable
             var picked = forming
                 ? (hasChain ? StrikeQuotePicker.Nearest(chain!, calls, chain![0].SpotPrice) : Array.Empty<StrikeQuote>())
                 : OptionChainHistory.GetAtEndOfMinute(_symbol, expiration, calls, minuteUtc).Quotes;
-            var strikes = picked.Select(q => q.Strike).OrderBy(k => k).ToList();
+            var strikes = explicitStrikes != null ? explicitStrikes.OrderBy(k => k).ToList() : picked.Select(q => q.Strike).OrderBy(k => k).ToList();
             Log($"strikes: {string.Join(", ", strikes)}");
 
             var window = _graphs.TryGetValue(calls, out var old) && !old.Window.IsDisposed ? old.Window : null;

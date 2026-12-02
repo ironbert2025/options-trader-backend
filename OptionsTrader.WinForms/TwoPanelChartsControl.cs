@@ -3007,6 +3007,24 @@ public class TwoPanelChartsControl : UserControl
 
         // Ask / Bid clicks of the Hoy grid: the practice (see HandlePracticeClickAsync). Próxima does not take part.
         _dgvOptions.CellClick += (s, e) => OnPracticeCellClick(e.RowIndex, e.ColumnIndex);
+        // A click on the Range cell of a row: the Ask/Bid graph of that row's side for the 15m candle forming now, with the strikes from the clicked one
+        // down to the first one before the ATM (the same window as the "Ask/Bid" button).
+        _dgvOptions.CellClick += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _dgvOptions.Columns["colRangeLive"]!.Index) return;
+            try
+            {
+                var row = _dgvOptions.Rows[e.RowIndex];
+                if (row.Tag is not string rowType || (rowType != "CALL" && rowType != "PUT")
+                    || !decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var clicked)) return;
+                var chain = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+                if (chain == null || chain.Count == 0) return;
+                var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+                var strikes = Form1.RangeStrikes(chain.Where(q => q.OptionType == side).Select(q => q.StrikePrice), _lastLiveSpotPrice ?? chain[0].SpotPrice, rowType == "CALL", clicked);
+                StrikeGraphs().Open(CandleAggregation.FifteenMinRthBucketStartUtc(DateTime.UtcNow), rowType == "CALL", askAndBid: true, spanMinutes: 15, explicitStrikes: strikes);
+            }
+            catch { /* display only */ }
+        };
         // Hovering the orange Ask of the active practice shows its tooltip (entry Bid/Ask, C_Bid, PnL%, Min/Max).
         // Driven by a hit test on the mouse position (mouse move, grid refresh, the Ask click itself) — NOT by CellMouseEnter / CellMouseLeave:
         // the grid is cleared and rebuilt on every refresh, so those events are lost / fire at the wrong time.

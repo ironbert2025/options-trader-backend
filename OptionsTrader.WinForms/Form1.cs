@@ -2788,6 +2788,19 @@ public partial class Form1 : Form
     // The "ATM" strike for the practice / simulator ranges: the strike on the in-the-money side of the spot, the one just next to it — for a Put the
     // lowest strike at or above the spot, for a Call the highest strike at or below it (a strike equal to the spot is both). The strikes between it
     // and the clicked one are then the "level 1, 2, ..." ones. When the spot is outside the chain, the nearest strike.
+    // The strikes of a "Range" click: the clicked one and every strike of that side between it and the ATM (the ATM itself left out), highest first.
+    internal static List<decimal> RangeStrikes(IEnumerable<decimal> sideStrikes, decimal spot, bool isCall, decimal clicked)
+    {
+        var all = sideStrikes.Distinct().OrderBy(k => k).ToList();
+        if (all.Count == 0) return new List<decimal> { clicked };
+        var atm = AtmStrike(all, spot, isCall);
+        var lo = Math.Min(atm, clicked);
+        var hi = Math.Max(atm, clicked);
+        var list = all.Where(k => k > lo && k < hi).ToList();
+        if (!list.Contains(clicked)) list.Add(clicked);
+        return list.OrderByDescending(k => k).ToList();
+    }
+
     internal static decimal AtmStrike(IEnumerable<decimal> strikes, decimal spot, bool isCall)
     {
         var list = strikes.Distinct().OrderBy(k => k).ToList();

@@ -2232,14 +2232,15 @@ public class SimulatorForm : Form
 
     private void OpenStrikeGraph(DateTime minuteUtc, bool calls) => OpenStrikeGraph(minuteUtc, calls, askAndBid: false);
 
-    private void OpenStrikeGraph(DateTime minuteUtc, bool calls, bool askAndBid, int? spanMinutes = null)
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls, bool askAndBid, int? spanMinutes = null, IReadOnlyList<decimal>? explicitStrikes = null)
     {
         try
         {
             var from = _steps.FindLastIndex(s => s.Time <= minuteUtc.AddSeconds(59));
             if (from > _currentIndex) from = _currentIndex;
             if (from < 0) { LogSimEvent("[Graph] No hay cadena de opciones para ese minuto."); return; }
-            var strikes = StrikeQuotePicker.Nearest(_steps[from].Quotes, calls, _steps[from].UnderlyingPrice).Select(q => q.Strike).OrderBy(k => k).ToList();
+            var strikes = explicitStrikes != null ? explicitStrikes.OrderBy(k => k).ToList()
+                : StrikeQuotePicker.Nearest(_steps[from].Quotes, calls, _steps[from].UnderlyingPrice).Select(q => q.Strike).OrderBy(k => k).ToList();
             if (strikes.Count == 0) { LogSimEvent("[Graph] No hay strikes con Bid y Ask en ese minuto."); return; }
             var window = _strikeGraphs.TryGetValue(calls, out var old) && !old.Window.IsDisposed ? old.Window : null;
             if (window == null)
@@ -2680,9 +2681,27 @@ public class SimulatorForm : Form
     // Clicking the Strike cell opens a demo trade at the current step's Bid/Ask for that row's
     // option type — same interaction the real grid uses (Form1.DgvQuotes_CellClick), just against
     // simulated data and writing to SimTradesStore instead of the real trade flow.
+    // A click on the Range cell of a row: the Ask/Bid graph of that row's side, for the 15m candle forming at the replay clock, with the strikes from the
+    // clicked one down to the first one before the ATM.
+    private void OpenRangeGraph(int rowIndex)
+    {
+        try
+        {
+            var row = _dgvChain.Rows[rowIndex];
+            if (row.Tag is not string rowType || (rowType != "CALL" && rowType != "PUT")
+                || !decimal.TryParse(row.Cells["colStrikePrice"].Value?.ToString(), out var clicked)) return;
+            var step = _steps[_currentIndex];
+            var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var strikes = Form1.RangeStrikes(step.Quotes.Where(q => q.OptionType == side).Select(q => q.StrikePrice), CurrentTickSpot(step), rowType == "CALL", clicked);
+            OpenStrikeGraph(CandleAggregation.FifteenMinRthBucketStartUtc(_lastChartClockUtc), rowType == "CALL", askAndBid: true, spanMinutes: 15, explicitStrikes: strikes);
+        }
+        catch { /* display only */ }
+    }
+
     private void DgvChain_CellClick(object? sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0 || _currentIndex < 0) return;
+        if (e.ColumnIndex == _dgvChain.Columns["colRange"].Index) { OpenRangeGraph(e.RowIndex); return; }
         var isStrikeClick = e.ColumnIndex == _dgvChain.Columns["colStrikePrice"].Index;
         var isAskClick = e.ColumnIndex == _dgvChain.Columns["colCallAsk"].Index || e.ColumnIndex == _dgvChain.Columns["colPutAsk"].Index;
         if (!isStrikeClick && !isAskClick) return;
