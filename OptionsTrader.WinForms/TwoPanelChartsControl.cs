@@ -2444,6 +2444,11 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(ArrowButton);
         toolbarRight.Controls.Add(btnDzSz);
         toolbarRight.Controls.Add(btnAskBid);
+        // The 7th button did not fit in this half-width column (it was clipped after DZ/SZ): 1px margins and narrower buttons give the same total
+        // width the six had before.
+        foreach (Control c in toolbarRight.Controls) c.Margin = new Padding(1, 3, 1, 3);
+        foreach (var narrow in new Control[] { HLineButton, btnTLine, btnPLine, TextButton, ArrowButton }) narrow.Width = 54;
+        btnAskBid.Width = 52;
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
         toolbarRightRow2.Controls.Add(btnBbVolArrow);
