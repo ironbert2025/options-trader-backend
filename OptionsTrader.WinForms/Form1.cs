@@ -26,7 +26,8 @@ file record TradeRowTag(int TradeId, DateTime EntryTime, bool SuppressAutoClose 
     DateOnly ExpirationDate = default, decimal EntrySpotPrice = 0m,
     int? ReinforcementGroupId = null, bool IsReinforcementResult = false,
     string EntrySpotColor = "#ffffff", Guid? LocalId = null, string? EntryImagePath = null,
-    string? EntryExtImagePath = null, string? ProjectionMd = null, List<PretendTrade>? RangeTrades = null);
+    string? EntryExtImagePath = null, string? ProjectionMd = null, List<PretendTrade>? RangeTrades = null,
+    bool FromChartsTab = false);
 
 public partial class Form1 : Form
 {
@@ -1070,47 +1071,95 @@ public partial class Form1 : Form
     }
 
     // Applies a just-changed polling interval to the LIVE timer immediately, if it's currently
-    // running for this same symbol — no need to disconnect/reconnect. Skipped while the 11 AM
-    // throttle is active (that fixed 60s override takes priority; the new value still persists and
-    // takes effect on the next natural StartPollingTimer, e.g. tomorrow's session).
+    // running for this same symbol — no need to disconnect/reconnect. The value is persisted either way; while a trade of
+    // the Charts tab is open, or in the 1/min mode after 11 AM, UpdatePollingCadence decides when it takes effect.
     internal void ApplyLivePollingInterval(string symbol, int seconds)
     {
         if (_pollingTimer == null || _selectedTicker?.Symbol != symbol) return;
-        if (!_throttledAfter11) _pollingTimer.Interval = Math.Max(1, seconds) * 1000;
-        UpdatePollingCadence(); // at 1/min with a trade open (or the reverse) the textbox value is applied by this
+        if (_autoCaptureSession) _pollingTimer.Interval = Math.Max(1, seconds) * 1000;
+        else UpdatePollingCadence();
     }
 
-    // After 11 AM the poll used to drop to 1/min for good. Now it depends on the trades: with at least one open trade
-    // (any kind: Demo, Real, Simulation, with or without target) the poll runs at the textbox rhythm so its PnL
-    // keeps refreshing at that pace; with none it sits at 1/min. Before 11 AM, and in the 3:55 PM auto-capture
-    // session, nothing changes. Called on every tick and when a trade opens or closes.
+    // While at least one trade opened from the Charts tab (Simulation, Demo or Real) is open, or being opened, the poll runs at
+    // this rhythm (or at the "Poll(s)" value if that one is faster). Nothing is saved to tickers.json: closing the last one
+    // goes back to the configured value by itself.
+    private const int ChartsTradePollSeconds = 4;
+    private int _chartsOpensPending;                        // clicks on the Charts tab whose trade is still being opened (a Real order, its confirmation)
+    private readonly AsyncLocal<bool> _chartsOpenScope = new(); // true inside such an open: RecordEntryAsync marks the row (and its Refuerzo) with it
+    private bool _chartsPollFast;                           // only to log the change once
+
+    // Runs a trade open that came from a click on the Charts tab: fast poll from the click, and back if no trade came out of it
+    // (blocked, cancelled or rejected order).
+    private async Task OpenFromChartsTabAsync(Func<Task> open)
+    {
+        _chartsOpensPending++;
+        _chartsOpenScope.Value = true;
+        try
+        {
+            UpdatePollingCadence();
+            await open();
+        }
+        catch (Exception ex) { LogLine($"{DateTime.Now:HH:mm:ss} [Trade] Error al abrir: {ex.Message}", Color.Red); }
+        finally
+        {
+            _chartsOpensPending--;
+            UpdatePollingCadence();
+        }
+    }
+
+    private bool HasOpenChartsTrade() => _chartsOpensPending > 0 || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
+        r.Tag is TradeRowTag { FromChartsTab: true } && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
+
+    // The live timer's interval; assigned only when it changes, so the countdown is not restarted on every call.
+    private void SetPollTimerSeconds(int seconds)
+    {
+        if (_pollingTimer != null && _pollingTimer.Interval != seconds * 1000) _pollingTimer.Interval = seconds * 1000;
+    }
+
+    // Decides the poll's rhythm. A trade of the Charts tab open: ChartsTradePollSeconds. Otherwise the "Poll(s)" value; but
+    // after 11 AM it depends on the trades: with at least one open trade (any kind) it runs at that value so its PnL keeps
+    // refreshing, with none it sits at 1/min. The 3:55 PM auto-capture session is not touched. Called on every tick, when a
+    // trade opens or closes and when "Poll(s)" changes.
     // allowStop (only from the poll's own tick, never from a trade open/close): with the Settings checkbox on and no open trade
     // it stops the poll. Returns true when it did, so the tick does not fetch once more.
     private bool UpdatePollingCadence(bool allowStop = false)
     {
-        if (_pollingTimer == null || _autoCaptureSession || !MarketHours.IsPastStopTime) return false;
-        var hasOpenTrade = dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
+        if (_pollingTimer == null || _autoCaptureSession) return false;
+        var chartsTrade = HasOpenChartsTrade();
+        var hasOpenTrade = chartsTrade || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
             r.Tag is TradeRowTag && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
-        if (allowStop && _chkStopPollingAt11?.Checked == true && !hasOpenTrade && !_stopAt11Suppressed)
+        var late = MarketHours.IsPastStopTime;
+        if (late && allowStop && _chkStopPollingAt11?.Checked == true && !hasOpenTrade && !_stopAt11Suppressed)
         {
             LogLine($"{DateTime.Now:HH:mm:ss} [Polling] 11:00 AM sin trades abiertos: polling detenido", Color.Gray);
             StopPolling();
             return true;
         }
-        var seconds = Math.Max(1, _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6);
+        var configured = Math.Max(1, _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6);
+        var seconds = chartsTrade ? Math.Min(configured, ChartsTradePollSeconds) : configured;
 
-        if (hasOpenTrade && _throttledAfter11)
+        if (late && !hasOpenTrade)
         {
-            _throttledAfter11 = false;
-            _pollingTimer.Interval = seconds * 1000;
+            _chartsPollFast = false;
+            if (!_throttledAfter11)
+            {
+                _throttledAfter11 = true;
+                SetPollTimerSeconds(60);
+                LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Sin trades abiertos: polling a 60 s", Color.Gray);
+            }
+            return false;
+        }
+
+        var wasThrottled = late && _throttledAfter11;
+        _throttledAfter11 = false;
+        SetPollTimerSeconds(seconds);
+        if (chartsTrade != _chartsPollFast)
+        {
+            _chartsPollFast = chartsTrade;
+            LogLine($"{DateTime.Now:HH:mm:ss} [Polling] {(chartsTrade ? "Trade abierto desde Charts" : "Trades de Charts cerrados")}: polling a {seconds} s", Color.Gray);
+        }
+        else if (wasThrottled)
             LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Trade abierto: polling a {seconds} s", Color.Gray);
-        }
-        else if (!hasOpenTrade && !_throttledAfter11)
-        {
-            _throttledAfter11 = true;
-            _pollingTimer.Interval = 60000;
-            LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Sin trades abiertos: polling a 60 s", Color.Gray);
-        }
         return false;
     }
 
@@ -1308,7 +1357,7 @@ public partial class Form1 : Form
                     string.Empty, "Close");
 
                 var restoredRow = dgvTrades.Rows[dgvTrades.Rows.Count - 1];
-                restoredRow.Tag = new TradeRowTag(t.TradeId, t.EntryTime, SuppressAutoClose: targetDeleted, ExpirationDate: t.ExpirationDate, EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, EntryExtImagePath: t.EntryExtImagePath);
+                restoredRow.Tag = new TradeRowTag(t.TradeId, t.EntryTime, SuppressAutoClose: targetDeleted, ExpirationDate: t.ExpirationDate, EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, EntryExtImagePath: t.EntryExtImagePath, FromChartsTab: t.FromChartsTab);
                 restoredRow.Cells["colTradeEntryPrice"].Style.ForeColor = Color.DodgerBlue;
                 restoredRow.Cells["colTradeCBid"].Style.ForeColor       = Color.Orange;
                 restoredRow.Cells["colTradeCBid"].Style.Font            = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -1367,7 +1416,7 @@ public partial class Form1 : Form
 
             var restoredRow = dgvTrades.Rows[dgvTrades.Rows.Count - 1];
             restoredRow.Tag = new TradeRowTag(0, t.EntryTime, ExpirationDate: t.ExpirationDate,
-                EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, LocalId: t.LocalId);
+                EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, LocalId: t.LocalId, FromChartsTab: true); // Simulation trades only come from the Charts tab
             restoredRow.Cells["colTradeEntryPrice"].Style.ForeColor = Color.DodgerBlue;
             restoredRow.Cells["colTradeCBid"].Style.ForeColor       = Color.Orange;
             restoredRow.Cells["colTradeCBid"].Style.Font            = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -1943,6 +1992,8 @@ public partial class Form1 : Form
         _ = FetchAndUpdateQuotesAsync();
 
         var intervalSeconds = _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6;
+        if (HasOpenChartsTrade()) intervalSeconds = Math.Min(intervalSeconds, ChartsTradePollSeconds);
+        _chartsPollFast = HasOpenChartsTrade();
         _pollingTimer = new System.Windows.Forms.Timer { Interval = Math.Max(1, intervalSeconds) * 1000 };
         _pollingTimer.Tick += async (s, e) =>
         {
@@ -2624,11 +2675,11 @@ public partial class Form1 : Form
 
             var nextExpDate = ExpirationDateResolver.ResolveNext(_selectedTicker.ExpDate);
             if (isSimulation)
-                _ = OpenSimulationTradeFromRow(row, NextGridColumns, nextExpDate);
+                _ = OpenFromChartsTabAsync(() => OpenSimulationTradeFromRow(row, NextGridColumns, nextExpDate));
             else if (useRealTrade)
-                _ = PlaceRealTradeFromRowAsync(row, NextGridColumns, withTarget: true, sendToApi, nextExpDate);
+                _ = OpenFromChartsTabAsync(() => PlaceRealTradeFromRowAsync(row, NextGridColumns, withTarget: true, sendToApi, nextExpDate));
             else
-                _ = OpenSimulatedTradeFromRow(row, NextGridColumns, sendToApi, nextExpDate);
+                _ = OpenFromChartsTabAsync(() => OpenSimulatedTradeFromRow(row, NextGridColumns, sendToApi, nextExpDate));
             return;
         }
     }
@@ -3284,15 +3335,15 @@ public partial class Form1 : Form
         // carries target — bypasses the 4-way Options-Quotes radios below entirely for this one click.
         if (chartsIsSimulation)
         {
-            _ = OpenSimulationTrade(e.RowIndex);
+            _ = OpenFromChartsTabAsync(() => OpenSimulationTrade(e.RowIndex));
             return;
         }
         if (chartsOverride.HasValue)
         {
             if (chartsOverride.Value)
-                _ = PlaceRealTradeAsync(e.RowIndex, withTarget: true, sendToApi);
+                _ = OpenFromChartsTabAsync(() => PlaceRealTradeAsync(e.RowIndex, withTarget: true, sendToApi));
             else
-                OpenSimulatedTrade(e.RowIndex, sendToApi);
+                _ = OpenFromChartsTabAsync(() => OpenSimulatedTradeFromRow(dgvQuotes.Rows[e.RowIndex], TodayGridColumns, sendToApi, expDateOverride: null));
             return;
         }
 
@@ -3642,7 +3693,8 @@ public partial class Form1 : Form
         var openExtPath = ExternalScreenCapture.CaptureForTrade(symbol, rowType, "OpenExt");
         newRow.Tag = new TradeRowTag(tradeId, entryTime, suppressAutoClose, accountHash, occSymbol, quantity,
             ExpirationDate: expDate, EntrySpotPrice: entrySpot, EntrySpotColor: entrySpotColor,
-            LocalId: simulationLocalId, EntryExtImagePath: openExtPath, ProjectionMd: projectionMd, RangeTrades: rangeTrades);
+            LocalId: simulationLocalId, EntryExtImagePath: openExtPath, ProjectionMd: projectionMd, RangeTrades: rangeTrades,
+            FromChartsTab: _chartsOpenScope.Value);
         PadWithBlankRows(dgvTrades, 4);
 
         if (!isSimulation)
@@ -3660,7 +3712,8 @@ public partial class Form1 : Form
                 EntrySpotPrice: entrySpot,
                 IsDemo:         isDemo,
                 EntrySpotColor: entrySpotColor,
-                EntryExtImagePath: openExtPath));
+                EntryExtImagePath: openExtPath,
+                FromChartsTab: _chartsOpenScope.Value));
         else
             // Per explicit request: unlike Real/Demo trades, "Trade Simulation" trades still
             // don't touch TradeHistoryStore/the API/screenshots — but DO persist locally now, so
