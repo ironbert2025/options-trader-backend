@@ -2264,9 +2264,9 @@ public partial class Form1 : Form
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
         {
             _pollingTimer?.Stop();
-            LogPollingEvent(_selectedTicker?.Symbol, "429 TooManyRequests: polling paused 60s");
-            lblLastUpdate.Text = "Rate limited — resuming in 60s...";
-            await Task.Delay(60000);
+            LogPollingEvent(_selectedTicker?.Symbol, "429 TooManyRequests: polling paused 10s");
+            lblLastUpdate.Text = "Rate limited — resuming in 10s...";
+            await Task.Delay(10000); // short pause (was 60 s): a new 429 just pauses again
             if (_isPolling) _pollingTimer?.Start();
             LogPollingEvent(_selectedTicker?.Symbol, "polling resumed after 429");
         }
