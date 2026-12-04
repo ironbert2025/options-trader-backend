@@ -4002,7 +4002,7 @@ public partial class Form1 : Form
         // request). Same control, so its click, text and color keep working as before.
         var polling = btnStartPolling;
         polling.Parent?.Controls.Remove(polling);
-        polling.Size = btn.Size;
+        polling.Size = new Size(btn.Width, 22); // a bit lower than Connect, so it covers less of the chart area
         polling.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
         void RepositionChartsConnectButton()
