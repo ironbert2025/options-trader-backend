@@ -3998,12 +3998,20 @@ public partial class Form1 : Form
         };
         _lblChartsPollingTime = lblPolling;
 
+        // "Start Polling" / "Stop Polling" lives here, under Connect / Disconnect (moved from the Options Quotes tab, per explicit
+        // request). Same control, so its click, text and color keep working as before.
+        var polling = btnStartPolling;
+        polling.Parent?.Controls.Remove(polling);
+        polling.Size = btn.Size;
+        polling.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+
         void RepositionChartsConnectButton()
         {
             btn.Location = new Point(tabCharts.ClientSize.Width - btn.Width - 8, 3);
+            polling.Location = new Point(btn.Left, btn.Bottom + 3);
             // PreferredSize, not Width: TextChanged fires before AutoSize applies the new width, so
             // Width was stale (0/old) and the label landed past the right edge, clipped.
-            lblPolling.Location = new Point(btn.Right - lblPolling.PreferredSize.Width, btn.Bottom + 4);
+            lblPolling.Location = new Point(btn.Right - lblPolling.PreferredSize.Width, polling.Bottom + 4);
         }
         RepositionChartsConnectButton();
         tabCharts.Resize += (s, e) => RepositionChartsConnectButton();
@@ -4012,8 +4020,10 @@ public partial class Form1 : Form
         lblPolling.TextChanged += (s, e) => RepositionChartsConnectButton();
         tabCharts.Controls.Add(lblPolling);
         tabCharts.Controls.Add(btn);
+        tabCharts.Controls.Add(polling);
         lblPolling.BringToFront();
         btn.BringToFront();
+        polling.BringToFront();
         _btnChartsConnect = btn;
 
         tabControl.SelectedIndexChanged += (s, e) =>
