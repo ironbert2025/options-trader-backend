@@ -27,6 +27,15 @@ namespace OptionsTrader.WinForms;
 // panel 1/2 — see AthCheckBox/HLineButton/TextButton/ChartTextTextBox/OnTextPlaced below.
 public class TwoPanelChartsControl : UserControl
 {
+    internal Label PollingTimeLabel { get; } = new()
+    {
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.TopLeft,
+        Padding = new Padding(14, 2, 0, 0),
+        Font = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold),
+        ForeColor = Color.DarkGoldenrod
+    };
+
     private readonly SchwabStreamerClient _historyClient;
     private readonly ICandleFeed _liveFeed;
     private readonly string _symbol;
@@ -2834,11 +2843,6 @@ public class TwoPanelChartsControl : UserControl
             Font      = new Font("Segoe UI", 9F, FontStyle.Regular),
             ForeColor = Color.Gray
         };
-        // Polling time shown in Form1's own topStrip instead (next to Disconnect — see
-        // Form1.SetupChartsTab), not here: this options column's Dock=Top stacking already governs
-        // ExpDate/Next, and the requested position was next to the Connect/Disconnect button, not
-        // above the grid.
-
         // Grid fills the rest of this column — the Text-tool note box (ChartTextTextBox) moved out
         // of here entirely, per explicit request: it now sits next to the crossLog, below the
         // trades grid (see bottomSection further down), not stacked inside the options column.
@@ -2848,9 +2852,8 @@ public class TwoPanelChartsControl : UserControl
         var btnFirstItmPut  = new Button { Text = "+1P", Dock = DockStyle.Right, Width = 40, Margin = Padding.Empty };
         Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: false);
         Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: false);
-        // Own row under "Next: ...", with 8 px of top padding: the Connect/Disconnect button and the polling time
-        // label float over this column's top-right corner (see Form1.SetupChartsTab) and reach ~50 px down, so
-        // buttons on the Next row itself sat under that label.
+        // Own row under "Next: ...", with 8 px of top padding: the Connect/Disconnect and Start/Stop Polling buttons
+        // float over this column's top-right corner (see Form1.SetupChartsTab) and reach ~55 px down.
         var buttonsRow = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(0, 8, 0, 4) }; // buttons come out 24 px tall
         // Right-docked controls stack from the last one added: Put is the rightmost, then the gap, then Call.
         buttonsRow.Controls.Add(btnFirstItmCall);
@@ -2879,6 +2882,10 @@ public class TwoPanelChartsControl : UserControl
         var btnResetItm = new Button { Text = "Reset", Dock = DockStyle.Right, Width = 94, Margin = Padding.Empty };
         var resetItmRow = new Panel { Dock = DockStyle.Top, Height = 28, Padding = new Padding(0, 0, 0, 4) };
         resetItmRow.Controls.Add(btnResetItm);
+        // The time of the last option-chain fetch, under "Fetch Quotes" (Form1 writes it, red while the chain is frozen).
+        resetItmRow.Controls.Add(PollingTimeLabel);
+        resetItmRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 108 }); // "1 Min Chart" + its gap: the time starts under "Fetch Quotes"
+        PollingTimeLabel.BringToFront(); // Dock=Fill goes last: it takes what the other two leave
         lblExpDateNext.Dock = DockStyle.Top;
 
         optionsGridHost.Controls.Add(tabOptions);

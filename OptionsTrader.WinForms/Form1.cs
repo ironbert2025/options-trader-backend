@@ -3958,7 +3958,7 @@ public partial class Form1 : Form
     private TwoPanelChartsControl? _chartsTabForm;
     private Button? _btnChartsConnect;
     private Panel? _chartsHost;
-    private Label? _lblChartsPollingTime;
+    private Label? _lblChartsPollingTime => _chartsTabForm?.PollingTimeLabel; // under the Charts tab's "Fetch Quotes" button
 
     // Top-docked strip for the Connect/Disconnect button (always visible, own row — never
     // overlapped by the charts) + a separate Fill-docked host panel dedicated to the embedded
@@ -3985,19 +3985,6 @@ public partial class Form1 : Form
         btn.Click += (s, e) => _ = ConnectChartsTabAsync();
         btn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
-        // Polling time, same format/style as this tab's own lblLastUpdate ("hh:mm:ss tt", bold
-        // DarkGoldenrod) — floats next to the Connect/Disconnect button (same Anchor/no-Dock
-        // convention as that button), per explicit request to see it here too. Updated wherever
-        // lblLastUpdate itself is (see StartPollingTimer/PollQuotesOnceAsync).
-        var lblPolling = new Label
-        {
-            AutoSize  = true,
-            Font      = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold),
-            ForeColor = Color.DarkGoldenrod,
-            Anchor    = AnchorStyles.Top | AnchorStyles.Left // positioned manually in RepositionChartsConnectButton
-        };
-        _lblChartsPollingTime = lblPolling;
-
         // "Start Polling" / "Stop Polling" lives here, under Connect / Disconnect (moved from the Options Quotes tab, per explicit
         // request). Same control, so its click, text and color keep working as before.
         var polling = btnStartPolling;
@@ -4009,19 +3996,11 @@ public partial class Form1 : Form
         {
             btn.Location = new Point(tabCharts.ClientSize.Width - btn.Width - 8, 3);
             polling.Location = new Point(btn.Left, btn.Bottom + 3);
-            // PreferredSize, not Width: TextChanged fires before AutoSize applies the new width, so
-            // Width was stale (0/old) and the label landed past the right edge, clipped.
-            lblPolling.Location = new Point(btn.Right - lblPolling.PreferredSize.Width, polling.Bottom + 4);
         }
         RepositionChartsConnectButton();
         tabCharts.Resize += (s, e) => RepositionChartsConnectButton();
-        // AutoSize means lblPolling.Width changes with its own text — reposition on every text
-        // change too, or a longer/shorter timestamp would drift away from (or overlap) the button.
-        lblPolling.TextChanged += (s, e) => RepositionChartsConnectButton();
-        tabCharts.Controls.Add(lblPolling);
         tabCharts.Controls.Add(btn);
         tabCharts.Controls.Add(polling);
-        lblPolling.BringToFront();
         btn.BringToFront();
         polling.BringToFront();
         _btnChartsConnect = btn;
@@ -4081,6 +4060,8 @@ public partial class Form1 : Form
             };
             _chartsTabForm = chartsControl;
             _chartsHost!.Controls.Add(chartsControl);
+            chartsControl.PollingTimeLabel.Text = lblLastUpdate.Text; // the last fetch, without waiting for the next one
+            if (ChainStale) chartsControl.PollingTimeLabel.ForeColor = Color.Red;
             AttachStkControls(chartsControl); // Stk Call / Stk Put / Reset Stk / ΔSpot live in the Settings tab
 
             // Currently-open trades (Real/Demo/Simulation) for this symbol never got their
