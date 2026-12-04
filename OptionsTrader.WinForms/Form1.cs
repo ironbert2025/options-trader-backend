@@ -1135,6 +1135,7 @@ public partial class Form1 : Form
             StopPolling();
             return true;
         }
+        if (_offlineSince != null) { SetPollTimerSeconds(OfflineRetrySeconds); return false; }
         var configured = Math.Max(1, _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6);
         var seconds = chartsTrade ? Math.Min(configured, ChartsTradePollSeconds) : configured;
 
@@ -2031,6 +2032,7 @@ public partial class Form1 : Form
         _csvLogger = null;
         _csvLoggerNext?.Close();
         _csvLoggerNext = null;
+        ClearOfflineState(); // nothing is retrying any more
     }
 
     // Trims a polling cycle's full chain down to what's actually ever read back from the CSV: the
@@ -2154,14 +2156,96 @@ public partial class Form1 : Form
         catch { /* best effort */ }
     }
 
+    // ----- Internet connection lost -----
+    // A network failure no longer stops the polling: it retries every OfflineRetrySeconds until a request goes through, the time label
+    // turns into a red "SIN CONEXIÓN desde hh:mm:ss" (no sound) and polling_events.log keeps when it fell, when it came back and for how long.
+    private const int ChainTimeoutSeconds = 15;  // a hung request is given up after this (HttpClient alone waits 100 s)
+    private const int OfflineRetrySeconds = 5;
+    private DateTime? _offlineSince;
+    private int _offlineFailures;
+    private Color _lblColorBeforeOffline;
+
+    // Transport failures, timeouts and server errors (5xx / 408): worth retrying. Anything else (bad credentials, a bug) is not.
+    private static bool IsConnectionError(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is TimeoutException || e is TaskCanceledException || e is System.Net.Sockets.SocketException) return true;
+            if (e is HttpRequestException http)
+                return http.StatusCode is null || (int)http.StatusCode >= 500 || http.StatusCode == System.Net.HttpStatusCode.RequestTimeout;
+        }
+        return false;
+    }
+
+    private void OnConnectionFailed(Exception ex, DateTime requestStarted)
+    {
+        _offlineFailures++;
+        if (_liveFeedReadyTask is { IsFaulted: true }) _liveFeedReadyTask = null; // first connection of the day made while offline: try it again
+        if (_offlineSince == null)
+        {
+            _offlineSince = requestStarted;
+            _lblColorBeforeOffline = lblLastUpdate.ForeColor;
+            LogPollingEvent(_selectedTicker?.Symbol, $"SIN CONEXION desde {requestStarted:HH:mm:ss}: {ex.GetType().Name}: {ex.Message}");
+            LogLine($"{DateTime.Now:HH:mm:ss} [Red] SIN CONEXIÓN desde {requestStarted:HH:mm:ss}. Se reintenta cada {OfflineRetrySeconds} s ({ex.Message})", Color.Red);
+        }
+        if (!_autoCaptureSession) SetPollTimerSeconds(OfflineRetrySeconds);
+        ShowOfflineState();
+    }
+
+    private void OnConnectionOk()
+    {
+        if (_offlineSince is not { } since) return;
+        var lasted = DateTime.Now - since;
+        var text = $"conexión recuperada: sin conexión desde {since:HH:mm:ss}, duración {(int)lasted.TotalMinutes:00}:{lasted.Seconds:00} ({_offlineFailures} intentos fallidos)";
+        LogPollingEvent(_selectedTicker?.Symbol, text);
+        LogLine($"{DateTime.Now:HH:mm:ss} [Red] {char.ToUpper(text[0])}{text[1..]}", Color.LimeGreen);
+        ClearOfflineState();
+        _throttledAfter11 = false; // let the cadence be decided again (after 11 AM with no trade it goes back to 1/min)
+        UpdatePollingCadence();
+    }
+
+    private void ClearOfflineState()
+    {
+        if (_offlineSince == null) return;
+        _offlineSince = null;
+        _offlineFailures = 0;
+        lblLastUpdate.ForeColor = _lblColorBeforeOffline;
+        lblLastUpdate.Text = DateTime.Now.ToString("hh:mm:ss tt");
+        if (_lblChartsPollingTime is { } label)
+        {
+            label.BackColor = Color.Transparent;
+            label.ForeColor = Color.DarkGoldenrod;
+            label.Padding = new Padding(14, 2, 0, 0);
+            label.Text = lblLastUpdate.Text;
+        }
+    }
+
+    private void ShowOfflineState()
+    {
+        if (_offlineSince is not { } since) return;
+        lblLastUpdate.ForeColor = Color.Red;
+        lblLastUpdate.Text = $"SIN CONEXIÓN desde {since:HH:mm:ss}";
+        if (_lblChartsPollingTime is { } label)
+        {
+            label.BackColor = Color.Red;
+            label.ForeColor = Color.White;
+            label.Padding = new Padding(4, 0, 0, 0);
+            label.Text = $"SIN CONEXIÓN\ndesde {since:HH:mm:ss}";
+        }
+    }
+
     private async Task FetchAndUpdateQuotesCoreAsync()
     {
         if (_selectedTicker == null) return;
 
         var expDate = ExpirationDateResolver.Resolve(_selectedTicker.ExpDate);
         lblExpDate.Text = $"ExpDate: {expDate:yyyy-MM-dd}";
-        lblLastUpdate.Text = DateTime.Now.ToString("hh:mm:ss tt");
-        if (_lblChartsPollingTime != null) _lblChartsPollingTime.Text = lblLastUpdate.Text;
+        var requestStarted = DateTime.Now;
+        if (_offlineSince == null) // while offline the label keeps saying so until a request goes through
+        {
+            lblLastUpdate.Text = requestStarted.ToString("hh:mm:ss tt");
+            if (_lblChartsPollingTime != null) _lblChartsPollingTime.Text = lblLastUpdate.Text;
+        }
 
         try
         {
@@ -2182,7 +2266,9 @@ public partial class Form1 : Form
             var fromDate  = DateOnly.FromDateTime(MarketHours.NowEst);
             var strikeCount = GetStrikeCountFor(_selectedTicker.Symbol);
             var fetchWatch = System.Diagnostics.Stopwatch.StartNew();
-            var fullChain = (await service.GetOptionsChainAsync(_selectedTicker.Symbol, fromDate, nextExpDate, strikeCount)).ToList();
+            var fullChain = (await service.GetOptionsChainAsync(_selectedTicker.Symbol, fromDate, nextExpDate, strikeCount)
+                .WaitAsync(TimeSpan.FromSeconds(ChainTimeoutSeconds))).ToList();
+            OnConnectionOk();
             LogFetchDuration(_selectedTicker.Symbol, fetchWatch.ElapsedMilliseconds);
             _hubTokenWaitCycles = 0; // got data — any earlier wait for the hub's token is over
             // The time shown is the one of this response (the label was first set when the request left).
@@ -2289,6 +2375,10 @@ public partial class Form1 : Form
             lblLastUpdate.Text = "Esperando el token del hub...";
             await Task.Delay(5000);
             if (_isPolling) _pollingTimer?.Start();
+        }
+        catch (Exception ex) when (IsConnectionError(ex))
+        {
+            OnConnectionFailed(ex, requestStarted);
         }
         catch (Exception ex)
         {
@@ -4062,6 +4152,7 @@ public partial class Form1 : Form
             _chartsHost!.Controls.Add(chartsControl);
             chartsControl.PollingTimeLabel.Text = lblLastUpdate.Text; // the last fetch, without waiting for the next one
             if (ChainStale) chartsControl.PollingTimeLabel.ForeColor = Color.Red;
+            ShowOfflineState(); // connected while the internet is down
             AttachStkControls(chartsControl); // Stk Call / Stk Put / Reset Stk / ΔSpot live in the Settings tab
 
             // Currently-open trades (Real/Demo/Simulation) for this symbol never got their

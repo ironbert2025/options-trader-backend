@@ -2880,7 +2880,7 @@ public class TwoPanelChartsControl : UserControl
 
         // "Reset" under the +1C / +1P pair (as wide as both): removes every ITM strike they added, on both sides.
         var btnResetItm = new Button { Text = "Reset", Dock = DockStyle.Right, Width = 94, Margin = Padding.Empty };
-        var resetItmRow = new Panel { Dock = DockStyle.Top, Height = 28, Padding = new Padding(0, 0, 0, 4) };
+        var resetItmRow = new Panel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(0, 0, 0, 4) };
         resetItmRow.Controls.Add(btnResetItm);
         // The time of the last option-chain fetch, under "Fetch Quotes" (Form1 writes it, red while the chain is frozen).
         resetItmRow.Controls.Add(PollingTimeLabel);
