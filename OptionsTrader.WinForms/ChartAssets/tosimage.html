@@ -120,7 +120,7 @@
       g.fillText(label, left + i * slot, Math.min(H, bodyH) - 4);
     if (data) {
       g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
-      g.fillText(`${data.symbol} 15m · ${data.today ? 'hoy' : 'última sesión'} ${data.day}${bars.length ? '' : ' · sin velas'}`, left + 4, 44);
+      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${bars.length ? '' : ' · sin velas'}`, left + 4, 44);
     }
     g.restore();
 

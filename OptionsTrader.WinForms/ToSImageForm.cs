@@ -8,7 +8,7 @@ namespace OptionsTrader.WinForms;
 // "ToS Imagen": a ThinkOrSwim screenshot (copied by hand into C:\OptionsData\ToSImages\{SYMBOL}\, the newest one is shown) with today's 15m RTH
 // candles drawn live at its right, on the same price scale, and the live price as a line across both — to see the price come near the zones drawn
 // in the image. The image is calibrated with two clicks (a point and its price, twice), saved next to it as "{image}.calib.json".
-// The candles are the Charts tab's own (no request to Schwab). Display only.
+// The candles are the Charts tab's own (no request to Schwab). In the Simulator they are the replayed day's, up to the replay clock. Display only.
 internal sealed class ToSImageForm : Form
 {
     private const string RootFolder = @"C:\OptionsData\ToSImages";
@@ -20,6 +20,7 @@ internal sealed class ToSImageForm : Form
     private readonly string _folder;
     private readonly string _positionKey;
     private readonly Func<DateTime, DateTime, List<CandleData>> _minutes;
+    private readonly Func<(DateOnly Day, DateTime ClockUtc)>? _replay; // the Simulator's day and clock; null = live
     private bool _ready;
     private bool _busy;
     private string? _image;           // path of the image on screen
@@ -30,10 +31,15 @@ internal sealed class ToSImageForm : Form
     private sealed record Calibration(double Y1, double P1, double Y2, double P2);
     private sealed record WindowSize(int Width, int Height);
 
-    public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles)
+    public string Symbol => _symbol;
+
+    public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles,
+        Func<(DateOnly Day, DateTime ClockUtc)>? replay = null)
     {
         _symbol = symbol;
         _minutes = minuteCandles;
+        _replay = replay;
+        if (replay != null) _timer.Interval = 250; // follow the replay closely
         _folder = Path.Combine(RootFolder, symbol.TrimStart('$').ToUpperInvariant()); // $SPX -> SPX
         _positionKey = $"tosimage_{symbol.TrimStart('$')}";
         Text = $"{symbol} — ToS Imagen";
@@ -152,10 +158,11 @@ internal sealed class ToSImageForm : Form
     // Today's 15m RTH candles out of the 1-minute ones; before today has any, those of the last session (said so on screen).
     private async Task ShowCandlesAsync()
     {
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern));
+        var replay = _replay?.Invoke();
+        var today = replay?.Day ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern));
         var day = today;
         var candles = Candles(today);
-        if (candles.Count == 0)
+        if (candles.Count == 0 && replay == null) // the Simulator shows only its own day
         {
             for (var back = 1; back <= 5 && candles.Count == 0; back++)
             {
@@ -170,6 +177,7 @@ internal sealed class ToSImageForm : Form
             symbol = _symbol,
             day = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             today = day == today,
+            replay = replay != null,
             candles
         });
         if (json == _lastCandles) return;

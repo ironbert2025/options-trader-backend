@@ -357,6 +357,35 @@ public class SimulatorForm : Form
         };
         _pnlDzSz.Controls.Add(btnPLine);
 
+        // "ToS": the same ToS screenshot window as the live Charts tab, fed with the replayed day up to the replay clock.
+        var btnTos = new Button { Text = "ToS Imagen", Location = new Point(322, 0), Size = new Size(86, 26) };
+        btnTos.Click += (s, e) => ShowTosImage();
+        _pnlDzSz.Controls.Add(btnTos);
+    }
+
+    private ToSImageForm? _tosImage;
+
+    // One window; a second click brings it to the front. After loading another symbol the click opens that symbol's window instead.
+    private void ShowTosImage()
+    {
+        if (string.IsNullOrEmpty(_symbol)) return;
+        if (_tosImage is { IsDisposed: false } open)
+        {
+            if (open.Symbol == _symbol)
+            {
+                if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+                open.Activate();
+                return;
+            }
+            open.Close();
+        }
+        var symbol = _symbol;
+        _tosImage = new ToSImageForm(symbol,
+            (start, end) => _symbol == symbol && _lastChartClockUtc != DateTime.MinValue
+                ? MinuteCandleStore.FromTicks(_intradayCandles, start, end, _lastChartClockUtc)
+                : new List<OptionsTrader.Application.DTOs.Streaming.CandleData>(),
+            () => (_simDate, _lastChartClockUtc));
+        _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
 
     // "Arrow" (diagonal, RTH chart only) + "Stk Call"/"Stk Put" — ported from the live app's
