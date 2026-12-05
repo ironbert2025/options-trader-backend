@@ -166,6 +166,22 @@ public partial class Form1 : Form
         SetupChartsTab();
         FormClosing += async (s, e) =>
         {
+            // Closing before 11:01 ET: today's 1-minute note of this instance's symbol becomes a PDF with what it has. The close is held
+            // until it is done (at most PdfOnCloseSeconds), then repeated. Not when Windows is shutting down.
+            if (!_closePdfDone && e.CloseReason != CloseReason.WindowsShutDown && _selectedTicker != null
+                && OneMinutePdfExporter.NoteToExportOnClose(_selectedTicker.Symbol) is { } note)
+            {
+                e.Cancel = true;
+                if (_closePdfRunning) return; // a second click on the X while it is being made
+                _closePdfRunning = true;
+                Text = "Creando PDF…";
+                try { await OneMinutePdfExporter.ExportOnCloseAsync(note).WaitAsync(TimeSpan.FromSeconds(PdfOnCloseSeconds)); }
+                catch { /* too slow: close anyway, the note stays and the next pass converts it */ }
+                _closePdfDone = true;
+                BeginInvoke(Close);
+                return;
+            }
+
             _csvLogger?.Dispose(); _csvLoggerNext?.Dispose(); _autoCaptureTimer?.Dispose(); _ivHistorialTimer?.Dispose();
             _tokenKeepAliveTimer?.Dispose();
             _balanceWatcher?.Dispose(); _balanceReloadTimer?.Dispose();
@@ -4045,6 +4061,9 @@ public partial class Form1 : Form
     // with TopLevel=false" hack could not do. No panel 3/side grids ever exist here at all, so
     // there's nothing to hide post-construction anymore.
     // ==================================================================================
+    private const int PdfOnCloseSeconds = 15;
+    private bool _closePdfRunning, _closePdfDone;
+
     private TwoPanelChartsControl? _chartsTabForm;
     private Button? _btnChartsConnect;
     private Panel? _chartsHost;
