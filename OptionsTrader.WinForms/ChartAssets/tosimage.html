@@ -1,0 +1,192 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #d1d4dc; font-family: Segoe UI, Arial, sans-serif; }
+  canvas { display: block; cursor: default; }
+  #bar { position: fixed; right: 8px; top: 6px; display: flex; gap: 6px; align-items: center; }
+  button { background: #1e222d; color: #d1d4dc; border: 1px solid #434651; border-radius: 3px; padding: 3px 10px; cursor: pointer; }
+  button.on { background: #2962ff; color: #fff; }
+  #msg { position: fixed; left: 8px; bottom: 8px; background: rgba(30,34,45,.92); border: 1px solid #434651; border-radius: 3px; padding: 4px 10px; font-size: 13px; display: none; }
+  #ask { position: fixed; display: none; background: #1e222d; border: 1px solid #2962ff; border-radius: 4px; padding: 6px; font-size: 13px; }
+  #ask input { width: 80px; background: #000; color: #fff; border: 1px solid #434651; padding: 3px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bar"><button id="calib">Calibrar</button><button id="clear">Borrar calibración</button></div>
+<div id="msg"></div>
+<div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
+<script>
+  const c = document.getElementById('c'), g = c.getContext('2d');
+  const calibBtn = document.getElementById('calib'), clearBtn = document.getElementById('clear');
+  const msg = document.getElementById('msg'), ask = document.getElementById('ask'), priceBox = document.getElementById('price');
+  let img = null, pixels = null, cal = null, data = null, empty = 'Cargando…';
+  let picking = null;      // while calibrating: the points taken so far
+  let pending = null;      // the clicked row waiting for its price
+  let view = null;         // where the image is on screen: {x, y, s}
+  const LIVE_MIN = 300, AXIS = 62;
+
+  function setImage(url, calibration, message) {
+    empty = message || '';
+    cancel();
+    if (!url) { img = null; cal = null; draw(); return; }
+    const next = new Image();
+    next.onload = () => {
+      img = next; cal = calibration;
+      const off = document.createElement('canvas');
+      off.width = img.width; off.height = img.height;
+      const o = off.getContext('2d', { willReadFrequently: true });
+      o.drawImage(img, 0, 0);
+      pixels = o.getImageData(0, 0, img.width, img.height).data;
+      draw();
+    };
+    next.src = url;
+  }
+  function setCandles(d) { data = d; draw(); }
+
+  // price <-> row of the image, from the two calibration points
+  const priceAtRow = y => cal.p1 + (y - cal.y1) * (cal.p2 - cal.p1) / (cal.y2 - cal.y1);
+
+  // A click near a long red or green horizontal line takes the row of the line.
+  function snap(x, y) {
+    const w = img.width;
+    let best = null;
+    for (let row = Math.max(0, Math.round(y) - 5); row <= Math.min(img.height - 1, Math.round(y) + 5); row++) {
+      let n = 0;
+      for (let col = 0; col < w; col += 2) {
+        const i = (row * w + col) * 4, r = pixels[i], gr = pixels[i + 1], b = pixels[i + 2];
+        if ((r > 140 && gr < 80 && b < 90) || (gr > 100 && r < 80 && b < 90)) n++;
+      }
+      if (n > w / 2 * .25 && (!best || n > best.n || (n === best.n && Math.abs(row - y) < Math.abs(best.row - y)))) best = { row, n };
+    }
+    return best ? best.row + .5 : y;
+  }
+
+  function draw() {
+    const W = innerWidth, H = innerHeight, ratio = devicePixelRatio || 1;
+    c.width = W * ratio; c.height = H * ratio; c.style.width = W + 'px'; c.style.height = H + 'px';
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    clearBtn.style.display = cal ? '' : 'none';
+    calibBtn.classList.toggle('on', !!picking);
+    if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
+
+    const bars = data ? data.candles : [];
+    if (!cal || picking) { // calibrating (or not yet): the image alone, as large as it fits
+      const s = Math.min(W / img.width, H / img.height);
+      view = { x: 0, y: 0, s };
+      g.drawImage(img, 0, 0, img.width * s, img.height * s);
+      if (picking) for (const p of picking) mark(p.y * s, p.price.toFixed(2), img.width * s);
+      if (pending) mark(pending.y * s, '?', img.width * s);
+      showHint();
+      return;
+    }
+
+    // one price scale for the image and the candles; it widens when the price leaves the image's range
+    const perPrice = Math.abs((cal.y2 - cal.y1) / (cal.p2 - cal.p1)); // image rows per 1.00
+    const imgTop = priceAtRow(0), imgBottom = priceAtRow(img.height);
+    let top = imgTop, bottom = imgBottom;
+    if (bars.length) {
+      const hi = Math.max(...bars.map(b => b.h)), lo = Math.min(...bars.map(b => b.l)), pad = (imgTop - imgBottom) * .02;
+      top = Math.max(top, hi + pad); bottom = Math.min(bottom, lo - pad);
+    }
+    const s = Math.min(H / ((top - bottom) * perPrice), Math.max(.1, (W - LIVE_MIN) / img.width));
+    const k = s * perPrice;
+    const Y = p => (top - p) * k;
+    view = { x: 0, y: Y(imgTop), s };
+    g.drawImage(img, 0, view.y, img.width * s, img.height * s);
+
+    const left = img.width * s + 4, right = W - AXIS, slot = (right - left) / 26;
+    const bodyH = (top - bottom) * k;
+    g.save(); g.beginPath(); g.rect(left - 4, 0, W - left + 4, H); g.clip();
+    // price grid and its axis
+    const raw = 50 / k, unit = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map(m => m * unit).find(v => v >= raw);
+    g.font = '12px Segoe UI'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    for (let p = Math.ceil(bottom / step) * step; p <= top; p += step) {
+      g.fillStyle = '#1c2030'; g.fillRect(left, Y(p), right - left, 1);
+      g.fillStyle = '#9598a1'; g.fillText(p.toFixed(2), right + 6, Y(p));
+    }
+    for (const b of bars) {
+      const x = left + b.i * slot + slot / 2, up = b.c >= b.o;
+      g.fillStyle = up ? '#26a69a' : '#ef5350';
+      g.fillRect(x - .5, Y(b.h), 1, Math.max(1, (b.h - b.l) * k));
+      const w = Math.max(2, slot * .7);
+      g.fillRect(x - w / 2, Y(Math.max(b.o, b.c)), w, Math.max(1, Math.abs(b.c - b.o) * k));
+    }
+    g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
+    for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
+      g.fillText(label, left + i * slot, Math.min(H, bodyH) - 4);
+    if (data) {
+      g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
+      g.fillText(`${data.symbol} 15m · ${data.today ? 'hoy' : 'última sesión'} ${data.day}${bars.length ? '' : ' · sin velas'}`, left + 4, 44);
+    }
+    g.restore();
+
+    // the live price: one line across the image and the candles
+    if (bars.length) {
+      const last = bars[bars.length - 1].c, y = Y(last);
+      g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([5, 4]);
+      g.beginPath(); g.moveTo(0, y); g.lineTo(right, y); g.stroke(); g.setLineDash([]);
+      g.fillStyle = '#ffffff'; g.fillRect(right, y - 10, AXIS, 20);
+      g.fillStyle = '#000'; g.font = 'bold 13px Segoe UI'; g.textBaseline = 'middle'; g.textAlign = 'left';
+      g.fillText(last.toFixed(2), right + 6, y);
+      g.textBaseline = 'alphabetic';
+    }
+    showHint();
+  }
+
+  function mark(y, text, width) {
+    g.strokeStyle = '#ffeb3b'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, y); g.lineTo(width, y); g.stroke();
+    g.fillStyle = '#ffeb3b'; g.font = 'bold 13px Segoe UI'; g.textAlign = 'left'; g.fillText(text, 6, y - 4);
+  }
+
+  function showHint() {
+    let text = '';
+    if (img && picking) text = picking.length === 0 ? 'Click en una línea de la imagen y escribe su precio (punto 1 de 2). Esc cancela.'
+      : 'Click en otra línea bien alejada y escribe su precio (punto 2 de 2).';
+    else if (img && !cal) text = 'Imagen sin calibrar: pulsa "Calibrar".';
+    msg.textContent = text; msg.style.display = text ? 'block' : 'none';
+  }
+
+  function cancel() { picking = null; pending = null; ask.style.display = 'none'; }
+
+  calibBtn.onclick = () => { if (picking) cancel(); else if (img) { picking = []; } draw(); };
+  clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
+
+  c.onclick = e => {
+    if (!picking || !view || pending) return;
+    const x = (e.clientX - view.x) / view.s, y = (e.clientY - view.y) / view.s;
+    if (x < 0 || y < 0 || x > img.width || y > img.height) return;
+    pending = { y: snap(x, y) };
+    ask.style.left = Math.min(e.clientX + 12, innerWidth - 190) + 'px';
+    ask.style.top = Math.min(e.clientY + 12, innerHeight - 50) + 'px';
+    ask.style.display = 'block'; priceBox.value = ''; priceBox.style.borderColor = '#434651';
+    draw(); priceBox.focus();
+  };
+
+  function accept() {
+    if (!pending) return;
+    const price = parseFloat(priceBox.value.replace('$', '').replace(',', '.'));
+    const first = picking[0];
+    // the second point: another row, another price, and the higher one above
+    const bad = !(price > 0) || (first && (Math.abs(pending.y - first.y) < 20 || (price - first.price) * (pending.y - first.y) >= 0));
+    if (bad) { priceBox.style.borderColor = '#ef5350'; priceBox.focus(); return; }
+    picking.push({ y: pending.y, price });
+    pending = null; ask.style.display = 'none';
+    if (picking.length === 2) {
+      cal = { y1: picking[0].y, p1: picking[0].price, y2: picking[1].y, p2: picking[1].price };
+      picking = null;
+      chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal));
+    }
+    draw();
+  }
+  document.getElementById('ok').onclick = accept;
+  priceBox.onkeydown = e => { if (e.key === 'Enter') accept(); };
+  addEventListener('keydown', e => { if (e.key === 'Escape') { cancel(); draw(); } });
+  addEventListener('resize', () => { ask.style.display = 'none'; pending = null; draw(); });
+  draw();
+</script>
+</body>
+</html>

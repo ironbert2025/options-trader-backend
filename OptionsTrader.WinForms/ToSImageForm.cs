@@ -1,0 +1,206 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Web.WebView2.WinForms;
+using OptionsTrader.Application.DTOs.Streaming;
+
+namespace OptionsTrader.WinForms;
+
+// "ToS Imagen": a ThinkOrSwim screenshot (copied by hand into C:\OptionsData\ToSImages\{SYMBOL}\, the newest one is shown) with today's 15m RTH
+// candles drawn live at its right, on the same price scale, and the live price as a line across both — to see the price come near the zones drawn
+// in the image. The image is calibrated with two clicks (a point and its price, twice), saved next to it as "{image}.calib.json".
+// The candles are the Charts tab's own (no request to Schwab). Display only.
+internal sealed class ToSImageForm : Form
+{
+    private const string RootFolder = @"C:\OptionsData\ToSImages";
+    private static readonly TimeZoneInfo Eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+
+    private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
+    private readonly string _symbol;
+    private readonly string _folder;
+    private readonly string _positionKey;
+    private readonly Func<DateTime, DateTime, List<CandleData>> _minutes;
+    private bool _ready;
+    private bool _busy;
+    private string? _image;           // path of the image on screen
+    private DateTime _imageWritten;
+    private string _lastCandles = string.Empty;
+    private DateOnly? _fallbackDay;   // the last session with candles, while today has none
+
+    private sealed record Calibration(double Y1, double P1, double Y2, double P2);
+    private sealed record WindowSize(int Width, int Height);
+
+    public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles)
+    {
+        _symbol = symbol;
+        _minutes = minuteCandles;
+        _folder = Path.Combine(RootFolder, symbol.TrimStart('$').ToUpperInvariant()); // $SPX -> SPX
+        _positionKey = $"tosimage_{symbol.TrimStart('$')}";
+        Text = $"{symbol} — ToS Imagen";
+        BackColor = Color.Black;
+        ClientSize = new Size(1000, 520);
+        try { Directory.CreateDirectory(_folder); } catch { /* the page says there is no image */ }
+        if (Read<WindowSize>(SizePath) is { Width: > 300, Height: > 200 } size) ClientSize = new Size(size.Width, size.Height);
+        var saved = WindowPositionStore.Load(_positionKey);
+        if (saved is { } p && Screen.AllScreens.Any(s => s.WorkingArea.Contains(p)))
+        {
+            StartPosition = FormStartPosition.Manual;
+            Location = p;
+        }
+        else StartPosition = FormStartPosition.CenterScreen;
+        Controls.Add(_web);
+        FormClosing += (s, e) =>
+        {
+            _timer.Stop();
+            if (WindowState != FormWindowState.Normal) return;
+            try { WindowPositionStore.Save(_positionKey, Location); Write(SizePath, new WindowSize(ClientSize.Width, ClientSize.Height)); }
+            catch { /* only a convenience */ }
+        };
+        FormClosed += (s, e) => _timer.Dispose();
+        Load += async (s, e) => await InitAsync();
+        _timer.Tick += async (s, e) => await RefreshAsync();
+    }
+
+    private string SizePath => Path.Combine(_folder, "window.json");
+    private static string CalibrationPath(string image) => image + ".calib.json";
+
+    private async Task InitAsync()
+    {
+        try
+        {
+            await _web.EnsureCoreWebView2Async();
+            _web.CoreWebView2.WebMessageReceived += (s, e) => OnPageMessage(e.WebMessageAsJson);
+            _web.CoreWebView2.NavigationCompleted += async (s, e) =>
+            {
+                if (!e.IsSuccess) return;
+                _ready = true;
+                _image = null;
+                _lastCandles = string.Empty;
+                await RefreshAsync();
+                _timer.Start();
+            };
+            var path = Path.Combine(AppContext.BaseDirectory, "ChartAssets", "tosimage.html");
+            _web.CoreWebView2.Navigate(new Uri(path).AbsoluteUri + $"?v={File.GetLastWriteTimeUtc(path).Ticks}");
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) Text = $"{_symbol} — no se pudo abrir: {ex.Message}";
+        }
+    }
+
+    // {type:"calib", y1, p1, y2, p2} to keep the calibration of the image on screen; {type:"clear"} to drop it.
+    private void OnPageMessage(string json)
+    {
+        try
+        {
+            if (_image == null) return;
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var type = root.GetProperty("type").GetString();
+            if (type == "clear") File.Delete(CalibrationPath(_image));
+            else if (type == "calib")
+                Write(CalibrationPath(_image), new Calibration(root.GetProperty("y1").GetDouble(), root.GetProperty("p1").GetDouble(),
+                    root.GetProperty("y2").GetDouble(), root.GetProperty("p2").GetDouble()));
+        }
+        catch (Exception ex) { Text = $"{_symbol} — no se guardó la calibración: {ex.Message}"; }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (!_ready || _busy || IsDisposed) return;
+        _busy = true;
+        try
+        {
+            await ShowNewestImageAsync();
+            await ShowCandlesAsync();
+        }
+        catch { /* display only: tried again in a second */ }
+        finally { _busy = false; }
+    }
+
+    private async Task ShowNewestImageAsync()
+    {
+        var newest = Directory.Exists(_folder)
+            ? new DirectoryInfo(_folder).GetFiles()
+                .Where(f => f.Extension.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp")
+                .OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault()
+            : null;
+        if (newest == null)
+        {
+            if (_image != null || Text.EndsWith("ToS Imagen", StringComparison.Ordinal))
+            {
+                _image = null;
+                await RunAsync($"setImage(null, null, {JsonSerializer.Serialize($"Copia una imagen del ToS en {_folder}")});");
+                Text = $"{_symbol} — ToS Imagen (sin imagen)";
+            }
+            return;
+        }
+        if (newest.FullName == _image && newest.LastWriteTimeUtc == _imageWritten) return;
+
+        byte[] bytes;
+        try { bytes = await File.ReadAllBytesAsync(newest.FullName); }
+        catch (IOException) { return; } // still being copied
+        var mime = newest.Extension.ToLowerInvariant() switch { ".png" => "image/png", ".bmp" => "image/bmp", _ => "image/jpeg" };
+        var calibration = Read<Calibration>(CalibrationPath(newest.FullName));
+        _image = newest.FullName;
+        _imageWritten = newest.LastWriteTimeUtc;
+        Text = $"{_symbol} — {newest.Name} ({newest.LastWriteTime:MM-dd HH:mm})";
+        await RunAsync($"setImage({JsonSerializer.Serialize($"data:{mime};base64,{Convert.ToBase64String(bytes)}")}, " +
+                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2 }))}, null);");
+    }
+
+    // Today's 15m RTH candles out of the 1-minute ones; before today has any, those of the last session (said so on screen).
+    private async Task ShowCandlesAsync()
+    {
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern));
+        var day = today;
+        var candles = Candles(today);
+        if (candles.Count == 0)
+        {
+            for (var back = 1; back <= 5 && candles.Count == 0; back++)
+            {
+                day = _fallbackDay ?? today.AddDays(-back);
+                candles = Candles(day);
+                if (candles.Count > 0) _fallbackDay = day;
+                else _fallbackDay = null;
+            }
+        }
+        var json = JsonSerializer.Serialize(new
+        {
+            symbol = _symbol,
+            day = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            today = day == today,
+            candles
+        });
+        if (json == _lastCandles) return;
+        _lastCandles = json;
+        await RunAsync($"setCandles({json});");
+    }
+
+    private sealed record Bar(int i, decimal o, decimal h, decimal l, decimal c); // i: 0 = 9:30 ... 25 = 15:45
+
+    private List<Bar> Candles(DateOnly day)
+    {
+        var open = TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(new TimeOnly(9, 30)), Eastern);
+        var close = open.AddMinutes(390);
+        return _minutes(open, close)
+            .Where(m => m.Time >= open && m.Time < close && m.Close > 0)
+            .OrderBy(m => m.Time)
+            .GroupBy(m => (int)(m.Time - open).TotalMinutes / 15)
+            .Select(g => new Bar(g.Key, g.First().Open, g.Max(m => m.High), g.Min(m => m.Low), g.Last().Close))
+            .ToList();
+    }
+
+    private async Task RunAsync(string script)
+    {
+        if (!IsDisposed && _web.CoreWebView2 != null) await _web.CoreWebView2.ExecuteScriptAsync(script);
+    }
+
+    private static T? Read<T>(string path) where T : class
+    {
+        try { return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path)) : null; }
+        catch { return null; }
+    }
+
+    private static void Write<T>(string path, T value) => File.WriteAllText(path, JsonSerializer.Serialize(value));
+}

@@ -27,6 +27,26 @@ namespace OptionsTrader.WinForms;
 // panel 1/2 — see AthCheckBox/HLineButton/TextButton/ChartTextTextBox/OnTextPlaced below.
 public class TwoPanelChartsControl : UserControl
 {
+    // "ToS Imagen": one window per instance; a second click brings it to the front. It goes with this control.
+    private ToSImageForm? _tosImage;
+
+    private void ShowTosImage()
+    {
+        if (_rthPanel is not { } panel) return;
+        if (_tosImage is { IsDisposed: false } open)
+        {
+            if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+            open.Activate();
+            return;
+        }
+        var window = new ToSImageForm(_symbol, panel.GetMinuteCandles);
+        _tosImage = window;
+        void CloseWithCharts(object? s, EventArgs e) { if (!window.IsDisposed) window.Close(); }
+        Disposed += CloseWithCharts;
+        window.FormClosed += (s, e) => Disposed -= CloseWithCharts;
+        window.Show();
+    }
+
     internal Label PollingTimeLabel { get; } = new()
     {
         Dock = DockStyle.Fill,
@@ -2884,7 +2904,11 @@ public class TwoPanelChartsControl : UserControl
         resetItmRow.Controls.Add(btnResetItm);
         // The time of the last option-chain fetch, under "Fetch Quotes" (Form1 writes it, red while the chain is frozen).
         resetItmRow.Controls.Add(PollingTimeLabel);
-        resetItmRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 108 }); // "1 Min Chart" + its gap: the time starts under "Fetch Quotes"
+        // Under "1 Min Chart" (same width + its gap, so the time starts under "Fetch Quotes"): the ToS screenshot window with today's candles live.
+        var btnTosImage = new Button { Text = "ToS Imagen", Dock = DockStyle.Left, Width = 100 };
+        btnTosImage.Click += (s, e) => ShowTosImage();
+        resetItmRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8 });
+        resetItmRow.Controls.Add(btnTosImage); // left-docked controls stack from the last one added: the button is the leftmost
         PollingTimeLabel.BringToFront(); // Dock=Fill goes last: it takes what the other two leave
         lblExpDateNext.Dock = DockStyle.Top;
 
