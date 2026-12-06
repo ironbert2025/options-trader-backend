@@ -15,12 +15,15 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="bar"><button id="calib">Calibrar</button><button id="clear">Borrar calibración</button></div>
+<div id="bar"><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="clear">Borrar calibración</button></div>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
 <script>
   const c = document.getElementById('c'), g = c.getContext('2d');
   const calibBtn = document.getElementById('calib'), clearBtn = document.getElementById('clear');
+  const marksBtn = document.getElementById('marks');
+  let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
+  let hoverX = null;
   const msg = document.getElementById('msg'), ask = document.getElementById('ask'), priceBox = document.getElementById('price');
   let img = null, pixels = null, cal = null, data = null, empty = 'Cargando…';
   let picking = null;      // while calibrating: the points taken so far
@@ -70,16 +73,22 @@
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
     clearBtn.style.display = cal ? '' : 'none';
+    marksBtn.style.display = cal && !picking ? '' : 'none';
+    marksBtn.classList.toggle('on', !!marking);
     calibBtn.classList.toggle('on', !!picking);
     if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
 
-    const bars = data ? data.candles : [];
-    if (!cal || picking) { // calibrating (or not yet): the image alone, as large as it fits
+    const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
+    if (!cal || picking || marking) { // calibrating, marking (or not yet): the image alone, as large as it fits
       const s = Math.min(W / img.width, H / img.height);
       view = { x: 0, y: 0, s };
       g.drawImage(img, 0, 0, img.width * s, img.height * s);
       if (picking) for (const p of picking) mark(p.y * s, p.price.toFixed(2), img.width * s);
       if (pending) mark(pending.y * s, '?', img.width * s);
+      if (marking) {
+        marking.forEach((x, i) => vmark(x * s, i ? 'B' : 'A', img.height * s));
+        if (hoverX != null) vmark(hoverX * s, marking.length ? 'B' : 'A', img.height * s);
+      }
       showHint();
       return;
     }
@@ -88,20 +97,29 @@
     const perPrice = Math.abs((cal.y2 - cal.y1) / (cal.p2 - cal.p1)); // image rows per 1.00
     const imgTop = priceAtRow(0), imgBottom = priceAtRow(img.height);
     let top = imgTop, bottom = imgBottom;
-    if (bars.length) {
-      const hi = Math.max(...bars.map(b => b.h)), lo = Math.min(...bars.map(b => b.l)), pad = (imgTop - imgBottom) * .02;
+    const all = pre.concat(bars);
+    if (all.length) {
+      const hi = Math.max(...all.map(b => b.h)), lo = Math.min(...all.map(b => b.l)), pad = (imgTop - imgBottom) * .02;
       top = Math.max(top, hi + pad); bottom = Math.min(bottom, lo - pad);
     }
     // the candles have panel 2's width (its bar spacing); the area at the right is as wide as a whole session of them (at most 65% of the window)
     const spacing = (data && data.spacing) || 12;
     const liveW = Math.min(Math.max(LIVE_MIN, 26 * spacing + AXIS + 12), Math.max(LIVE_MIN, W * .65));
-    const s = Math.min(H / ((top - bottom) * perPrice), Math.max(.1, (W - liveW) / img.width));
+    const marked = cal.bx != null;
+    const cut = marked ? cal.bx : img.width; // from B on, the image gives way to the session on black
+    const s = Math.min(H / ((top - bottom) * perPrice), Math.max(.1, (W - liveW) / cut));
     const k = s * perPrice;
     const Y = p => (top - p) * k;
     view = { x: 0, y: Y(imgTop), s };
-    g.drawImage(img, 0, view.y, img.width * s, img.height * s);
+    g.drawImage(img, 0, 0, cut, img.height, 0, view.y, cut * s, img.height * s);
 
-    const left = img.width * s + 4, right = W - AXIS, slot = Math.min(spacing, (right - left) / 26);
+    // premarket: between A and B, ending at B, as many candles as there are from the first one captured to 9:30 (never wider than panel 2's)
+    if (marked && cal.ax != null && pre.length) {
+      const b = cut * s, n = 22 - pre[0].i, step = Math.min((b - cal.ax * s) / n, spacing);
+      for (const p of pre) candle(p, b - (22 - p.i) * step + step / 2, step, Y, k);
+    }
+
+    const left = cut * s + (marked ? 0 : 4), right = W - AXIS, slot = Math.min(spacing, (right - left) / 26);
     const bodyH = (top - bottom) * k;
     g.save(); g.beginPath(); g.rect(left - 4, 0, W - left + 4, H); g.clip();
     // price grid and its axis
@@ -111,25 +129,19 @@
       g.fillStyle = '#1c2030'; g.fillRect(left, Y(p), right - left, 1);
       g.fillStyle = '#9598a1'; g.fillText(p.toFixed(2), right + 6, Y(p));
     }
-    for (const b of bars) {
-      const x = left + b.i * slot + slot / 2, up = b.c >= b.o;
-      g.fillStyle = up ? '#26a69a' : '#ef5350';
-      g.fillRect(x - .5, Y(b.h), 1, Math.max(1, (b.h - b.l) * k));
-      const w = bodyWidth(slot);
-      g.fillRect(x - w / 2, Y(Math.max(b.o, b.c)), w, Math.max(1, Math.abs(b.c - b.o) * k));
-    }
+    for (const b of bars) candle(b, left + b.i * slot + slot / 2, slot, Y, k);
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
       g.fillText(label, left + i * slot, Math.min(H, bodyH) - 4);
     if (data) {
       g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
-      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${bars.length ? '' : ' · sin velas'}`, left + 4, 44);
+      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${bars.length ? '' : ' · sin velas RTH'}`, left + 4, 44);
     }
     g.restore();
 
     // the live price: one line across the image and the candles
-    if (bars.length) {
-      const last = bars[bars.length - 1].c, y = Y(last);
+    if (all.length) {
+      const last = all[all.length - 1].c, y = Y(last);
       g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([5, 4]);
       g.beginPath(); g.moveTo(0, y); g.lineTo(right, y); g.stroke(); g.setLineDash([]);
       g.fillStyle = '#ffffff'; g.fillRect(right, y - 10, AXIS, 20);
@@ -138,6 +150,18 @@
       g.textBaseline = 'alphabetic';
     }
     showHint();
+  }
+
+  function candle(b, x, slot, Y, k) {
+    g.fillStyle = b.c >= b.o ? '#26a69a' : '#ef5350';
+    g.fillRect(x - .5, Y(b.h), 1, Math.max(1, (b.h - b.l) * k));
+    const w = bodyWidth(slot);
+    g.fillRect(x - w / 2, Y(Math.max(b.o, b.c)), w, Math.max(1, Math.abs(b.c - b.o) * k));
+  }
+
+  function vmark(x, text, height) {
+    g.strokeStyle = '#ffeb3b'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, height); g.stroke();
+    g.fillStyle = '#ffeb3b'; g.font = 'bold 14px Segoe UI'; g.textAlign = 'left'; g.fillText(text, x + 4, height - 8);
   }
 
   // the candle body panel 2's chart library (lightweight-charts) draws for a bar spacing
@@ -157,15 +181,29 @@
     if (img && picking) text = picking.length === 0 ? 'Click en una línea de la imagen y escribe su precio (punto 1 de 2). Esc cancela.'
       : 'Click en otra línea bien alejada y escribe su precio (punto 2 de 2).';
     else if (img && !cal) text = 'Imagen sin calibrar: pulsa "Calibrar".';
+    else if (img && marking) text = marking.length === 0 ? 'Click donde empieza la franja del premarket (línea A). Esc cancela.'
+      : 'Click donde termina la franja gris y empieza la sesión (línea B).';
+    else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { picking = null; pending = null; ask.style.display = 'none'; }
+  function cancel() { picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
-  calibBtn.onclick = () => { if (picking) cancel(); else if (img) { picking = []; } draw(); };
+  calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
+  marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
+  const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
+  c.onmousemove = e => { if (marking && view) { hoverX = imageX(e); draw(); } };
+  const keep = () => chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal));
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
 
   c.onclick = e => {
+    if (marking && view) {
+      const mx = imageX(e);
+      if (marking.length && mx <= marking[0] + 5) return; // B goes to the right of A
+      marking.push(mx);
+      if (marking.length === 2) { cal = Object.assign({}, cal, { ax: marking[0], bx: marking[1] }); cancel(); keep(); }
+      draw(); return;
+    }
     if (!picking || !view || pending) return;
     const x = (e.clientX - view.x) / view.s, y = (e.clientY - view.y) / view.s;
     if (x < 0 || y < 0 || x > img.width || y > img.height) return;
@@ -186,9 +224,11 @@
     picking.push({ y: pending.y, price });
     pending = null; ask.style.display = 'none';
     if (picking.length === 2) {
-      cal = { y1: picking[0].y, p1: picking[0].price, y2: picking[1].y, p2: picking[1].price };
+      cal = { y1: picking[0].y, p1: picking[0].price, y2: picking[1].y, p2: picking[1].price,
+              ax: cal ? cal.ax : null, bx: cal ? cal.bx : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
-      chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal));
+      keep();
+      if (cal.bx == null) marking = []; // go on with the vertical marks
     }
     draw();
   }

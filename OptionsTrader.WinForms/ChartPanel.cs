@@ -3940,6 +3940,8 @@ public class ChartPanel : Panel
         EvaluateAllTimeHighLive(candle.Close, eastern); // all 3 panels, premarket + RTH alike
         if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
             ArmVolatilityOpeningWatchDefault();
+        if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay < new TimeSpan(9, 30, 0))
+            PremarketCandles.OnBar(_symbol, candle); // for the ToS Imagen window
         if (_rthOnly && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
         {
             // Pre-market tick on the 1h/15m RTH panels — doesn't form a candle, but feeds the blue
@@ -4082,6 +4084,8 @@ public class ChartPanel : Panel
         if (_mode == ChartPanelMode.Fifteen_RTH || _mode == ChartPanelMode.Hourly15)
         {
             var tickEastern = TimeZoneInfo.ConvertTimeFromUtc(utcTime, EasternZone);
+            if (_mode == ChartPanelMode.Fifteen_RTH && tickEastern.TimeOfDay < new TimeSpan(9, 30, 0))
+                PremarketCandles.OnTick(_symbol, utcTime, price); // every tick, for the ToS Imagen window
             if (tickEastern.TimeOfDay < new TimeSpan(9, 30, 0) && price != _lastPreMarketTickPrice)
             {
                 _lastPreMarketTickPrice = price;

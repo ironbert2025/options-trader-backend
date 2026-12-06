@@ -8,7 +8,9 @@ namespace OptionsTrader.WinForms;
 // "ToS Imagen": a ThinkOrSwim screenshot (copied by hand into C:\OptionsData\ToSImages\{SYMBOL}\, the newest one is shown) with today's 15m RTH
 // candles drawn live at its right, on the same price scale, and the live price as a line across both — to see the price come near the zones drawn
 // in the image. The image is calibrated with two clicks (a point and its price, twice), saved next to it as "{image}.calib.json".
-// The candles are the Charts tab's own (no request to Schwab). In the Simulator they are the replayed day's, up to the replay clock. Display only.
+// With the two vertical marks A and B (the gray stretch at the end of the screenshot): the live premarket candles go between them, and from B on
+// the image is replaced by black with the RTH candles. The candles are the Charts tab's own (no request to Schwab); the premarket ones only
+// exist for the time the app has been running (PremarketCandles). In the Simulator they are the replayed day's, up to the replay clock. Display only.
 internal sealed class ToSImageForm : Form
 {
     private const string RootFolder = @"C:\OptionsData\ToSImages";
@@ -30,7 +32,7 @@ internal sealed class ToSImageForm : Form
     private string _lastCandles = string.Empty;
     private DateOnly? _fallbackDay;   // the last session with candles, while today has none
 
-    private sealed record Calibration(double Y1, double P1, double Y2, double P2);
+    private sealed record Calibration(double Y1, double P1, double Y2, double P2, double? Ax = null, double? Bx = null); // image pixels
     private sealed record WindowSize(int Width, int Height);
 
     public string Symbol => _symbol;
@@ -97,7 +99,10 @@ internal sealed class ToSImageForm : Form
         }
     }
 
-    // {type:"calib", y1, p1, y2, p2} to keep the calibration of the image on screen; {type:"clear"} to drop it.
+    private static double? Optional(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetDouble() : null;
+
+    // {type:"calib", y1, p1, y2, p2, ax?, bx?} to keep the calibration of the image on screen; {type:"clear"} to drop it.
     private void OnPageMessage(string json)
     {
         try
@@ -109,7 +114,7 @@ internal sealed class ToSImageForm : Form
             if (type == "clear") File.Delete(CalibrationPath(_image));
             else if (type == "calib")
                 Write(CalibrationPath(_image), new Calibration(root.GetProperty("y1").GetDouble(), root.GetProperty("p1").GetDouble(),
-                    root.GetProperty("y2").GetDouble(), root.GetProperty("p2").GetDouble()));
+                    root.GetProperty("y2").GetDouble(), root.GetProperty("p2").GetDouble(), Optional(root, "ax"), Optional(root, "bx")));
         }
         catch (Exception ex) { Text = $"{_symbol} — no se guardó la calibración: {ex.Message}"; }
     }
@@ -155,7 +160,7 @@ internal sealed class ToSImageForm : Form
         _imageWritten = newest.LastWriteTimeUtc;
         Text = $"{_symbol} — {newest.Name} ({newest.LastWriteTime:MM-dd HH:mm})";
         await RunAsync($"setImage({JsonSerializer.Serialize($"data:{mime};base64,{Convert.ToBase64String(bytes)}")}, " +
-                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2 }))}, null);");
+                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2, ax = calibration.Ax, bx = calibration.Bx }))}, null);");
     }
 
     // Today's 15m RTH candles out of the 1-minute ones; before today has any, those of the last session (said so on screen).
@@ -165,7 +170,8 @@ internal sealed class ToSImageForm : Form
         var today = replay?.Day ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern));
         var day = today;
         var candles = Candles(today);
-        if (candles.Count == 0 && replay == null) // the Simulator shows only its own day
+        var premarket = replay == null ? Premarket(today) : new List<Bar>(); // the Simulator shows the session only
+        if (candles.Count == 0 && premarket.Count == 0 && replay == null) // the Simulator shows only its own day
         {
             for (var back = 1; back <= 5 && candles.Count == 0; back++)
             {
@@ -184,7 +190,8 @@ internal sealed class ToSImageForm : Form
             day = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             today = day == today,
             replay = replay != null,
-            candles
+            candles,
+            premarket
         });
         if (json == _lastCandles) return;
         _lastCandles = json;
@@ -201,6 +208,18 @@ internal sealed class ToSImageForm : Form
             .Where(m => m.Time >= open && m.Time < close && m.Close > 0)
             .OrderBy(m => m.Time)
             .GroupBy(m => (int)(m.Time - open).TotalMinutes / 15)
+            .Select(g => new Bar(g.Key, g.First().Open, g.Max(m => m.High), g.Min(m => m.Low), g.Last().Close))
+            .ToList();
+    }
+
+    // The premarket captured today, as 15m candles; i: 0 = 4:00 ... 21 = 9:15.
+    private List<Bar> Premarket(DateOnly day)
+    {
+        var start = TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(new TimeOnly(4, 0)), Eastern);
+        var open = start.AddMinutes(330);
+        return PremarketCandles.Get(_symbol, start, open)
+            .OrderBy(m => m.Time)
+            .GroupBy(m => (int)(m.Time - start).TotalMinutes / 15)
             .Select(g => new Bar(g.Key, g.First().Open, g.Max(m => m.High), g.Min(m => m.Low), g.Last().Close))
             .ToList();
     }
