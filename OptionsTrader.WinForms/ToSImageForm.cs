@@ -9,7 +9,7 @@ namespace OptionsTrader.WinForms;
 // candles drawn live at its right, on the same price scale, and the live price as a line across both — to see the price come near the zones drawn
 // in the image. The image is calibrated with two clicks (a point and its price, twice), saved next to it as "{image}.calib.json".
 // With the two vertical marks A and B (the gray stretch at the end of the screenshot): the live premarket candles go between them, and from B on
-// the image is replaced by black with the RTH candles. The candles are the Charts tab's own (no request to Schwab); the premarket ones only
+// the image is replaced by black with the RTH candles (the screenshot's zone lines carried on across it, found by the page). The candles are the Charts tab's own (no request to Schwab); the premarket ones only
 // exist for the time the app has been running (PremarketCandles). In the Simulator they are the replayed day's, up to the replay clock. Display only.
 internal sealed class ToSImageForm : Form
 {

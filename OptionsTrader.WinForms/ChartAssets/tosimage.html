@@ -15,13 +15,16 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="bar"><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="clear">Borrar calibración</button></div>
+<div id="bar"><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="clear">Borrar calibración</button></div>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
 <script>
   const c = document.getElementById('c'), g = c.getContext('2d');
   const calibBtn = document.getElementById('calib'), clearBtn = document.getElementById('clear');
   const marksBtn = document.getElementById('marks');
+  const zonesBtn = document.getElementById('zones');
+  let showZones = true;
+  let zones = null;        // the zone lines found between A and B: {key, list}
   let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
   let hoverX = null;
   const msg = document.getElementById('msg'), ask = document.getElementById('ask'), priceBox = document.getElementById('price');
@@ -37,7 +40,7 @@
     if (!url) { img = null; cal = null; draw(); return; }
     const next = new Image();
     next.onload = () => {
-      img = next; cal = calibration;
+      img = next; cal = calibration; zones = null;
       const off = document.createElement('canvas');
       off.width = img.width; off.height = img.height;
       const o = off.getContext('2d', { willReadFrequently: true });
@@ -76,6 +79,8 @@
     marksBtn.style.display = cal && !picking ? '' : 'none';
     marksBtn.classList.toggle('on', !!marking);
     calibBtn.classList.toggle('on', !!picking);
+    zonesBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    zonesBtn.classList.toggle('on', showZones);
     if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
 
     const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
@@ -129,6 +134,7 @@
       g.fillStyle = '#1c2030'; g.fillRect(left, Y(p), right - left, 1);
       g.fillStyle = '#9598a1'; g.fillText(p.toFixed(2), right + 6, Y(p));
     }
+    if (marked && showZones && cal.ax != null) drawZones(left, right, s); // under the candles
     for (const b of bars) candle(b, left + b.i * slot + slot / 2, slot, Y, k);
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
@@ -150,6 +156,71 @@
       g.textBaseline = 'alphabetic';
     }
     showHint();
+  }
+
+  // The demand/supply lines of the screenshot: between A and B it has no candles, so a row that is red or green almost all the way across (and
+  // reaches B) is a zone line. The price written above it is taken from the image too (only its coloured pixels), so it is the exact text.
+  const isLine = [(r, gr, b) => r > 120 && r - gr > 60 && r - b > 40, (r, gr, b) => gr > 85 && gr - r > 50 && gr - b > 40];
+  const isText = [(r, gr, b) => r - gr > 35 && r - b > 20, (r, gr, b) => gr - r > 30 && gr - b > 25];
+
+  function findZones(ax, bx) {
+    const w = img.width, from = Math.max(0, Math.ceil(ax) + 1), to = Math.min(w, Math.floor(bx) - 1), list = [];
+    if (to - from < 10) return list;
+    const is = (test, x, y) => { const i = (y * w + x) * 4; return test(pixels[i], pixels[i + 1], pixels[i + 2]); };
+    for (let y = 0; y < img.height; y++) {
+      const hue = isLine.findIndex(test => {
+        let n = 0, end = 0;
+        for (let x = from; x < to; x++) if (is(test, x, y)) { n++; if (x >= to - 8) end++; }
+        return n >= (to - from) * .9 && end > 0;
+      });
+      if (hue < 0) continue;
+      const last = list[list.length - 1];
+      if (last && last.hue === hue && last.y + last.h === y) last.h++;
+      else list.push({ y, h: 1, hue });
+    }
+    for (const z of list) {
+      const i = ((z.y + (z.h >> 1)) * w + to - 5) * 4;
+      z.color = `rgb(${pixels[i]},${pixels[i + 1]},${pixels[i + 2]})`;
+      z.label = labelOf(z, list, to, is);
+    }
+    return list;
+  }
+
+  // the text just above a line, at its right end: the rightmost group of columns with pixels of the line's colour
+  function labelOf(z, list, to, is) {
+    let top = Math.max(0, z.y - 16);
+    for (const o of list) if (o !== z && o.y + o.h <= z.y) top = Math.max(top, o.y + o.h + 1);
+    const bottom = z.y - 1, test = isText[z.hue];
+    let x1 = -1, x0 = -1;
+    for (let x = to - 1; x >= Math.max(0, to - 150); x--) {
+      let any = false;
+      for (let y = top; y < bottom && !any; y++) any = is(test, x, y);
+      if (any) { if (x1 < 0) x1 = x; x0 = x; }
+      else if (x1 >= 0 && x0 - x > 5) break;
+    }
+    if (x1 < 0 || x1 - x0 < 12) return null;
+    let y0 = bottom, y1 = top;
+    for (let y = top; y < bottom; y++) for (let x = x0; x <= x1; x++) if (is(test, x, y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); break; }
+    const out = document.createElement('canvas');
+    out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+    const o = out.getContext('2d'), copy = o.createImageData(out.width, out.height);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (!is(test, x, y)) continue;
+      const i = (y * img.width + x) * 4, j = ((y - y0) * out.width + x - x0) * 4;
+      copy.data.set(pixels.subarray(i, i + 4), j);
+    }
+    o.putImageData(copy, 0, 0);
+    return { canvas: out, y: y0 };
+  }
+
+  function drawZones(left, right, s) {
+    const key = cal.ax + '|' + cal.bx;
+    if (!zones || zones.key !== key) zones = { key, list: findZones(cal.ax, cal.bx) };
+    for (const z of zones.list) {
+      g.fillStyle = z.color; g.fillRect(left, view.y + z.y * s, right - left, Math.max(1, z.h * s));
+      const t = z.label;
+      if (t) g.drawImage(t.canvas, right - 4 - t.canvas.width * s, view.y + t.y * s, t.canvas.width * s, t.canvas.height * s);
+    }
   }
 
   function candle(b, x, slot, Y, k) {
@@ -194,6 +265,7 @@
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
   c.onmousemove = e => { if (marking && view) { hoverX = imageX(e); draw(); } };
   const keep = () => chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal));
+  zonesBtn.onclick = () => { showZones = !showZones; draw(); };
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
 
   c.onclick = e => {
