@@ -134,7 +134,7 @@
       g.fillStyle = '#1c2030'; g.fillRect(left, Y(p), right - left, 1);
       g.fillStyle = '#9598a1'; g.fillText(p.toFixed(2), right + 6, Y(p));
     }
-    if (marked && showZones && cal.ax != null) drawZones(left, right, s); // under the candles
+    if (marked && showZones) drawZones(left, right, s); // under the candles
     for (const b of bars) candle(b, left + b.i * slot + slot / 2, slot, Y, k);
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
@@ -158,29 +158,55 @@
     showHint();
   }
 
-  // The demand/supply lines of the screenshot: between A and B it has no candles, so a row that is red or green almost all the way across (and
-  // reaches B) is a zone line. The price written above it is taken from the image too (only its coloured pixels), so it is the exact text.
+  // The demand/supply lines of the screenshot: a thin horizontal run of one same red or green that reaches B, however short (A plays no part).
+  // Candles do not pass: theirs are other shades, and where they do make a long run it is many rows thick. The price written above a line is
+  // taken from the image too (only its coloured pixels), so it is the exact text.
   const isLine = [(r, gr, b) => r > 120 && r - gr > 60 && r - b > 40, (r, gr, b) => gr > 85 && gr - r > 50 && gr - b > 40];
   const isText = [(r, gr, b) => r - gr > 35 && r - b > 20, (r, gr, b) => gr - r > 30 && gr - b > 25];
+  const MIN_RUN = 35, MAX_GAP = 10, MAX_THICK = 6; // image pixels; a gap is a candle drawn over the line
 
-  function findZones(ax, bx) {
-    const w = img.width, from = Math.max(0, Math.ceil(ax) + 1), to = Math.min(w, Math.floor(bx) - 1), list = [];
-    if (to - from < 10) return list;
-    const is = (test, x, y) => { const i = (y * w + x) * 4; return test(pixels[i], pixels[i + 1], pixels[i + 2]); };
-    for (let y = 0; y < img.height; y++) {
-      const hue = isLine.findIndex(test => {
-        let n = 0, end = 0;
-        for (let x = from; x < to; x++) if (is(test, x, y)) { n++; if (x >= to - 8) end++; }
-        return n >= (to - from) * .9 && end > 0;
-      });
-      if (hue < 0) continue;
-      const last = list[list.length - 1];
-      if (last && last.hue === hue && last.y + last.h === y) last.h++;
-      else list.push({ y, h: 1, hue });
+  // the line of one row: going left from B, pixels of the row's most repeated colour of that hue near B
+  function runAt(y, to, hue) {
+    const w = img.width, at = x => (y * w + x) * 4, seen = new Map();
+    for (let x = Math.max(0, to - 60); x < to; x++) {
+      const i = at(x);
+      if (!isLine[hue](pixels[i], pixels[i + 1], pixels[i + 2])) continue;
+      const key = (pixels[i] >> 4) + ',' + (pixels[i + 1] >> 4) + ',' + (pixels[i + 2] >> 4);
+      const e = seen.get(key) || { n: 0, i };
+      e.n++; seen.set(key, e);
     }
+    let best = null;
+    for (const e of seen.values()) if (!best || e.n > best.n) best = e;
+    if (!best || best.n < 12) return null;
+    const rgb = [pixels[best.i], pixels[best.i + 1], pixels[best.i + 2]];
+    let n = 0, gap = 0, start = to;
+    for (let x = to - 1; x >= 0 && gap <= MAX_GAP; x--) {
+      const i = at(x);
+      if (Math.abs(pixels[i] - rgb[0]) + Math.abs(pixels[i + 1] - rgb[1]) + Math.abs(pixels[i + 2] - rgb[2]) <= 45) { n++; gap = 0; start = x; }
+      else gap++;
+      if (start === to && gap > MAX_GAP) return null; // it does not reach B
+    }
+    return to - start >= MIN_RUN && n >= (to - start) * .8 ? { rgb, length: to - start } : null;
+  }
+
+  function findZones(bx) {
+    const to = Math.min(img.width, Math.floor(bx) - 1);
+    let list = [];
+    if (to < MIN_RUN) return list;
+    for (let y = 0; y < img.height; y++) {
+      for (let hue = 0; hue < 2; hue++) {
+        const run = runAt(y, to, hue);
+        if (!run) continue;
+        const last = list[list.length - 1];
+        if (last && last.hue === hue && last.y + last.h === y) { last.h++; if (run.length > last.length) Object.assign(last, run); }
+        else list.push(Object.assign({ y, h: 1, hue }, run));
+        break;
+      }
+    }
+    list = list.filter(z => z.h <= MAX_THICK);
+    const is = (test, x, y) => { const i = (y * img.width + x) * 4; return test(pixels[i], pixels[i + 1], pixels[i + 2]); };
     for (const z of list) {
-      const i = ((z.y + (z.h >> 1)) * w + to - 5) * 4;
-      z.color = `rgb(${pixels[i]},${pixels[i + 1]},${pixels[i + 2]})`;
+      z.color = `rgb(${z.rgb.join(',')})`;
       z.label = labelOf(z, list, to, is);
     }
     return list;
@@ -190,7 +216,8 @@
   function labelOf(z, list, to, is) {
     let top = Math.max(0, z.y - 16);
     for (const o of list) if (o !== z && o.y + o.h <= z.y) top = Math.max(top, o.y + o.h + 1);
-    const bottom = z.y - 1, test = isText[z.hue];
+    const bottom = z.y - 1, main = z.hue; // 0 = red, 1 = green; never brighter than the line (candles are)
+    const test = (r, gr, b) => isText[main](r, gr, b) && (main ? gr : r) <= z.rgb[main] + 25;
     let x1 = -1, x0 = -1;
     for (let x = to - 1; x >= Math.max(0, to - 150); x--) {
       let any = false;
@@ -198,11 +225,12 @@
       if (any) { if (x1 < 0) x1 = x; x0 = x; }
       else if (x1 >= 0 && x0 - x > 5) break;
     }
-    if (x1 < 0 || x1 - x0 < 12) return null;
+    if (x1 < 0 || x1 - x0 < 20) return null;
     let y0 = bottom, y1 = top;
     for (let y = top; y < bottom; y++) for (let x = x0; x <= x1; x++) if (is(test, x, y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); break; }
     const out = document.createElement('canvas');
-    out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+    out.width = x1 - x0 + 1; out.height = Math.max(1, y1 - y0 + 1);
+    if (out.height < 5 || out.height > 14) return null; // not a line of text
     const o = out.getContext('2d'), copy = o.createImageData(out.width, out.height);
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       if (!is(test, x, y)) continue;
@@ -214,8 +242,7 @@
   }
 
   function drawZones(left, right, s) {
-    const key = cal.ax + '|' + cal.bx;
-    if (!zones || zones.key !== key) zones = { key, list: findZones(cal.ax, cal.bx) };
+    if (!zones || zones.key !== cal.bx) zones = { key: cal.bx, list: findZones(cal.bx) };
     for (const z of zones.list) {
       g.fillStyle = z.color; g.fillRect(left, view.y + z.y * s, right - left, Math.max(1, z.h * s));
       const t = z.label;
