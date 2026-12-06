@@ -24,6 +24,8 @@ internal sealed class ToSImageForm : Form
     private readonly Func<DateTime, DateTime, List<CandleData>> _minutes;
     private readonly Func<Task<double?>> _barSpacing; // panel 2's candle width, followed as its zoom changes
     private double _spacing = 12;
+    private readonly Func<DateTime, DateTime, List<CandleData>>? _csvMinutes; // the Simulator's other source: the polling CSV
+    private bool _useCsv;             // websocket by default
     private readonly Func<(DateOnly Day, DateTime ClockUtc)>? _replay; // the Simulator's day and clock; null = live
     private bool _ready;
     private bool _busy;
@@ -38,8 +40,10 @@ internal sealed class ToSImageForm : Form
     public string Symbol => _symbol;
 
     public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles,
-        Func<Task<double?>> barSpacing, Func<(DateOnly Day, DateTime ClockUtc)>? replay = null)
+        Func<Task<double?>> barSpacing, Func<(DateOnly Day, DateTime ClockUtc)>? replay = null,
+        Func<DateTime, DateTime, List<CandleData>>? csvMinutes = null)
     {
+        _csvMinutes = csvMinutes;
         _symbol = symbol;
         _minutes = minuteCandles;
         _barSpacing = barSpacing;
@@ -107,10 +111,16 @@ internal sealed class ToSImageForm : Form
     {
         try
         {
-            if (_image == null) return;
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var type = root.GetProperty("type").GetString();
+            if (type == "source")
+            {
+                _useCsv = _csvMinutes != null && root.GetProperty("csv").GetBoolean();
+                _ = RefreshAsync(); // now, not at the next tick
+                return;
+            }
+            if (_image == null) return;
             if (type == "clear") File.Delete(CalibrationPath(_image));
             else if (type == "calib")
                 Write(CalibrationPath(_image), new Calibration(root.GetProperty("y1").GetDouble(), root.GetProperty("p1").GetDouble(),
@@ -191,7 +201,8 @@ internal sealed class ToSImageForm : Form
             today = day == today,
             replay = replay != null,
             candles,
-            premarket
+            premarket,
+            source = _csvMinutes == null ? null : _useCsv ? "csv" : "websocket" // null: no choice (live)
         });
         if (json == _lastCandles) return;
         _lastCandles = json;
@@ -204,7 +215,7 @@ internal sealed class ToSImageForm : Form
     {
         var open = TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(new TimeOnly(9, 30)), Eastern);
         var close = open.AddMinutes(390);
-        return _minutes(open, close)
+        return (_useCsv ? _csvMinutes! : _minutes)(open, close)
             .Where(m => m.Time >= open && m.Time < close && m.Close > 0)
             .OrderBy(m => m.Time)
             .GroupBy(m => (int)(m.Time - open).TotalMinutes / 15)

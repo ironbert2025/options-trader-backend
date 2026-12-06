@@ -342,6 +342,28 @@ internal static class SimulationDataLoader
             byTime[time] = quotes; // TimeOnly keys are unique by construction (built off real gaps) — no overwrite risk
     }
 
+    // The day's underlying price as the polling CSVs (Trades\Iv, SpotPrice column) saw it, as flat candles: one sample per poll, against
+    // the websocket's tick files. For the "ToS Imagen" window's source choice in the Simulator.
+    public static List<CandleData> LoadPollingSpotCandles(string symbol, DateOnly date)
+    {
+        if (!Directory.Exists(IvFolder)) return new();
+        var byTime = new SortedDictionary<TimeOnly, List<OptionQuoteDto>>();
+        foreach (var (side, type) in new[] { ("Call", OptionType.Call), ("Put", OptionType.Put) })
+            foreach (var file in Directory.EnumerateFiles(IvFolder, $"{symbol}_{side}_{date:yyyyMMdd}_*.csv"))
+                ReadQuotesInto(file, symbol, type, byTime);
+
+        var eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+        var ticks = new List<(DateTime Time, decimal Price)>();
+        foreach (var (time, quotes) in byTime)
+        {
+            var price = quotes.FirstOrDefault(q => q.SpotPrice > 0)?.SpotPrice;
+            if (price != null) ticks.Add((TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(time), eastern), price.Value));
+        }
+        return RemoveOutlierTicks(ticks)
+            .Select(t => new CandleData { Time = t.Time, Open = t.Price, High = t.Price, Low = t.Price, Close = t.Price })
+            .ToList();
+    }
+
     private static void ReadQuotesInto(string path, string symbol, OptionType type, SortedDictionary<TimeOnly, List<OptionQuoteDto>> byTime)
     {
         var lines = ReadAllLinesShared(path);

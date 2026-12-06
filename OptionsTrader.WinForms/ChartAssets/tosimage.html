@@ -7,6 +7,9 @@
   canvas { display: block; cursor: default; }
   #bar { position: fixed; right: 8px; top: 6px; display: flex; gap: 6px; align-items: center; }
   button { background: #1e222d; color: #d1d4dc; border: 1px solid #434651; border-radius: 3px; padding: 3px 10px; cursor: pointer; }
+  #source { display: none; font-size: 13px; background: #1e222d; border: 1px solid #434651; border-radius: 3px; padding: 2px 8px; }
+  #source label { cursor: pointer; }
+  #source input { vertical-align: -2px; margin: 0 4px 0 0; }
   button.on { background: #2962ff; color: #fff; }
   #msg { position: fixed; left: 8px; bottom: 8px; background: rgba(30,34,45,.92); border: 1px solid #434651; border-radius: 3px; padding: 4px 10px; font-size: 13px; display: none; }
   #ask { position: fixed; display: none; background: #1e222d; border: 1px solid #2962ff; border-radius: 4px; padding: 6px; font-size: 13px; }
@@ -15,7 +18,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="bar"><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="clear">Borrar calibración</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="clear">Borrar calibración</button></div>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
 <script>
@@ -50,7 +53,9 @@
     };
     next.src = url;
   }
-  function setCandles(d) { data = d; draw(); }
+  const sourceBox = document.getElementById('source');
+  sourceBox.onchange = e => chrome.webview.postMessage({ type: 'source', csv: e.target.value === 'csv' });
+  function setCandles(d) { data = d; sourceBox.style.display = d.source ? 'inline-block' : 'none'; draw(); } // the Simulator only
 
   // price <-> row of the image, from the two calibration points
   const priceAtRow = y => cal.p1 + (y - cal.y1) * (cal.p2 - cal.p1) / (cal.y2 - cal.y1);
@@ -141,7 +146,7 @@
       g.fillText(label, left + i * slot, Math.min(H, bodyH) - 4);
     if (data) {
       g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
-      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${bars.length ? '' : ' · sin velas RTH'}`, left + 4, 44);
+      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${data.source ? ' · ' + (data.source === 'csv' ? 'CSV' : 'websocket') : ''}${bars.length ? '' : ' · sin velas RTH'}`, left + 4, 44);
     }
     g.restore();
 

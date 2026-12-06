@@ -380,11 +380,21 @@ public class SimulatorForm : Form
             open.Close();
         }
         var symbol = _symbol;
-        _tosImage = new ToSImageForm(symbol,
-            (start, end) => _symbol == symbol && _lastChartClockUtc != DateTime.MinValue
-                ? MinuteCandleStore.FromTicks(_intradayCandles, start, end, _lastChartClockUtc)
-                : new List<OptionsTrader.Application.DTOs.Streaming.CandleData>(),
-            _rthChart.GetBarSpacingAsync, () => (_simDate, _lastChartClockUtc));
+        List<OptionsTrader.Application.DTOs.Streaming.CandleData> Replayed(
+            IReadOnlyList<OptionsTrader.Application.DTOs.Streaming.CandleData> ticks, DateTime start, DateTime end) =>
+            _symbol == symbol && _lastChartClockUtc != DateTime.MinValue
+                ? MinuteCandleStore.FromTicks(ticks, start, end, _lastChartClockUtc)
+                : new();
+        // the polling CSV of the replayed day, read once
+        DateOnly csvDay = default;
+        List<OptionsTrader.Application.DTOs.Streaming.CandleData> csv = new();
+        _tosImage = new ToSImageForm(symbol, (start, end) => Replayed(_intradayCandles, start, end),
+            _rthChart.GetBarSpacingAsync, () => (_simDate, _lastChartClockUtc),
+            (start, end) =>
+            {
+                if (csvDay != _simDate && _symbol == symbol) { csvDay = _simDate; csv = SimulationDataLoader.LoadPollingSpotCandles(symbol, csvDay); }
+                return Replayed(csv, start, end);
+            });
         _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
 
