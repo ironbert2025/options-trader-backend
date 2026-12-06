@@ -278,6 +278,11 @@
       g.fillStyle = z.color; g.fillRect(left, view.y + z.y * s, right - left, Math.max(1, z.h * s));
       const t = z.label;
       if (t) g.drawImage(t.canvas, right - 4 - t.canvas.width * s, view.y + t.y * s, t.canvas.width * s, t.canvas.height * s);
+      else { // the screenshot has no text there: the line's price from the calibration, in the line's colour
+        g.fillStyle = z.color; g.font = 'bold 12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
+        g.fillText('$' + priceAtRow(z.y + z.h / 2).toFixed(2), right - 4, view.y + z.y * s - 3);
+        g.textAlign = 'left';
+      }
     }
   }
 
