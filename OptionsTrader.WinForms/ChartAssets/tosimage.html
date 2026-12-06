@@ -18,7 +18,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="clear">Borrar calibración</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="points">Puntos</button><button id="clear">Borrar calibración</button></div>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
 <script>
@@ -26,7 +26,8 @@
   const calibBtn = document.getElementById('calib'), clearBtn = document.getElementById('clear');
   const marksBtn = document.getElementById('marks');
   const zonesBtn = document.getElementById('zones');
-  let showZones = true;
+  const pointsBtn = document.getElementById('points');
+  let showZones = true, showPoints = true;
   let zones = null;        // the zone lines found between A and B: {key, list}
   let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
   let hoverX = null;
@@ -86,6 +87,8 @@
     calibBtn.classList.toggle('on', !!picking);
     zonesBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
     zonesBtn.classList.toggle('on', showZones);
+    pointsBtn.style.display = cal && !picking && !marking ? '' : 'none';
+    pointsBtn.classList.toggle('on', showPoints);
     if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
 
     const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
@@ -140,6 +143,10 @@
       g.fillStyle = '#9598a1'; g.fillText(p.toFixed(2), right + 6, Y(p));
     }
     if (marked && showZones) drawZones(left, right, s); // under the candles
+    if (showPoints) { // the two calibration points, as the price scale has them (under the candles)
+      g.fillStyle = '#ffeb3b';
+      for (const p of [cal.p1, cal.p2]) g.fillRect(left, Y(p), right - left, 1);
+    }
     for (const b of bars) candle(b, left + b.i * slot + slot / 2, slot, Y, k);
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
@@ -149,6 +156,17 @@
       g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${data.source ? ' · ' + (data.source === 'csv' ? 'CSV' : 'websocket') : ''}${bars.length ? '' : ' · sin velas RTH'}`, left + 4, 44);
     }
     g.restore();
+
+    if (showPoints) {
+      g.strokeStyle = '#ffeb3b'; g.lineWidth = 1;
+      for (const p of [cal.p1, cal.p2]) { g.beginPath(); g.moveTo(0, Y(p) + .5); g.lineTo(cut * s, Y(p) + .5); g.stroke(); } // over the image
+      g.font = 'bold 12px Segoe UI'; g.textBaseline = 'middle'; g.textAlign = 'left';
+      for (const p of [cal.p1, cal.p2]) {
+        g.fillStyle = '#ffeb3b'; g.fillRect(right, Y(p) - 9, AXIS, 18);
+        g.fillStyle = '#000'; g.fillText(p.toFixed(2), right + 6, Y(p));
+      }
+      g.textBaseline = 'alphabetic';
+    }
 
     // the live price: one line across the image and the candles
     if (all.length) {
@@ -297,6 +315,7 @@
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
   c.onmousemove = e => { if (marking && view) { hoverX = imageX(e); draw(); } };
   const keep = () => chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal));
+  pointsBtn.onclick = () => { showPoints = !showPoints; draw(); };
   zonesBtn.onclick = () => { showZones = !showZones; draw(); };
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
 
