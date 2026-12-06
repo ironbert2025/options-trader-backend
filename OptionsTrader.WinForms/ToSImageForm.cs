@@ -120,6 +120,11 @@ internal sealed class ToSImageForm : Form
                 _ = RefreshAsync(); // now, not at the next tick
                 return;
             }
+            if (type == "fit") // the page's content width: the window as wide as the image and the session need
+            {
+                if (WindowState == FormWindowState.Normal) ClientSize = new Size(Math.Max(280, root.GetProperty("width").GetInt32()), ClientSize.Height);
+                return;
+            }
             if (_image == null) return;
             if (type == "clear") File.Delete(CalibrationPath(_image));
             else if (type == "calib")

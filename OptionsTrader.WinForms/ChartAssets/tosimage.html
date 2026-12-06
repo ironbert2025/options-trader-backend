@@ -5,7 +5,7 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #d1d4dc; font-family: Segoe UI, Arial, sans-serif; }
   canvas { display: block; cursor: default; }
-  #bar { position: fixed; right: 8px; top: 6px; display: flex; gap: 6px; align-items: center; }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 6px; background: #0b0d12; }
   button { background: #1e222d; color: #d1d4dc; border: 1px solid #434651; border-radius: 3px; padding: 3px 10px; cursor: pointer; }
   #source { display: none; font-size: 13px; background: #1e222d; border: 1px solid #434651; border-radius: 3px; padding: 2px 8px; }
   #source label { cursor: pointer; }
@@ -17,8 +17,8 @@
 </style>
 </head>
 <body>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="points">Puntos</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
 <canvas id="c"></canvas>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="points">Puntos</button><button id="clear">Borrar calibración</button></div>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
 <script>
@@ -36,7 +36,9 @@
   let picking = null;      // while calibrating: the points taken so far
   let pending = null;      // the clicked row waiting for its price
   let view = null;         // where the image is on screen: {x, y, s}
-  const LIVE_MIN = 300, AXIS = 62;
+  const LIVE_MIN = 250, AXIS = 62;
+  const barEl = document.getElementById('bar'), fitBtn = document.getElementById('fit');
+  let fitPending = false;  // ask the window for the width this content needs (once the candles are known)
 
   function setImage(url, calibration, message) {
     empty = message || '';
@@ -44,7 +46,7 @@
     if (!url) { img = null; cal = null; draw(); return; }
     const next = new Image();
     next.onload = () => {
-      img = next; cal = calibration; zones = null;
+      img = next; cal = calibration; zones = null; fitPending = true;
       const off = document.createElement('canvas');
       off.width = img.width; off.height = img.height;
       const o = off.getContext('2d', { willReadFrequently: true });
@@ -77,7 +79,7 @@
   }
 
   function draw() {
-    const W = innerWidth, H = innerHeight, ratio = devicePixelRatio || 1;
+    const W = innerWidth, H = Math.max(100, innerHeight - barEl.offsetHeight), ratio = devicePixelRatio || 1;
     c.width = W * ratio; c.height = H * ratio; c.style.width = W + 'px'; c.style.height = H + 'px';
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
@@ -85,6 +87,7 @@
     marksBtn.style.display = cal && !picking ? '' : 'none';
     marksBtn.classList.toggle('on', !!marking);
     calibBtn.classList.toggle('on', !!picking);
+    fitBtn.style.display = cal && !picking && !marking ? '' : 'none';
     zonesBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
     zonesBtn.classList.toggle('on', showZones);
     pointsBtn.style.display = cal && !picking && !marking ? '' : 'none';
@@ -117,10 +120,11 @@
     }
     // the candles have panel 2's width (its bar spacing); the area at the right is as wide as a whole session of them (at most 65% of the window)
     const spacing = (data && data.spacing) || 12;
-    const liveW = Math.min(Math.max(LIVE_MIN, 26 * spacing + AXIS + 12), Math.max(LIVE_MIN, W * .65));
+    const liveW = Math.max(LIVE_MIN, 26 * spacing + AXIS + 8); // 26 candles and the axis, no more
     const marked = cal.bx != null;
     const cut = marked ? cal.bx : img.width; // from B on, the image gives way to the session on black
-    const s = Math.min(H / ((top - bottom) * perPrice), Math.max(.1, (W - liveW) / cut));
+    const sHeight = H / ((top - bottom) * perPrice);
+    const s = Math.min(sHeight, Math.max(.1, (W - liveW) / cut));
     const k = s * perPrice;
     const Y = p => (top - p) * k;
     view = { x: 0, y: Y(imgTop), s };
@@ -132,7 +136,11 @@
       for (const p of pre) candle(p, b - (22 - p.i) * step + step / 2, step, Y, k);
     }
 
-    const left = cut * s + (marked ? 0 : 4), right = W - AXIS, slot = Math.min(spacing, (right - left) / 26);
+    const left = cut * s + (marked ? 0 : 4), slot = Math.min(spacing, Math.max(1, (W - AXIS - 8 - left) / 26)), right = left + 26 * slot;
+    if (fitPending && data) { // the window wide enough for the image at full height plus the session; extra width stays black on the right
+      fitPending = false;
+      chrome.webview.postMessage({ type: 'fit', width: Math.ceil(cut * sHeight + (marked ? 0 : 4) + liveW) });
+    }
     const bodyH = (top - bottom) * k;
     g.save(); g.beginPath(); g.rect(left - 4, 0, W - left + 4, H); g.clip();
     // price grid and its axis
@@ -153,7 +161,7 @@
       g.fillText(label, left + i * slot, Math.min(H, bodyH) - 4);
     if (data) {
       g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
-      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${data.source ? ' · ' + (data.source === 'csv' ? 'CSV' : 'websocket') : ''}${bars.length ? '' : ' · sin velas RTH'}`, left + 4, 44);
+      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${data.source ? ' · ' + (data.source === 'csv' ? 'CSV' : 'websocket') : ''}${bars.length ? '' : ' · sin velas RTH'}`, left + 4, 18);
     }
     g.restore();
 
@@ -314,7 +322,8 @@
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
   c.onmousemove = e => { if (marking && view) { hoverX = imageX(e); draw(); } };
-  const keep = () => chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal));
+  const keep = () => { fitPending = true; chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal)); };
+  fitBtn.onclick = () => { fitPending = true; draw(); };
   pointsBtn.onclick = () => { showPoints = !showPoints; draw(); };
   zonesBtn.onclick = () => { showZones = !showZones; draw(); };
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
@@ -328,7 +337,7 @@
       draw(); return;
     }
     if (!picking || !view || pending) return;
-    const x = (e.clientX - view.x) / view.s, y = (e.clientY - view.y) / view.s;
+    const x = (e.clientX - view.x) / view.s, y = (e.clientY - c.getBoundingClientRect().top - view.y) / view.s;
     if (x < 0 || y < 0 || x > img.width || y > img.height) return;
     pending = { y: snap(x, y) };
     ask.style.left = Math.min(e.clientX + 12, innerWidth - 190) + 'px';
