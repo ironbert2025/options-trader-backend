@@ -39,7 +39,7 @@ public class TwoPanelChartsControl : UserControl
             open.Activate();
             return;
         }
-        var window = new ToSImageForm(_symbol, panel.GetMinuteCandles);
+        var window = new ToSImageForm(_symbol, panel.GetMinuteCandles, panel.GetBarSpacingAsync);
         _tosImage = window;
         void CloseWithCharts(object? s, EventArgs e) { if (!window.IsDisposed) window.Close(); }
         Disposed += CloseWithCharts;

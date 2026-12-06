@@ -384,7 +384,7 @@ public class SimulatorForm : Form
             (start, end) => _symbol == symbol && _lastChartClockUtc != DateTime.MinValue
                 ? MinuteCandleStore.FromTicks(_intradayCandles, start, end, _lastChartClockUtc)
                 : new List<OptionsTrader.Application.DTOs.Streaming.CandleData>(),
-            () => (_simDate, _lastChartClockUtc));
+            _rthChart.GetBarSpacingAsync, () => (_simDate, _lastChartClockUtc));
         _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
 

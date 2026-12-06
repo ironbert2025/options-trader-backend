@@ -989,6 +989,14 @@ public class SimulatedChartPanel : Panel
     // SMA20/40 + SMA100/200 trend ("up"/"down"/null each) — see ChartPanel.OnTrendStateChanged.
     public event Action<string?, string?>? OnTrendStateChanged;
 
+    // CSS px per candle at this chart's current zoom (the ToS Imagen window draws its candles with the same width); null while the page is not up.
+    internal async Task<double?> GetBarSpacingAsync()
+    {
+        if (_webView.CoreWebView2 == null) return null;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("chart.timeScale().options().barSpacing");
+        return double.TryParse(result, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+    }
+
     // The "1 Min Chart" button: same as a double click on the newest candle shown — the one forming at the
     // replay clock — through the same OnCandleDetailRequested path.
     public async Task RequestLastCandleDetailAsync()

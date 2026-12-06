@@ -92,13 +92,16 @@
       const hi = Math.max(...bars.map(b => b.h)), lo = Math.min(...bars.map(b => b.l)), pad = (imgTop - imgBottom) * .02;
       top = Math.max(top, hi + pad); bottom = Math.min(bottom, lo - pad);
     }
-    const s = Math.min(H / ((top - bottom) * perPrice), Math.max(.1, (W - LIVE_MIN) / img.width));
+    // the candles have panel 2's width (its bar spacing); the area at the right is as wide as a whole session of them (at most 65% of the window)
+    const spacing = (data && data.spacing) || 12;
+    const liveW = Math.min(Math.max(LIVE_MIN, 26 * spacing + AXIS + 12), Math.max(LIVE_MIN, W * .65));
+    const s = Math.min(H / ((top - bottom) * perPrice), Math.max(.1, (W - liveW) / img.width));
     const k = s * perPrice;
     const Y = p => (top - p) * k;
     view = { x: 0, y: Y(imgTop), s };
     g.drawImage(img, 0, view.y, img.width * s, img.height * s);
 
-    const left = img.width * s + 4, right = W - AXIS, slot = (right - left) / 26;
+    const left = img.width * s + 4, right = W - AXIS, slot = Math.min(spacing, (right - left) / 26);
     const bodyH = (top - bottom) * k;
     g.save(); g.beginPath(); g.rect(left - 4, 0, W - left + 4, H); g.clip();
     // price grid and its axis
@@ -112,7 +115,7 @@
       const x = left + b.i * slot + slot / 2, up = b.c >= b.o;
       g.fillStyle = up ? '#26a69a' : '#ef5350';
       g.fillRect(x - .5, Y(b.h), 1, Math.max(1, (b.h - b.l) * k));
-      const w = Math.max(2, slot * .7);
+      const w = bodyWidth(slot);
       g.fillRect(x - w / 2, Y(Math.max(b.o, b.c)), w, Math.max(1, Math.abs(b.c - b.o) * k));
     }
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
@@ -135,6 +138,13 @@
       g.textBaseline = 'alphabetic';
     }
     showHint();
+  }
+
+  // the candle body panel 2's chart library (lightweight-charts) draws for a bar spacing
+  function bodyWidth(spacing) {
+    if (spacing >= 2.5 && spacing <= 4) return 3;
+    const k = 1 - .2 * Math.atan(Math.max(4, spacing) - 4) / (Math.PI / 2);
+    return Math.max(1, Math.min(Math.floor(spacing * k), Math.floor(spacing)));
   }
 
   function mark(y, text, width) {

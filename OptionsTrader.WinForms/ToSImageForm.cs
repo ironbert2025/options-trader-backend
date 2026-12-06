@@ -20,6 +20,8 @@ internal sealed class ToSImageForm : Form
     private readonly string _folder;
     private readonly string _positionKey;
     private readonly Func<DateTime, DateTime, List<CandleData>> _minutes;
+    private readonly Func<Task<double?>> _barSpacing; // panel 2's candle width, followed as its zoom changes
+    private double _spacing = 12;
     private readonly Func<(DateOnly Day, DateTime ClockUtc)>? _replay; // the Simulator's day and clock; null = live
     private bool _ready;
     private bool _busy;
@@ -34,10 +36,11 @@ internal sealed class ToSImageForm : Form
     public string Symbol => _symbol;
 
     public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles,
-        Func<(DateOnly Day, DateTime ClockUtc)>? replay = null)
+        Func<Task<double?>> barSpacing, Func<(DateOnly Day, DateTime ClockUtc)>? replay = null)
     {
         _symbol = symbol;
         _minutes = minuteCandles;
+        _barSpacing = barSpacing;
         _replay = replay;
         if (replay != null) _timer.Interval = 250; // follow the replay closely
         _folder = Path.Combine(RootFolder, symbol.TrimStart('$').ToUpperInvariant()); // $SPX -> SPX
@@ -172,8 +175,11 @@ internal sealed class ToSImageForm : Form
                 else _fallbackDay = null;
             }
         }
+        try { _spacing = await _barSpacing() ?? _spacing; }
+        catch { /* the chart is going away: keep the last width */ }
         var json = JsonSerializer.Serialize(new
         {
+            spacing = _spacing,
             symbol = _symbol,
             day = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             today = day == today,

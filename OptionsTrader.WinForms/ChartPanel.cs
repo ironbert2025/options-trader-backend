@@ -232,6 +232,14 @@ public class ChartPanel : Panel
     // "clock" of the live candle-detail window.
     internal DateTime LastTickUtc => _lastTickUtc == DateTime.MinValue ? DateTime.UtcNow : _lastTickUtc;
 
+    // CSS px per candle at this chart's current zoom (the ToS Imagen window draws its candles with the same width); null while the page is not up.
+    internal async Task<double?> GetBarSpacingAsync()
+    {
+        if (_webView.CoreWebView2 == null) return null;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("chart.timeScale().options().barSpacing");
+        return double.TryParse(result, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+    }
+
     // The "1 Min Chart" button: same as a double click on the newest candle of this chart — the one still forming
     // during the session — so it opens the 1-minute window through the same OnCandleDetailRequested path.
     public async Task RequestLastCandleDetailAsync()
