@@ -1801,7 +1801,7 @@ public class SimulatorForm : Form
         _rthChart.ResetWickStateForDay(date); // see its own comment — must happen before any arrow gets drawn
         _hourlyChart.WatchStartDate = date; // Piso/Techo Cruce/Rebote must not fire against backfilled prior-context candles
         _simExp  = _cmbExp.SelectedItem is string expStr && DateOnly.TryParse(expStr, out var expDate) ? expDate : null;
-        _steps   = SimulationDataLoader.LoadDay(symbol, date, _simExp);
+        _steps   = SimulationDataLoader.LoadDay(symbol, date, _simExp, extendToClose: true);
         // Same amount of surrounding context the live charts default to (7 days for 1h, 3 for the
         // two 15m panels) — see ChartPanel.LoadHistoryAsync's visibleDays.
         _hourlyCandles   = SimulationDataLoader.LoadHourlyCandlesWithContext(symbol, date);
@@ -2378,6 +2378,8 @@ public class SimulatorForm : Form
 
         var step = _steps[_currentIndex];
         _lblStep.Text = $"Paso {_currentIndex + 1}/{_steps.Count} — {EasternTime(step.Time):HH:mm:ss} — Spot {step.UnderlyingPrice:F2}";
+        // orange: past the last recorded options poll, the premiums on screen are that poll's (step.QuotesFrozenAt)
+        _lblStep.ForeColor = step.QuotesFrozenAt != null ? Color.DarkOrange : SystemColors.ControlText;
 
         (_lastOtmCalls, _lastOtmPuts) = Form1.PopulateQuotesGrid(_dgvChain, step.Quotes, _ticker, applyCountsFilter: true, selectedCounts: _selectedCounts,
             forcedStrikes: ShownStrikes(step.Quotes), highlightedStrikes: ShownStrikes(step.Quotes));
