@@ -202,6 +202,14 @@ public partial class Form1 : Form
         LoadRadioSelection(grpContracts, ContractsSettingsStore.Load());
         ApplyRadioStyle(grpCounts);
         chkSaveDumps.Checked = DumpSettingsStore.Load();
+        // the external images from this app's ToS Imagen window instead of the screen coordinates (on by default)
+        var chkToSImageCapture = new CheckBox
+        {
+            Text = "Capturar desde ToS Imagen (no coordenadas)", AutoSize = true, Location = new Point(525, 342),
+            Checked = ToSImageCaptureSettingsStore.Enabled
+        };
+        chkToSImageCapture.CheckedChanged += (s, e) => ToSImageCaptureSettingsStore.Save(chkToSImageCapture.Checked);
+        tabSettings.Controls.Add(chkToSImageCapture);
         chkShowOrderConfirmation.Checked = OrderConfirmationSettingsStore.Load();
         grpOptionsChainNext.Visible = !chkHideNextExpDate.Checked;
         // The Options Quotes tab no longer shows the option values (performance): the grids stay alive — the Charts tab opens its
@@ -3796,7 +3804,7 @@ public partial class Form1 : Form
         // own comment.
         var simulationLocalId = isSimulation ? Guid.NewGuid() : (Guid?)null;
         // Screenshot of the symbol's external screen region at the moment of the Open (null without saved coordinates).
-        var openExtPath = ExternalScreenCapture.CaptureForTrade(symbol, rowType, "OpenExt");
+        var openExtPath = await ExternalScreenCapture.CaptureForTradeAsync(symbol, rowType, "OpenExt");
         newRow.Tag = new TradeRowTag(tradeId, entryTime, suppressAutoClose, accountHash, occSymbol, quantity,
             ExpirationDate: expDate, EntrySpotPrice: entrySpot, EntrySpotColor: entrySpotColor,
             LocalId: simulationLocalId, EntryExtImagePath: openExtPath, ProjectionMd: projectionMd, RangeTrades: rangeTrades,
@@ -5056,7 +5064,7 @@ public partial class Form1 : Form
         // though they skip everything after the isSimulation gate further down.
         var closeChartPath = await SaveTradeChartSnapshotAsync(symbol, type, "Close");
         // Same moment, the symbol's external screen region (null without saved coordinates).
-        var closeExtPath = ExternalScreenCapture.CaptureForTrade(symbol, type, "CloseExt");
+        var closeExtPath = await ExternalScreenCapture.CaptureForTradeAsync(symbol, type, "CloseExt");
 
         // Telegram push: the 3-chart snapshot + a caption describing the close (symbol, PnL%, etc).
         // Was gated on tradeId > 0 ("this trade reached the API") — but SendTradeCloseTelegramPushAsync

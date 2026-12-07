@@ -598,7 +598,7 @@ public class TwoPanelChartsControl : UserControl
                     note = "sin imagen: sin ticks";
                 else
                 {
-                    externalPath = ExternalScreenCapture.CaptureToFile(_symbol,
+                    externalPath = await ExternalScreenCapture.CaptureToFileAsync(_symbol,
                         Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_ext.png"));
                     if (!IsPriceActionVisible()) note = "sin imagen: chart no visible";
                     else
@@ -1195,7 +1195,7 @@ public class TwoPanelChartsControl : UserControl
             }
         }
         catch { grid = null; }
-        try { external = ExternalScreenCapture.CaptureToFile(_symbol, Path.Combine(run.ImageFolder, baseName + "_ext.png")); }
+        try { external = await ExternalScreenCapture.CaptureToFileAsync(_symbol, Path.Combine(run.ImageFolder, baseName + "_ext.png")); }
         catch { external = null; }
         try
         {
@@ -1294,7 +1294,7 @@ public class TwoPanelChartsControl : UserControl
                     await Task.Delay(PriceActionPaintDelay); // let the charts paint the tick that triggered this
                     if (IsDisposed) break;
                     // The symbol's external screen region (ThinkOrSwim charts), same instant — nothing without saved coordinates.
-                    externalPath = ExternalScreenCapture.CaptureToFile(_symbol,
+                    externalPath = await ExternalScreenCapture.CaptureToFileAsync(_symbol,
                         Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(req.FileName) + "_ext.png"));
                     if (!IsPriceActionVisible())
                     {
@@ -1846,17 +1846,7 @@ public class TwoPanelChartsControl : UserControl
         {
             // The external (ThinkOrSwim) screen region is taken first, right at the click — it is instant, while the combined
             // image takes ~250 ms — so both show nearly the same moment. Only for a symbol with saved screen coordinates.
-            Bitmap? external = null;
-            if (ExternalScreenCapture.RectFor(_symbol) is { } rect)
-            {
-                try
-                {
-                    external = new Bitmap(rect.Width, rect.Height);
-                    using var g = Graphics.FromImage(external);
-                    g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
-                }
-                catch { external?.Dispose(); external = null; }
-            }
+            var external = await ExternalScreenCapture.CaptureBitmapAsync(_symbol); // ToS Imagen window or screen coordinates, per Settings
             using var combined = await CaptureCombinedChartImageAsync();
             if (combined == null) { external?.Dispose(); return; }
             var imagePath = ManualChartMarkdownStore.SaveImage(subFolder, _symbol, combined);

@@ -39,6 +39,22 @@ internal sealed class ToSImageForm : Form
 
     public string Symbol => _symbol;
 
+    // The live windows (not the Simulator's), for the external images (ExternalScreenCapture).
+    private static readonly List<ToSImageForm> Live = new();
+    internal static ToSImageForm? LiveFor(string symbol) =>
+        Live.LastOrDefault(w => !w.IsDisposed && string.Equals(w._symbol, symbol, StringComparison.OrdinalIgnoreCase));
+
+    // The chart as drawn (the page's canvas: no buttons, no hints), as PNG. Null while minimized or not loaded yet.
+    internal async Task<byte[]?> CaptureChartPngAsync()
+    {
+        if (InvokeRequired) return await (Task<byte[]?>)Invoke(CaptureChartPngAsync);
+        if (IsDisposed || !_ready || WindowState == FormWindowState.Minimized || _web.CoreWebView2 == null) return null;
+        var json = await _web.CoreWebView2.ExecuteScriptAsync("document.getElementById('c').toDataURL('image/png')");
+        var url = JsonSerializer.Deserialize<string>(json);
+        var comma = url?.IndexOf(',') ?? -1;
+        return comma < 0 ? null : Convert.FromBase64String(url![(comma + 1)..]);
+    }
+
     public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles,
         Func<Task<double?>> barSpacing, Func<(DateOnly Day, DateTime ClockUtc)>? replay = null,
         Func<DateTime, DateTime, List<CandleData>>? csvMinutes = null)
@@ -49,6 +65,11 @@ internal sealed class ToSImageForm : Form
         _barSpacing = barSpacing;
         _replay = replay;
         if (replay != null) _timer.Interval = 250; // follow the replay closely
+        else
+        {
+            Live.Add(this);
+            FormClosed += (s, e) => Live.Remove(this);
+        }
         _folder = Path.Combine(RootFolder, symbol.TrimStart('$').ToUpperInvariant()); // $SPX -> SPX
         _positionKey = $"tosimage_{symbol.TrimStart('$')}";
         Text = $"{symbol} — ToS Imagen";
