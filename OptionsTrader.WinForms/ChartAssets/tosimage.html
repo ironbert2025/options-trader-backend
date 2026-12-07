@@ -29,6 +29,7 @@
   const pointsBtn = document.getElementById('points');
   let showZones = true, showPoints = true;
   let zones = null;        // the zone lines found between A and B: {key, list}
+  let onlyB = false;       // the quick flow after the prices: only B (A is optional)
   let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
   let hoverX = null;
   const msg = document.getElementById('msg'), ask = document.getElementById('ask'), priceBox = document.getElementById('price');
@@ -40,13 +41,15 @@
   const barEl = document.getElementById('bar'), fitBtn = document.getElementById('fit');
   let fitPending = false;  // ask the window for the width this content needs (once the candles are known)
 
-  function setImage(url, calibration, message) {
+  // ask: no calibration yet -> straight into calibrating (prices, then B)
+  function setImage(url, calibration, message, ask) {
     empty = message || '';
     cancel();
     if (!url) { img = null; cal = null; draw(); return; }
     const next = new Image();
     next.onload = () => {
       img = next; cal = calibration; zones = null; fitPending = true; pitchCache = undefined;
+      if (!cal && ask) picking = [];
       const off = document.createElement('canvas');
       off.width = img.width; off.height = img.height;
       const o = off.getContext('2d', { willReadFrequently: true });
@@ -102,8 +105,8 @@
       if (picking) for (const p of picking) mark(p.y * s, p.price.toFixed(2), img.width * s);
       if (pending) mark(pending.y * s, '?', img.width * s);
       if (marking) {
-        marking.forEach((x, i) => vmark(x * s, i ? 'B' : 'A', img.height * s));
-        if (hoverX != null) vmark(hoverX * s, marking.length ? 'B' : 'A', img.height * s);
+        marking.forEach((x, i) => vmark(x * s, onlyB || i ? 'B' : 'A', img.height * s));
+        if (hoverX != null) vmark(hoverX * s, onlyB || marking.length ? 'B' : 'A', img.height * s);
       }
       showHint();
       return;
@@ -341,13 +344,14 @@
     if (img && picking) text = picking.length === 0 ? 'Click en una línea de la imagen y escribe su precio (punto 1 de 2). Esc cancela.'
       : 'Click en otra línea bien alejada y escribe su precio (punto 2 de 2).';
     else if (img && !cal) text = 'Imagen sin calibrar: pulsa "Calibrar".';
+    else if (img && marking && onlyB) text = 'Click donde empieza la sesión de hoy, la franja oscura de las 9:30 (línea B). Esc cancela.';
     else if (img && marking) text = marking.length === 0 ? 'Click donde empieza la franja del premarket (línea A). Esc cancela.'
       : 'Click donde termina la franja gris y empieza la sesión (línea B).';
     else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
@@ -362,6 +366,7 @@
   c.onclick = e => {
     if (marking && view) {
       const mx = imageX(e);
+      if (onlyB) { cal = Object.assign({}, cal, { bx: mx }); cancel(); keep(); draw(); return; }
       if (marking.length && mx <= marking[0] + 5) return; // B goes to the right of A
       marking.push(mx);
       if (marking.length === 2) { cal = Object.assign({}, cal, { ax: marking[0], bx: marking[1] }); cancel(); keep(); }
@@ -391,7 +396,7 @@
               ax: cal ? cal.ax : null, bx: cal ? cal.bx : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
       keep();
-      if (cal.bx == null) marking = []; // go on with the vertical marks
+      if (cal.bx == null) { marking = []; onlyB = true; } // go on with B (A is optional: "Líneas A/B")
     }
     draw();
   }

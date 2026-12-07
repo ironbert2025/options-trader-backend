@@ -186,17 +186,25 @@ internal sealed class ToSImageForm : Form
             return;
         }
         if (newest.FullName == _image && newest.LastWriteTimeUtc == _imageWritten) return;
+        if (DateTime.UtcNow - newest.LastWriteTimeUtc < TimeSpan.FromSeconds(1)) return; // still being written: once it has settled
+        var replaced = _image != null; // a new or overwritten image while the window is open
 
         byte[] bytes;
         try { bytes = await File.ReadAllBytesAsync(newest.FullName); }
         catch (IOException) { return; } // still being copied
         var mime = newest.Extension.ToLowerInvariant() switch { ".png" => "image/png", ".bmp" => "image/bmp", _ => "image/jpeg" };
-        var calibration = Read<Calibration>(CalibrationPath(newest.FullName));
+        // a calibration older than the image belongs to the screenshot it replaced (prices and the 9:30 band have moved): dropped
+        var calibrationPath = CalibrationPath(newest.FullName);
+        if (File.Exists(calibrationPath) && File.GetLastWriteTimeUtc(calibrationPath) < newest.LastWriteTimeUtc)
+            try { File.Delete(calibrationPath); } catch { /* read as none below anyway */ }
+        var calibration = File.Exists(calibrationPath) && File.GetLastWriteTimeUtc(calibrationPath) >= newest.LastWriteTimeUtc
+            ? Read<Calibration>(calibrationPath) : null;
         _image = newest.FullName;
         _imageWritten = newest.LastWriteTimeUtc;
         Text = $"{_symbol} — {newest.Name} ({newest.LastWriteTime:MM-dd HH:mm})";
         await RunAsync($"setImage({JsonSerializer.Serialize($"data:{mime};base64,{Convert.ToBase64String(bytes)}")}, " +
-                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2, ax = calibration.Ax, bx = calibration.Bx }))}, null);");
+                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2, ax = calibration.Ax, bx = calibration.Bx }))}, null, true);");
+        if (replaced && calibration == null) AskForCalibration();
     }
 
     // Today's 15m RTH candles out of the 1-minute ones; before today has any, those of the last session (said so on screen).
@@ -260,6 +268,21 @@ internal sealed class ToSImageForm : Form
             .Select(g => new Bar(g.Key, g.First().Open, g.Max(m => m.High), g.Min(m => m.Low), g.Last().Close))
             .ToList();
     }
+
+    // The image changed and waits for its calibration: this window to the front, its taskbar button flashing until it is used.
+    private void AskForCalibration()
+    {
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        var info = new FlashInfo { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<FlashInfo>(), Window = Handle, Flags = 0x2 | 0xC }; // tray, until foreground
+        FlashWindowEx(ref info);
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FlashInfo { public uint Size; public IntPtr Window; public uint Flags; public uint Count; public uint Timeout; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool FlashWindowEx(ref FlashInfo info);
 
     private async Task RunAsync(string script)
     {
