@@ -388,6 +388,35 @@
 
   // The screenshot's candle pitch (image pixels per 15 minutes): ThinkOrSwim shades each regular session darker, 26 candles wide, so the
   // width of a whole dark band between two gray ones / 26. Null when no whole band is seen.
+  // B, found: the last step from a gray band to a dark one (today's session) before the price axis (darker still), on rows free of
+  // candles; at least two rows agreeing, in the right part of the image. Null = not found (the image shows no band of today yet).
+  function autoB() {
+    const w = img.width, votes = [];
+    for (const f of [.3, .45, .6, .75, .85, .92]) {
+      const y = Math.round(img.height * f);
+      let state = null, start = null, found = null;
+      for (let x = 0; x <= w; x++) {
+        let cls = 'end';
+        if (x < w) {
+          const i = (y * w + x) * 4, r = pixels[i], gr = pixels[i + 1], b = pixels[i + 2];
+          if (Math.max(r, gr, b) - Math.min(r, gr, b) > 20) continue; // a candle or a line
+          cls = r < 15 ? 'axis' : r < 40 ? 'dark' : r < 85 ? 'gray' : null;
+          if (!cls) continue;
+        }
+        if (cls === state) continue;
+        if (state === 'dark' && start != null && x - start >= 8) found = start;
+        start = state === 'gray' && cls === 'dark' ? x : null;
+        state = cls;
+      }
+      if (found != null && found > w * .4) votes.push(found);
+    }
+    const best = votes.map(v => [v, votes.filter(o => Math.abs(o - v) <= 1).length]).sort((a, b) => b[1] - a[1])[0];
+    return best && best[1] >= 2 ? best[0] : null;
+  }
+
+  let noteText = '', noteTimer = null;
+  function note(text) { noteText = text; clearTimeout(noteTimer); noteTimer = setTimeout(() => { noteText = ''; showHint(); }, 10000); }
+
   let pitchCache;
   function tosPitch() {
     if (pitchCache !== undefined) return pitchCache;
@@ -443,6 +472,7 @@
       : 'Click donde termina la franja gris y empieza la sesión (línea B).';
     else if (img && arrowing) text = arrowing.x == null ? 'Flecha: click donde empieza. Esc cancela.' : 'Click con la punta sobre la zona (DZ o SZ).';
     else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
+    if (!text && noteText) text = noteText;
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
@@ -519,7 +549,11 @@
               ax: cal ? cal.ax : null, bx: cal ? cal.bx : null, arrows: cal ? cal.arrows : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
       keep();
-      if (cal.bx == null) { marking = []; onlyB = true; } // go on with B (A is optional: "Líneas A/B")
+      if (cal.bx == null) { // B: found in the image when it can be, else asked for (A is optional: "Líneas A/B")
+        const b = autoB();
+        if (b != null) { cal = Object.assign({}, cal, { bx: b }); keep(); note('Línea B puesta sola (inicio de la franja oscura de hoy). Si no está bien, corrígela con "Líneas A/B".'); }
+        else { marking = []; onlyB = true; }
+      }
     }
     draw();
   }
