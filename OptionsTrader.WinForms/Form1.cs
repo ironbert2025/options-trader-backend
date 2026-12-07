@@ -202,15 +202,6 @@ public partial class Form1 : Form
         LoadRadioSelection(grpContracts, ContractsSettingsStore.Load());
         ApplyRadioStyle(grpCounts);
         chkSaveDumps.Checked = DumpSettingsStore.Load();
-        // the external images from this app's ToS Imagen window instead of the screen coordinates (on by default); under "Stop polling at 11"
-        var chkToSImageCapture = new CheckBox
-        {
-            Text = "Captura de ToS Imagen", AutoSize = true, Location = new Point(chkStopAt11.Left, chkStopAt11.Bottom + 3),
-            Checked = ToSImageCaptureSettingsStore.Enabled
-        };
-        new ToolTip().SetToolTip(chkToSImageCapture, "Las imágenes externas salen de la ventana ToS Imagen, no de las coordenadas de pantalla");
-        chkToSImageCapture.CheckedChanged += (s, e) => ToSImageCaptureSettingsStore.Save(chkToSImageCapture.Checked);
-        chkStopAt11.Parent!.Controls.Add(chkToSImageCapture);
         chkShowOrderConfirmation.Checked = OrderConfirmationSettingsStore.Load();
         grpOptionsChainNext.Visible = !chkHideNextExpDate.Checked;
         // The Options Quotes tab no longer shows the option values (performance): the grids stay alive — the Charts tab opens its
@@ -1620,6 +1611,16 @@ public partial class Form1 : Form
     {
         _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true, Checked = true };
         tabSettings.Controls.Add(_chkStopPollingAt11);
+
+        // right under it: the external images from this app's ToS Imagen window instead of the screen coordinates (on by default)
+        var chkToSImageCapture = new CheckBox
+        {
+            Text = "Captura de ToS Imagen (no coordenadas)", AutoSize = true, Location = new Point(800, 478 + 24),
+            Checked = ToSImageCaptureSettingsStore.Enabled
+        };
+        new ToolTip().SetToolTip(chkToSImageCapture, "Las imágenes externas salen de la ventana ToS Imagen, no de las coordenadas de pantalla");
+        chkToSImageCapture.CheckedChanged += (s, e) => ToSImageCaptureSettingsStore.Save(chkToSImageCapture.Checked);
+        tabSettings.Controls.Add(chkToSImageCapture);
     }
 
     // Settings tab: the 1-minute price-action note of the Charts tab (9:30-11:00 ET) — on/off (global, starts on) and delete today's.
