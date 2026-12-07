@@ -349,8 +349,9 @@
         g.fillRect(0, Y(Math.max(zone.proximal, zone.distal)), left + 26 * slot, Math.abs(zone.proximal - zone.distal) * layout.k);
       }
       const x1 = a.x1 * s, y1 = Y(a.p1), x2 = a.x2 * s, y2 = Y(a.p2);
-      arrowShape(x1, y1, x2, y2, '#ffeb3b', 2);
-      g.fillStyle = '#ffeb3b'; g.textAlign = 'left';
+      const color = arrowColor(zone);
+      arrowShape(x1, y1, x2, y2, color, 2);
+      g.fillStyle = color; g.textAlign = 'left';
       const lo = zone && !zone.error ? Math.min(zone.proximal, zone.distal) : 0, hi = zone && !zone.error ? Math.max(zone.proximal, zone.distal) : 0;
       g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} ${lo.toFixed(2)}–${hi.toFixed(2)}`, x1 + 4, y1 - 6);
       const sig = signalOf(a, zone, bars);
@@ -364,8 +365,12 @@
         g.textAlign = 'left';
       }
     }
-    if (arrowing && arrowing.x != null && hoverPt) arrowShape(arrowing.x * s, Y(arrowing.p), hoverPt.x, hoverPt.y, '#ffeb3b', 2);
+    if (arrowing && arrowing.x != null && hoverPt) // while drawing, already in the colour of the zone under the tip
+      arrowShape(arrowing.x * s, Y(arrowing.p), hoverPt.x, hoverPt.y, arrowColor(zoneAt(layout.top - hoverPt.y / layout.k)), 2);
   }
+
+  // the user's arrow: red at a supply zone, green at a demand zone, yellow when it picks none
+  const arrowColor = zone => !zone || zone.error ? '#ffeb3b' : zone.kind === 'SZ' ? '#ef5350' : '#26a69a';
 
   function drawZones(left, right, s) {
     ensureZones();
