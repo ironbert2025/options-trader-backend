@@ -46,7 +46,7 @@
     if (!url) { img = null; cal = null; draw(); return; }
     const next = new Image();
     next.onload = () => {
-      img = next; cal = calibration; zones = null; fitPending = true;
+      img = next; cal = calibration; zones = null; fitPending = true; pitchCache = undefined;
       const off = document.createElement('canvas');
       off.width = img.width; off.height = img.height;
       const o = off.getContext('2d', { willReadFrequently: true });
@@ -131,8 +131,11 @@
     g.drawImage(img, 0, 0, cut, img.height, 0, view.y, cut * s, img.height * s);
 
     // premarket: between A and B, ending at B, as many candles as there are from the first one captured to 9:30 (never wider than panel 2's)
-    if (marked && cal.ax != null && pre.length) {
-      const b = cut * s, n = 22 - pre[0].i, step = Math.min((b - cal.ax * s) / n, spacing);
+    // each premarket candle in its own 15-minute slot of the screenshot, counted back from B (= 9:30) with the screenshot's candle pitch,
+    // so it lands where ThinkOrSwim draws (or will draw) that same candle
+    if (marked && pre.length) {
+      const b = cut * s, pitch = tosPitch(), n = 22 - pre[0].i;
+      const step = pitch ? pitch * s : Math.min((b - (cal.ax != null ? cal.ax : 0) * s) / n, spacing);
       for (const p of pre) candle(p, b - (22 - p.i) * step + step / 2, step, Y, k);
     }
 
@@ -284,6 +287,29 @@
         g.textAlign = 'left';
       }
     }
+  }
+
+  // The screenshot's candle pitch (image pixels per 15 minutes): ThinkOrSwim shades each regular session darker, 26 candles wide, so the
+  // width of a whole dark band between two gray ones / 26. Null when no whole band is seen.
+  let pitchCache;
+  function tosPitch() {
+    if (pitchCache !== undefined) return pitchCache;
+    const w = img.width, widths = [];
+    for (const f of [.45, .6, .75, .85]) {
+      const y = Math.round(img.height * f);
+      let state = null, start = 0;
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4, r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 20) continue; // a candle or a line: the background goes on behind it
+        const cls = r < 40 ? 'dark' : r < 85 ? 'gray' : null;
+        if (!cls || cls === state) continue;
+        if (state === 'dark' && cls === 'gray' && start > 0 && x - start >= 15) widths.push(x - start);
+        if (cls === 'dark') start = state === 'gray' ? x : 0; // a band counts only from gray to gray
+        state = cls;
+      }
+    }
+    widths.sort((a, b) => a - b);
+    return pitchCache = widths.length ? widths[widths.length >> 1] / 26 : null;
   }
 
   function candle(b, x, slot, Y, k) {
