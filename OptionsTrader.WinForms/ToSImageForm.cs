@@ -34,7 +34,10 @@ internal sealed class ToSImageForm : Form
     private string _lastCandles = string.Empty;
     private DateOnly? _fallbackDay;   // the last session with candles, while today has none
 
-    private sealed record Calibration(double Y1, double P1, double Y2, double P2, double? Ax = null, double? Bx = null); // image pixels
+    private sealed record Calibration(double Y1, double P1, double Y2, double P2, double? Ax = null, double? Bx = null, // image pixels
+        List<ArrowMark>? Arrows = null);
+    // The user's arrow at a zone: x in image-pixel units, the ends as prices; drawn on Day while candle FromI was forming (the rule starts there).
+    private sealed record ArrowMark(double X1, double P1, double X2, double P2, string Day, int FromI);
     private sealed record WindowSize(int Width, int Height);
 
     public string Symbol => _symbol;
@@ -150,7 +153,12 @@ internal sealed class ToSImageForm : Form
             if (type == "clear") File.Delete(CalibrationPath(_image));
             else if (type == "calib")
                 Write(CalibrationPath(_image), new Calibration(root.GetProperty("y1").GetDouble(), root.GetProperty("p1").GetDouble(),
-                    root.GetProperty("y2").GetDouble(), root.GetProperty("p2").GetDouble(), Optional(root, "ax"), Optional(root, "bx")));
+                    root.GetProperty("y2").GetDouble(), root.GetProperty("p2").GetDouble(), Optional(root, "ax"), Optional(root, "bx"),
+                    root.TryGetProperty("arrows", out var arrows) && arrows.ValueKind == JsonValueKind.Array
+                        ? arrows.EnumerateArray().Select(a => new ArrowMark(a.GetProperty("x1").GetDouble(), a.GetProperty("p1").GetDouble(),
+                            a.GetProperty("x2").GetDouble(), a.GetProperty("p2").GetDouble(), a.GetProperty("day").GetString() ?? "",
+                            a.GetProperty("fromI").GetInt32())).ToList()
+                        : null));
         }
         catch (Exception ex) { Text = $"{_symbol} — no se guardó la calibración: {ex.Message}"; }
     }
@@ -203,7 +211,8 @@ internal sealed class ToSImageForm : Form
         _imageWritten = newest.LastWriteTimeUtc;
         Text = $"{_symbol} — {newest.Name} ({newest.LastWriteTime:MM-dd HH:mm})";
         await RunAsync($"setImage({JsonSerializer.Serialize($"data:{mime};base64,{Convert.ToBase64String(bytes)}")}, " +
-                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2, ax = calibration.Ax, bx = calibration.Bx }))}, null, true);");
+                       $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2, ax = calibration.Ax, bx = calibration.Bx,
+                           arrows = calibration.Arrows?.Select(a => new { x1 = a.X1, p1 = a.P1, x2 = a.X2, p2 = a.P2, day = a.Day, fromI = a.FromI }) }))}, null, true);");
         if (replaced && calibration == null) AskForCalibration();
     }
 

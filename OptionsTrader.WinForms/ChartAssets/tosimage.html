@@ -17,7 +17,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="points">Puntos</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="points">Puntos</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
 <canvas id="c"></canvas>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
@@ -28,6 +28,10 @@
   const zonesBtn = document.getElementById('zones');
   const pointsBtn = document.getElementById('points');
   let showZones = true, showPoints = true;
+  const arrowBtn = document.getElementById('arrow'), arrowsClearBtn = document.getElementById('arrowsClear');
+  let arrowing = null;     // while drawing an arrow: null = off, {} = waiting for the start, {x, p} = the start taken
+  let hoverPt = null;      // the mouse, while drawing an arrow (canvas px)
+  let layout = null;       // the last calibrated draw's scale: {top, k, s}
   let zones = null;        // the zone lines found between A and B: {key, list}
   let onlyB = false;       // the quick flow after the prices: only B (A is optional)
   let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
@@ -95,6 +99,9 @@
     zonesBtn.classList.toggle('on', showZones);
     pointsBtn.style.display = cal && !picking && !marking ? '' : 'none';
     pointsBtn.classList.toggle('on', showPoints);
+    arrowBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    arrowBtn.classList.toggle('on', !!arrowing);
+    arrowsClearBtn.style.display = cal && cal.arrows && cal.arrows.length && !picking && !marking ? '' : 'none';
     if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
 
     const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
@@ -131,6 +138,7 @@
     const k = s * perPrice;
     const Y = p => (top - p) * k;
     view = { x: 0, y: Y(imgTop), s };
+    layout = { top, k, s };
     g.drawImage(img, 0, 0, cut, img.height, 0, view.y, cut * s, img.height * s);
 
     // premarket: between A and B, ending at B, as many candles as there are from the first one captured to 9:30 (never wider than panel 2's)
@@ -181,6 +189,8 @@
       }
       g.textBaseline = 'alphabetic';
     }
+
+    if (marked) drawArrows(bars, left, slot, Y, s);
 
     // the live price: one line across the image and the candles
     if (all.length) {
@@ -278,8 +288,87 @@
     return { canvas: out, y: y0 };
   }
 
-  function drawZones(left, right, s) {
+  function ensureZones() {
     if (!zones || zones.key !== cal.bx) zones = { key: cal.bx, list: findZones(cal.bx) };
+    return zones.list;
+  }
+
+  // ---- Arrows: the user's (yellow) picks a demand/supply zone; the program's (cyan) marks the rebound there ----
+  // A zone is a pair of lines of opposite colours, green = proximal (nearer the price), red = distal: red above green = supply (SZ),
+  // green above red = demand (DZ). The arrow's tip picks the line nearest to it and its neighbour of the other colour (the one on the
+  // tip's side first).
+  function zoneAt(price) {
+    const lines = ensureZones().map(z => ({ p: priceAtRow(z.y + z.h / 2), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
+    if (!lines.length) return null;
+    let n = 0;
+    lines.forEach((l, i) => { if (Math.abs(l.p - price) < Math.abs(lines[n].p - price)) n = i; });
+    const near = lines[n], up = lines[n - 1], down = lines[n + 1];
+    const other = l => l && l.red !== near.red;
+    const first = price >= near.p ? up : down, second = price >= near.p ? down : up;
+    const mate = other(first) ? first : other(second) ? second : null;
+    if (!mate) return { error: 'zona sin pareja' };
+    const hi = near.p > mate.p ? near : mate, lo = hi === near ? mate : near;
+    return hi.red ? { kind: 'SZ', proximal: lo.p, distal: hi.p } : { kind: 'DZ', proximal: hi.p, distal: lo.p };
+  }
+
+  // The rule, on the closed 15m candles from the one forming when the arrow was drawn: the price reaches the zone (SZ: high >= proximal,
+  // DZ: low <= proximal), then the first candle of the other colour (red at a SZ, green at a DZ) that closes outside the zone, back on the
+  // side it came from. 'atravesó' when it went past the distal line on the way.
+  function signalOf(a, zone, bars) {
+    if (!zone || zone.error || !data) return null;
+    const closed = data.today || data.replay ? bars.slice(0, -1) : bars;
+    const from = a.day === data.day ? a.fromI : 0;
+    let touched = false, through = false;
+    for (const b of closed) {
+      if (b.i < from) continue;
+      const sz = zone.kind === 'SZ';
+      if (!touched) touched = sz ? b.h >= zone.proximal : b.l <= zone.proximal;
+      if (!touched) continue;
+      if (sz ? b.h > zone.distal : b.l < zone.distal) through = true;
+      if (sz ? b.c < b.o && b.c < zone.proximal : b.c > b.o && b.c > zone.proximal) return { i: b.i, bar: b, through };
+    }
+    return null;
+  }
+
+  function arrowShape(x1, y1, x2, y2, color, width) {
+    g.strokeStyle = color; g.fillStyle = color; g.lineWidth = width;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    const t = Math.atan2(y2 - y1, x2 - x1), L = 10;
+    g.beginPath(); g.moveTo(x2, y2);
+    g.lineTo(x2 - L * Math.cos(t - .45), y2 - L * Math.sin(t - .45));
+    g.lineTo(x2 - L * Math.cos(t + .45), y2 - L * Math.sin(t + .45));
+    g.closePath(); g.fill(); g.lineWidth = 1;
+  }
+
+  function drawArrows(bars, left, slot, Y, s) {
+    g.font = 'bold 12px Segoe UI'; g.textBaseline = 'alphabetic';
+    for (const a of (cal.arrows || [])) {
+      const zone = zoneAt(a.p2);
+      if (zone && !zone.error) { // the zone, shaded across image and session
+        g.fillStyle = zone.kind === 'SZ' ? 'rgba(239,83,80,.12)' : 'rgba(38,166,154,.12)';
+        g.fillRect(0, Y(Math.max(zone.proximal, zone.distal)), left + 26 * slot, Math.abs(zone.proximal - zone.distal) * layout.k);
+      }
+      const x1 = a.x1 * s, y1 = Y(a.p1), x2 = a.x2 * s, y2 = Y(a.p2);
+      arrowShape(x1, y1, x2, y2, '#ffeb3b', 2);
+      g.fillStyle = '#ffeb3b'; g.textAlign = 'left';
+      const lo = zone && !zone.error ? Math.min(zone.proximal, zone.distal) : 0, hi = zone && !zone.error ? Math.max(zone.proximal, zone.distal) : 0;
+      g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} ${lo.toFixed(2)}–${hi.toFixed(2)}`, x1 + 4, y1 - 6);
+      const sig = signalOf(a, zone, bars);
+      if (sig) { // the program's arrow at the signal candle: down above it at a SZ, up below it at a DZ
+        const x = left + sig.i * slot + slot / 2, sz = zone.kind === 'SZ';
+        const tip = sz ? Y(sig.bar.h) - 4 : Y(sig.bar.l) + 4, tail = sz ? tip - 34 : tip + 34;
+        arrowShape(x, tail, x, tip, '#00e5ff', 2);
+        const t = 9 * 60 + 30 + sig.i * 15, label = `${zone.kind} ${sig.through ? 'atravesó' : 'interior'} ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+        g.fillStyle = '#00e5ff'; g.textAlign = 'center';
+        g.fillText(label, x, sz ? tail - 4 : tail + 14);
+        g.textAlign = 'left';
+      }
+    }
+    if (arrowing && arrowing.x != null && hoverPt) arrowShape(arrowing.x * s, Y(arrowing.p), hoverPt.x, hoverPt.y, '#ffeb3b', 2);
+  }
+
+  function drawZones(left, right, s) {
+    ensureZones();
     for (const z of zones.list) {
       g.fillStyle = z.color; g.fillRect(left, view.y + z.y * s, right - left, Math.max(1, z.h * s));
       const t = z.label;
@@ -347,16 +436,37 @@
     else if (img && marking && onlyB) text = 'Click donde empieza la sesión de hoy, la franja oscura de las 9:30 (línea B). Esc cancela.';
     else if (img && marking) text = marking.length === 0 ? 'Click donde empieza la franja del premarket (línea A). Esc cancela.'
       : 'Click donde termina la franja gris y empieza la sesión (línea B).';
+    else if (img && arrowing) text = arrowing.x == null ? 'Flecha: click donde empieza. Esc cancela.' : 'Click con la punta sobre la zona (DZ o SZ).';
     else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
-  c.onmousemove = e => { if (marking && view) { hoverX = imageX(e); draw(); } };
+  c.onmousemove = e => {
+    if (marking && view) { hoverX = imageX(e); draw(); }
+    else if (arrowing && arrowing.x != null) { hoverPt = { x: e.clientX, y: e.clientY - c.getBoundingClientRect().top }; draw(); }
+  };
+  // canvas point -> the stored form: x in image-pixel units (scale free), y as a price
+  const toArrowPt = e => ({ x: e.clientX / layout.s, p: layout.top - (e.clientY - c.getBoundingClientRect().top) / layout.k });
+  arrowBtn.onclick = () => { if (arrowing) cancel(); else { cancel(); arrowing = {}; } draw(); };
+  arrowsClearBtn.onclick = () => { cal = Object.assign({}, cal, { arrows: [] }); keep(); draw(); };
+  // right click on one of the user's arrows deletes it
+  c.oncontextmenu = e => {
+    e.preventDefault();
+    if (!cal || !cal.arrows || !layout) return;
+    const px = e.clientX, py = e.clientY - c.getBoundingClientRect().top, Yp = p => (layout.top - p) * layout.k;
+    const dist = a => {
+      const x1 = a.x1 * layout.s, y1 = Yp(a.p1), x2 = a.x2 * layout.s, y2 = Yp(a.p2), dx = x2 - x1, dy = y2 - y1;
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(px - x1 - t * dx, py - y1 - t * dy);
+    };
+    const hit = cal.arrows.find(a => dist(a) < 7);
+    if (hit) { cal = Object.assign({}, cal, { arrows: cal.arrows.filter(a => a !== hit) }); keep(); draw(); }
+  };
   const keep = () => { fitPending = true; chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal)); };
   fitBtn.onclick = () => { fitPending = true; draw(); };
   pointsBtn.onclick = () => { showPoints = !showPoints; draw(); };
@@ -364,6 +474,14 @@
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
 
   c.onclick = e => {
+    if (arrowing && layout) {
+      const pt = toArrowPt(e);
+      if (arrowing.x == null) { arrowing = pt; draw(); return; }
+      const bars = data ? data.candles : [];
+      const arrow = { x1: arrowing.x, p1: arrowing.p, x2: pt.x, p2: pt.p, day: data ? data.day : '', fromI: bars.length ? bars[bars.length - 1].i : 0 };
+      cal = Object.assign({}, cal, { arrows: (cal.arrows || []).concat([arrow]) });
+      cancel(); keep(); draw(); return;
+    }
     if (marking && view) {
       const mx = imageX(e);
       if (onlyB) { cal = Object.assign({}, cal, { bx: mx }); cancel(); keep(); draw(); return; }
@@ -393,7 +511,7 @@
     pending = null; ask.style.display = 'none';
     if (picking.length === 2) {
       cal = { y1: picking[0].y, p1: picking[0].price, y2: picking[1].y, p2: picking[1].price,
-              ax: cal ? cal.ax : null, bx: cal ? cal.bx : null }; // recalibrating the prices keeps the vertical marks
+              ax: cal ? cal.ax : null, bx: cal ? cal.bx : null, arrows: cal ? cal.arrows : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
       keep();
       if (cal.bx == null) { marking = []; onlyB = true; } // go on with B (A is optional: "Líneas A/B")
