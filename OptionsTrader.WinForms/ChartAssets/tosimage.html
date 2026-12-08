@@ -338,18 +338,17 @@
   // A zone is a pair of lines of opposite colours, green = proximal (nearer the price), red = distal: red above green = supply (SZ),
   // green above red = demand (DZ). The arrow's tip picks the line nearest to it and its neighbour of the other colour (the one on the
   // tip's side first).
-  function zoneAt(price) {
+  // The arrow is born next to a proximal (green) line: the zone is that line's. Its distal is the red right above it (SZ, above the price)
+  // or right below it (DZ, under the price); when both neighbours are red, the side of the price decides (ref: the last price).
+  function zoneAt(price, ref) {
     const lines = ensureZones().map(z => ({ p: zp(z), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
-    if (!lines.length) return null;
-    let n = 0;
-    lines.forEach((l, i) => { if (Math.abs(l.p - price) < Math.abs(lines[n].p - price)) n = i; });
-    const near = lines[n], up = lines[n - 1], down = lines[n + 1];
-    const other = l => l && l.red !== near.red;
-    const first = price >= near.p ? up : down, second = price >= near.p ? down : up;
-    const mate = other(first) ? first : other(second) ? second : null;
-    if (!mate) return { error: 'zona sin pareja' };
-    const hi = near.p > mate.p ? near : mate, lo = hi === near ? mate : near;
-    return hi.red ? { kind: 'SZ', proximal: lo.p, distal: hi.p } : { kind: 'DZ', proximal: hi.p, distal: lo.p };
+    const greens = lines.map((l, i) => i).filter(i => !lines[i].red);
+    if (!greens.length) return lines.length ? { error: 'sin proximal' } : null;
+    const n = greens.reduce((a, i) => Math.abs(lines[i].p - price) < Math.abs(lines[a].p - price) ? i : a);
+    const near = lines[n], up = lines[n - 1] && lines[n - 1].red ? lines[n - 1] : null, down = lines[n + 1] && lines[n + 1].red ? lines[n + 1] : null;
+    const sz = up && down ? (ref != null ? near.p >= ref : true) : !!up;
+    if (!up && !down) return { error: 'zona sin distal' };
+    return sz ? { kind: 'SZ', proximal: near.p, distal: up.p } : { kind: 'DZ', proximal: near.p, distal: down.p };
   }
 
   // The rule, on the closed 15m candles from the one forming when the arrow was drawn: the price reaches the zone (SZ: high >= proximal,
@@ -385,7 +384,8 @@
     g.font = 'bold 12px Segoe UI'; g.textBaseline = 'alphabetic';
     const used = []; // the arrow labels drawn so far: one that would land on another goes up a line
     for (const a of (cal.arrows || [])) {
-      const zone = zoneAt(a.p2);
+      const last = bars.length ? bars[bars.length - 1].c : data && data.premarket && data.premarket.length ? data.premarket[data.premarket.length - 1].c : null;
+      const zone = zoneAt(a.p1, last); // by where the arrow is born: next to the zone's proximal
       const x1 = a.x1 * s, y1 = Y(a.p1), x2 = a.x2 * s, y2 = Y(a.p2);
       const color = arrowColor(a.p1, a.p2);
       arrowShape(x1, y1, x2, y2, color, 2);
@@ -393,8 +393,7 @@
       let ly = y1 - 6;
       while (used.some(u => Math.abs(u.x - x1) < 130 && Math.abs(u.y - ly) < 13)) ly -= 14;
       used.push({ x: x1, y: ly });
-      const lo = zone && !zone.error ? Math.min(zone.proximal, zone.distal) : 0, hi = zone && !zone.error ? Math.max(zone.proximal, zone.distal) : 0;
-      g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} ${lo.toFixed(2)}–${hi.toFixed(2)}`, x1 + 4, ly);
+      g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} P ${zone.proximal.toFixed(2)} · D ${zone.distal.toFixed(2)}`, x1 + 4, ly);
       const sig = signalOf(a, zone, bars);
       if (sig) { // the program's arrow at the signal candle: down above it at a SZ, up below it at a DZ
         const x = BX(sig.i), sz = zone.kind === 'SZ';
@@ -517,7 +516,7 @@
     else if (img && marking && onlyB) text = 'Click donde empieza la sesión de hoy, la franja oscura de las 9:30 (línea B). Esc cancela.';
     else if (img && marking) text = marking.length === 0 ? 'Click donde empieza la franja del premarket (línea A). Esc cancela.'
       : 'Click donde termina la franja gris y empieza la sesión (línea B).';
-    else if (img && arrowing) text = arrowing.x == null ? 'Flecha: click donde empieza. Esc cancela.' : 'Click con la punta sobre la zona (DZ o SZ).';
+    else if (img && arrowing) text = arrowing.x == null ? 'Flecha: click junto al proximal (la línea verde) de la zona. Esc cancela.' : 'Click donde termina la flecha.';
     else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
     if (!text && noteText) text = noteText;
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
