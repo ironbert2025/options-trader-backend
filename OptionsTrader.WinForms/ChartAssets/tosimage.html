@@ -17,7 +17,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones">Zonas</button><button id="points">Puntos</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points">Puntos</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
 <canvas id="c"></canvas>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
@@ -25,7 +25,8 @@
   const c = document.getElementById('c'), g = c.getContext('2d');
   const calibBtn = document.getElementById('calib'), clearBtn = document.getElementById('clear');
   const marksBtn = document.getElementById('marks');
-  const zonesBtn = document.getElementById('zones');
+  const zonesBtn = document.getElementById('zones'), zonesResetBtn = document.getElementById('zonesReset');
+  let zoneAsk = null;      // a hand-added zone line waiting for its exact price: {red}
   const pointsBtn = document.getElementById('points');
   let showZones = true, showPoints = true;
   const arrowBtn = document.getElementById('arrow'), arrowsClearBtn = document.getElementById('arrowsClear');
@@ -103,6 +104,7 @@
     fitBtn.style.display = cal && !picking && !marking ? '' : 'none';
     zonesBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
     zonesBtn.classList.toggle('on', showZones);
+    zonesResetBtn.style.display = cal && ((cal.zonesAdd && cal.zonesAdd.length) || (cal.zonesDel && cal.zonesDel.length)) && !picking && !marking ? '' : 'none';
     pointsBtn.style.display = cal && !picking && !marking ? '' : 'none';
     pointsBtn.classList.toggle('on', showPoints);
     arrowBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
@@ -141,6 +143,7 @@
     view = { x: 0, y: 0, s };
     layout = { top: imgTop, k, s };
     g.drawImage(img, 0, 0, cut, img.height, 0, 0, cut * s, img.height * s);
+    if (marked && showZones) for (const z of ensureZones()) if (z.manual) { g.fillStyle = z.color; g.fillRect(0, Y(z.p) - 1, cut * s, 2); } // hand-added: over the image too
 
     // each premarket candle in its own 15-minute slot of the screenshot, counted back from B (= 9:30) with the screenshot's candle pitch,
     // so it lands where ThinkOrSwim draws (or will draw) that same candle
@@ -238,12 +241,13 @@
   // taken from the image too (only its coloured pixels), so it is the exact text.
   const isLine = [(r, gr, b) => r > 120 && r - gr > 60 && r - b > 40, (r, gr, b) => gr > 85 && gr - r > 50 && gr - b > 40];
   const isText = [(r, gr, b) => r - gr > 35 && r - b > 20, (r, gr, b) => gr - r > 30 && gr - b > 25];
-  const MIN_RUN = 35, MAX_GAP = 10, MAX_THICK = 6; // image pixels; a gap is a candle drawn over the line
+  const MIN_RUN = 25, MAX_GAP = 10, MAX_THICK = 6; // image pixels; a gap is a candle drawn over the line
+  const LEAD_GAP = 80; // right before B today's candles may cover the line longer; then the line must be twice as long further left
 
   // the line of one row: going left from B, pixels of the row's most repeated colour of that hue near B
   function runAt(y, to, hue) {
     const w = img.width, at = x => (y * w + x) * 4, seen = new Map();
-    for (let x = Math.max(0, to - 60); x < to; x++) {
+    for (let x = Math.max(0, to - 60 - LEAD_GAP); x < to; x++) {
       const i = at(x);
       if (!isLine[hue](pixels[i], pixels[i + 1], pixels[i + 2])) continue;
       const key = (pixels[i] >> 4) + ',' + (pixels[i + 1] >> 4) + ',' + (pixels[i + 2] >> 4);
@@ -254,14 +258,19 @@
     for (const e of seen.values()) if (!best || e.n > best.n) best = e;
     if (!best || best.n < 12) return null;
     const rgb = [pixels[best.i], pixels[best.i + 1], pixels[best.i + 2]];
-    let n = 0, gap = 0, start = to;
-    for (let x = to - 1; x >= 0 && gap <= MAX_GAP; x--) {
+    // the farthest start that keeps the run at least 80% covered: candles of the same colour just left of a short line do not spoil it
+    let n = 0, gap = 0, first = null, far = null, need = MIN_RUN;
+    for (let x = to - 1; x >= 0; x--) {
       const i = at(x);
-      if (Math.abs(pixels[i] - rgb[0]) + Math.abs(pixels[i + 1] - rgb[1]) + Math.abs(pixels[i + 2] - rgb[2]) <= 45) { n++; gap = 0; start = x; }
-      else gap++;
-      if (start === to && gap > MAX_GAP) return null; // it does not reach B
+      if (Math.abs(pixels[i] - rgb[0]) + Math.abs(pixels[i + 1] - rgb[1]) + Math.abs(pixels[i + 2] - rgb[2]) <= 45) {
+        n++; gap = 0;
+        if (first === null) { first = x; need = to - 1 - first > MAX_GAP ? 2 * MIN_RUN : MIN_RUN; }
+        const len = first + 1 - x;
+        if (len >= need && n >= len * .8) far = x;
+      }
+      else if (++gap > (first === null ? LEAD_GAP : MAX_GAP)) break; // it does not reach B / the line ended
     }
-    return to - start >= MIN_RUN && n >= (to - start) * .8 ? { rgb, length: to - start } : null;
+    return far === null ? null : { rgb, length: to - far };
   }
 
   function findZones(bx) {
@@ -316,17 +325,21 @@
     return { canvas: out, y: y0 };
   }
 
+  // the detected lines (less those the user removed) and the user's own, each with its price (zp)
   function ensureZones() {
     if (!zones || zones.key !== cal.bx) zones = { key: cal.bx, list: findZones(cal.bx) };
-    return zones.list;
+    const tol = 1.5 * Math.abs((cal.p2 - cal.p1) / (cal.y2 - cal.y1)), del = cal.zonesDel || [];
+    return zones.list.filter(z => !del.some(p => Math.abs(p - zp(z)) < tol))
+      .concat((cal.zonesAdd || []).map(m => ({ manual: true, p: m.p, hue: m.red ? 0 : 1, h: 2, color: m.red ? '#ef5350' : '#26a69a', label: null })));
   }
+  const zp = z => z.manual ? z.p : priceAtRow(z.y + z.h / 2);
 
   // ---- Arrows: the user's (yellow) picks a demand/supply zone; the program's (cyan) marks the rebound there ----
   // A zone is a pair of lines of opposite colours, green = proximal (nearer the price), red = distal: red above green = supply (SZ),
   // green above red = demand (DZ). The arrow's tip picks the line nearest to it and its neighbour of the other colour (the one on the
   // tip's side first).
   function zoneAt(price) {
-    const lines = ensureZones().map(z => ({ p: priceAtRow(z.y + z.h / 2), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
+    const lines = ensureZones().map(z => ({ p: zp(z), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
     if (!lines.length) return null;
     let n = 0;
     lines.forEach((l, i) => { if (Math.abs(l.p - price) < Math.abs(lines[n].p - price)) n = i; });
@@ -370,6 +383,7 @@
 
   function drawArrows(bars, left, right, BX, slot, Y, RY, s, rk) {
     g.font = 'bold 12px Segoe UI'; g.textBaseline = 'alphabetic';
+    const used = []; // the arrow labels drawn so far: one that would land on another goes up a line
     for (const a of (cal.arrows || [])) {
       const zone = zoneAt(a.p2);
       if (zone && !zone.error) { // the zone, shaded across image and session
@@ -382,8 +396,11 @@
       const color = arrowColor(a.p1, a.p2);
       arrowShape(x1, y1, x2, y2, color, 2);
       g.fillStyle = color; g.textAlign = 'left';
+      let ly = y1 - 6;
+      while (used.some(u => Math.abs(u.x - x1) < 130 && Math.abs(u.y - ly) < 13)) ly -= 14;
+      used.push({ x: x1, y: ly });
       const lo = zone && !zone.error ? Math.min(zone.proximal, zone.distal) : 0, hi = zone && !zone.error ? Math.max(zone.proximal, zone.distal) : 0;
-      g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} ${lo.toFixed(2)}–${hi.toFixed(2)}`, x1 + 4, y1 - 6);
+      g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} ${lo.toFixed(2)}–${hi.toFixed(2)}`, x1 + 4, ly);
       const sig = signalOf(a, zone, bars);
       if (sig) { // the program's arrow at the signal candle: down above it at a SZ, up below it at a DZ
         const x = BX(sig.i), sz = zone.kind === 'SZ';
@@ -404,16 +421,20 @@
 
   // the zone lines on the session's side, at their prices on its scale (RY); the label keeps its place above the line
   function drawZones(left, right, s, RY) {
-    ensureZones();
-    for (const z of zones.list) {
-      const y = RY(priceAtRow(z.y + z.h / 2)) - z.h * s / 2;
-      g.fillStyle = z.color; g.fillRect(left, y, right - left, Math.max(1, z.h * s));
-      const t = z.label;
-      if (t) g.drawImage(t.canvas, right - 4 - t.canvas.width * s, y + (t.y - z.y) * s, t.canvas.width * s, t.canvas.height * s);
-      else { // the screenshot has no text there: the line's price from the calibration, in the line's colour
-        g.fillStyle = z.color; g.font = 'bold 12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
-        g.fillText('$' + priceAtRow(z.y + z.h / 2).toFixed(2), right - 4, y - 3);
-        g.textAlign = 'left';
+    // top to bottom; a label that would land on the one above goes under its own line instead (or lower still)
+    const items = ensureZones().map(z => { const hh = z.manual ? 2 : Math.max(1, z.h * s); return { z, hh, y: RY(zp(z)) - hh / 2 }; }).sort((a, b) => a.y - b.y);
+    let prevBottom = -Infinity;
+    for (const { z, hh, y } of items) {
+      g.fillStyle = z.color; g.fillRect(left, y, right - left, hh);
+      const t = z.label, lh = t ? t.canvas.height * s : 12;
+      let top = t ? y + (t.y - z.y) * s : y - 3 - lh;
+      if (top < prevBottom + 1) top = Math.max(y + hh + 2, prevBottom + 1);
+      prevBottom = top + lh;
+      if (t) g.drawImage(t.canvas, right - 4 - t.canvas.width * s, top, t.canvas.width * s, lh);
+      else { // the screenshot has no text there (or a hand-added line): its price, in the line's colour
+        g.fillStyle = z.color; g.font = 'bold 12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'top';
+        g.fillText('$' + zp(z).toFixed(2), right - 4, top);
+        g.textAlign = 'left'; g.textBaseline = 'alphabetic';
       }
     }
   }
@@ -508,7 +529,7 @@
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
@@ -562,6 +583,7 @@
   // right click on one of the user's arrows deletes it
   c.oncontextmenu = e => {
     e.preventDefault();
+    if (zonesEditable() && e.shiftKey) { startZoneAsk(e, false); return; }
     if (!cal || !cal.arrows || !layout) return;
     const px = e.clientX, py = e.clientY - c.getBoundingClientRect().top, Yp = p => (layout.top - p) * layout.k;
     const dist = a => {
@@ -578,8 +600,33 @@
   zonesBtn.onclick = () => { showZones = !showZones; draw(); };
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
 
+  // ---- the user's corrections to the zone lines ----
+  const zonesEditable = () => cal && cal.bx != null && layout && !picking && !marking && !arrowing;
+  const priceAtPoint = e => rlay && e.clientX >= rlay.left ? rlay.rTop - canvasY(e) / rlay.rk : layout.top - canvasY(e) / layout.k;
+  function startZoneAsk(e, red) { // the exact price, proposed from where the click fell
+    zoneAsk = { red }; showZones = true;
+    ask.style.left = Math.min(e.clientX + 12, innerWidth - 190) + 'px';
+    ask.style.top = Math.min(e.clientY + 12, innerHeight - 50) + 'px';
+    ask.style.display = 'block'; priceBox.value = priceAtPoint(e).toFixed(2); priceBox.style.borderColor = red ? '#ef5350' : '#26a69a';
+    draw(); priceBox.focus(); priceBox.select();
+  }
+  function deleteZoneAt(e) { // the line within 5 px of the click, on whichever side it fell
+    const y = canvasY(e), session = rlay && e.clientX >= rlay.left;
+    const at = p => session ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+    let hit = null;
+    for (const z of ensureZones()) { const d = Math.abs(at(zp(z)) - y); if (d < 5 && (!hit || d < hit.d)) hit = { z, d }; }
+    if (!hit) return;
+    const z = hit.z;
+    cal = z.manual ? Object.assign({}, cal, { zonesAdd: cal.zonesAdd.filter(m => m.p !== z.p || m.red !== (z.hue === 0)) })
+                   : Object.assign({}, cal, { zonesDel: (cal.zonesDel || []).concat([zp(z)]) });
+    keep(); draw();
+  }
+  zonesResetBtn.onclick = () => { cal = Object.assign({}, cal, { zonesAdd: [], zonesDel: [] }); keep(); draw(); };
+
   c.onclick = e => {
     if (dragged) { dragged = false; return; } // the end of a drag, not a click
+    if (zonesEditable() && showZones && e.ctrlKey) { deleteZoneAt(e); return; }
+    if (zonesEditable() && e.shiftKey) { startZoneAsk(e, true); return; }
     if (arrowing && layout) {
       const pt = toArrowPt(e);
       if (arrowing.x == null) { arrowing = pt; draw(); return; }
@@ -607,6 +654,12 @@
   };
 
   function accept() {
+    if (zoneAsk) {
+      const p = parseFloat(priceBox.value.replace('$', '').replace(',', '.'));
+      if (!(p > 0)) { priceBox.style.borderColor = '#ef5350'; priceBox.focus(); return; }
+      cal = Object.assign({}, cal, { zonesAdd: (cal.zonesAdd || []).concat([{ p, red: zoneAsk.red }]) });
+      zoneAsk = null; ask.style.display = 'none'; keep(); draw(); return;
+    }
     if (!pending) return;
     const price = parseFloat(priceBox.value.replace('$', '').replace(',', '.'));
     const first = picking[0];
@@ -617,7 +670,8 @@
     pending = null; ask.style.display = 'none';
     if (picking.length === 2) {
       cal = { y1: picking[0].y, p1: picking[0].price, y2: picking[1].y, p2: picking[1].price,
-              ax: cal ? cal.ax : null, bx: cal ? cal.bx : null, arrows: cal ? cal.arrows : null }; // recalibrating the prices keeps the vertical marks
+              ax: cal ? cal.ax : null, bx: cal ? cal.bx : null, arrows: cal ? cal.arrows : null,
+              zonesAdd: cal ? cal.zonesAdd : null, zonesDel: cal ? cal.zonesDel : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
       keep();
       if (cal.bx == null) { // B: found in the image when it can be, else asked for (A is optional: "Líneas A/B")

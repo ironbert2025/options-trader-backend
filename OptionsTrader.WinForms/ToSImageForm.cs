@@ -36,7 +36,9 @@ internal sealed class ToSImageForm : Form
     private DateOnly? _fallbackDay;   // the last session with candles, while today has none
 
     private sealed record Calibration(double Y1, double P1, double Y2, double P2, double? Ax = null, double? Bx = null, // image pixels
-        List<ArrowMark>? Arrows = null);
+        List<ArrowMark>? Arrows = null, List<ZoneMark>? ZonesAdd = null, List<double>? ZonesDel = null);
+    // A zone line the user added by hand (its exact price, red = supply line, else green); ZonesDel: prices of detected lines the user removed.
+    private sealed record ZoneMark(double P, bool Red);
     // The user's arrow at a zone: x in image-pixel units, the ends as prices; drawn on Day while candle FromI was forming (the rule starts there).
     private sealed record ArrowMark(double X1, double P1, double X2, double P2, string Day, int FromI);
     private sealed record WindowSize(int Width, int Height);
@@ -160,7 +162,11 @@ internal sealed class ToSImageForm : Form
                         ? arrows.EnumerateArray().Select(a => new ArrowMark(a.GetProperty("x1").GetDouble(), a.GetProperty("p1").GetDouble(),
                             a.GetProperty("x2").GetDouble(), a.GetProperty("p2").GetDouble(), a.GetProperty("day").GetString() ?? "",
                             a.GetProperty("fromI").GetInt32())).ToList()
-                        : null));
+                        : null,
+                    root.TryGetProperty("zonesAdd", out var za) && za.ValueKind == JsonValueKind.Array
+                        ? za.EnumerateArray().Select(z => new ZoneMark(z.GetProperty("p").GetDouble(), z.GetProperty("red").GetBoolean())).ToList() : null,
+                    root.TryGetProperty("zonesDel", out var zd) && zd.ValueKind == JsonValueKind.Array
+                        ? zd.EnumerateArray().Select(z => z.GetDouble()).ToList() : null));
         }
         catch (Exception ex) { Text = $"{_symbol} — no se guardó la calibración: {ex.Message}"; }
     }
@@ -214,7 +220,8 @@ internal sealed class ToSImageForm : Form
         Text = $"{_symbol} — {newest.Name} ({newest.LastWriteTime:MM-dd HH:mm})";
         await RunAsync($"setImage({JsonSerializer.Serialize($"data:{mime};base64,{Convert.ToBase64String(bytes)}")}, " +
                        $"{(calibration == null ? "null" : JsonSerializer.Serialize(new { y1 = calibration.Y1, p1 = calibration.P1, y2 = calibration.Y2, p2 = calibration.P2, ax = calibration.Ax, bx = calibration.Bx,
-                           arrows = calibration.Arrows?.Select(a => new { x1 = a.X1, p1 = a.P1, x2 = a.X2, p2 = a.P2, day = a.Day, fromI = a.FromI }) }))}, null, true);");
+                           arrows = calibration.Arrows?.Select(a => new { x1 = a.X1, p1 = a.P1, x2 = a.X2, p2 = a.P2, day = a.Day, fromI = a.FromI }),
+                           zonesAdd = calibration.ZonesAdd?.Select(z => new { p = z.P, red = z.Red }), zonesDel = calibration.ZonesDel }))}, null, true);");
         if (replaced && calibration == null) AskForCalibration();
     }
 
