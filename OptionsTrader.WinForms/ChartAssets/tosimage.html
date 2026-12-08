@@ -386,12 +386,6 @@
     const used = []; // the arrow labels drawn so far: one that would land on another goes up a line
     for (const a of (cal.arrows || [])) {
       const zone = zoneAt(a.p2);
-      if (zone && !zone.error) { // the zone, shaded across image and session
-        g.fillStyle = zone.kind === 'SZ' ? 'rgba(239,83,80,.12)' : 'rgba(38,166,154,.12)';
-        const zHi = Math.max(zone.proximal, zone.distal), zSpan = Math.abs(zone.proximal - zone.distal);
-        g.fillRect(0, Y(zHi), left, zSpan * layout.k);          // over the image, its scale
-        g.fillRect(left, RY(zHi), right - left, zSpan * rk);      // over the session, its own
-      }
       const x1 = a.x1 * s, y1 = Y(a.p1), x2 = a.x2 * s, y2 = Y(a.p2);
       const color = arrowColor(a.p1, a.p2);
       arrowShape(x1, y1, x2, y2, color, 2);
