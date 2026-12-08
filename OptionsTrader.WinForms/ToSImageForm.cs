@@ -232,8 +232,10 @@ internal sealed class ToSImageForm : Form
         var today = replay?.Day ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern));
         var day = today;
         var candles = Candles(today);
-        var premarket = replay == null ? Premarket(today) : new List<Bar>(); // the Simulator shows the session only
-        if (candles.Count == 0 && premarket.Count == 0 && replay == null) // the Simulator shows only its own day
+        // SPX has no overnight: no premarket, and before 9:30 nothing at all (not yesterday's session)
+        var spx = _symbol.TrimStart('$').Equals("SPX", StringComparison.OrdinalIgnoreCase);
+        var premarket = replay == null && !spx ? Premarket(today) : new List<Bar>(); // the Simulator shows the session only
+        if (candles.Count == 0 && premarket.Count == 0 && replay == null && !spx) // the Simulator shows only its own day
         {
             for (var back = 1; back <= 5 && candles.Count == 0; back++)
             {
