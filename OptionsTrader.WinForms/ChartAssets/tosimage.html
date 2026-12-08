@@ -28,7 +28,7 @@
   const zonesBtn = document.getElementById('zones'), zonesResetBtn = document.getElementById('zonesReset');
   let zoneAsk = null;      // a hand-added zone line waiting for its exact price: {red}
   const pointsBtn = document.getElementById('points');
-  let showZones = true, showPoints = true;
+  let showZones = true, showPoints = true, pointsTimer = null;
   const arrowBtn = document.getElementById('arrow'), arrowsClearBtn = document.getElementById('arrowsClear');
   let arrowing = null;     // while drawing an arrow: null = off, {} = waiting for the start, {x, p} = the start taken
   let hoverPt = null;      // the mouse, while drawing an arrow (canvas px)
@@ -596,7 +596,7 @@
   };
   const keep = () => { fitPending = true; chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal)); };
   fitBtn.onclick = () => { fitPending = true; draw(); };
-  pointsBtn.onclick = () => { showPoints = !showPoints; draw(); };
+  pointsBtn.onclick = () => { clearTimeout(pointsTimer); showPoints = !showPoints; draw(); };
   zonesBtn.onclick = () => { showZones = !showZones; draw(); };
   clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
 
@@ -674,6 +674,9 @@
               zonesAdd: cal ? cal.zonesAdd : null, zonesDel: cal ? cal.zonesDel : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
       keep();
+      // the two yellow lines shown to check the calibration, then gone after 10 s (the "Puntos" button brings them back)
+      showPoints = true; clearTimeout(pointsTimer);
+      pointsTimer = setTimeout(() => { showPoints = false; draw(); }, 10000);
       if (cal.bx == null) { // B: found in the image when it can be, else asked for (A is optional: "Líneas A/B")
         const b = autoB();
         if (b != null) { cal = Object.assign({}, cal, { bx: b }); keep(); note('Línea B puesta sola (inicio de la franja oscura de hoy). Si no está bien, corrígela con "Líneas A/B".'); }
