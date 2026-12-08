@@ -186,6 +186,16 @@
       for (const p of [cal.p1, cal.p2]) g.fillRect(left, RY(p), right - left, 1);
     }
     for (const b of bars) candle(b, BX(b.i), slot, RY, rk);
+    // the trade rayitas, as panel 2 draws them: 3 candles wide at the trade's price; the close one with a "C" (above for a Call, below for a Put)
+    for (const m of (data && data.marks) || []) {
+      const x = BX(m.i), y = Math.round(RY(m.p)) + .5;
+      g.strokeStyle = m.color || '#ffffff'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x - slot * 1.5, y); g.lineTo(x + slot * 1.5, y); g.stroke(); g.lineWidth = 1;
+      if (m.close) {
+        g.fillStyle = m.color || '#ffffff'; g.font = 'bold 11px Segoe UI'; g.textAlign = 'left';
+        g.fillText('C', x + slot * 1.5 + 2, m.call ? y - 3 : y + 11);
+      }
+    }
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
     const labelsY = rth.free ? H - 4 : Math.min(H, img.height * s) - 4;
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])

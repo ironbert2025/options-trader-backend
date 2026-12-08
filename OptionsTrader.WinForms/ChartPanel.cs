@@ -1112,6 +1112,7 @@ public class ChartPanel : Panel
 
     public async Task RemoveTradeMarksAsync(string? pairId, decimal? strike)
     {
+        if (pairId != null) _tradeSpotMarks.RemoveAll(m => m.PairId == pairId);
         if (_webView.CoreWebView2 == null) return;
         var strikeArg = strike.HasValue ? strike.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "null";
         await _webView.CoreWebView2.ExecuteScriptAsync($"removeTradeMarks({JsonSerializer.Serialize(pairId)}, {strikeArg});");
@@ -1356,8 +1357,19 @@ public class ChartPanel : Panel
             ? new DateTimeOffset(DateTime.SpecifyKind(entryTime.Value, DateTimeKind.Utc)).ToUnixTimeSeconds()
             : FakeUtcEpochSeconds(_lastTickUtc == DateTime.MinValue ? DateTime.UtcNow : _lastTickUtc);
         await _webView.CoreWebView2.ExecuteScriptAsync($"markEntrySpot({priceStr}, {timeArg}, {JsonSerializer.Serialize(color)}, {isCloseStr}, {isCallStr}, {JsonSerializer.Serialize(pairId)}, {strikeArg}, {eventSeconds});");
+        KeepSpotMark(new TradeSpotMark(price, eventSeconds, color, isClose, isCall, pairId));
         OnEntrySpotMarked?.Invoke(price, eventSeconds, isClose);
     }
+
+    // the trade rayitas marked on this chart (for the ToS Imagen window); dropped with their trade
+    private readonly List<TradeSpotMark> _tradeSpotMarks = new();
+    internal IReadOnlyList<TradeSpotMark> TradeSpotMarks => _tradeSpotMarks.ToList();
+    private void KeepSpotMark(TradeSpotMark mark)
+    {
+        if (!_tradeSpotMarks.Any(m => m.Price == mark.Price && m.IsClose == mark.IsClose && Math.Abs(m.ChartSeconds - mark.ChartSeconds) < 900))
+            _tradeSpotMarks.Add(mark);
+    }
+
 
     // Fired when a trade open/close rayita is marked on this chart (price, chart seconds, isClose) — the
     // candle-detail window listens to put the same rayita on its 1-minute candle.
@@ -1640,6 +1652,7 @@ public class ChartPanel : Panel
                 {
                     string? tmPair = root.TryGetProperty("pairId", out var tmp) && tmp.ValueKind == JsonValueKind.String ? tmp.GetString() : null;
                     decimal? tmStrike = root.TryGetProperty("strike", out var tms) && tms.ValueKind == JsonValueKind.Number ? tms.GetDecimal() : null;
+                    if (tmPair != null) _tradeSpotMarks.RemoveAll(m => m.PairId == tmPair);
                     OnTradeMarksDeletedEvent?.Invoke(tmPair, tmStrike);
                     break;
                 }
@@ -1648,7 +1661,10 @@ public class ChartPanel : Panel
                     // A trade's open/close spot rayita deleted from the chart (Delete key). Close
                     // lines were never persisted; an OPEN line is replayed from OpenTradesStore on
                     // every chart load, so remember the deletion (symbol + price + day) to skip it there.
-                    if (root.TryGetProperty("isClose", out var esc) && esc.ValueKind == JsonValueKind.True) break;
+                    var espIsClose = root.TryGetProperty("isClose", out var esc) && esc.ValueKind == JsonValueKind.True;
+                    if (root.TryGetProperty("price", out var espP) && espP.ValueKind == JsonValueKind.Number)
+                        _tradeSpotMarks.RemoveAll(m => m.Price == espP.GetDecimal() && m.IsClose == espIsClose);
+                    if (espIsClose) break;
                     var espPrice = root.GetProperty("price").GetDecimal();
                     var espDay = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(root.GetProperty("time").GetInt64()).UtcDateTime);
                     DeletedEntryMarkersStore.Add(_symbol, espPrice, espDay);

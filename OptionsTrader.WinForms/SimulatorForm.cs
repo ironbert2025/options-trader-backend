@@ -394,7 +394,8 @@ public class SimulatorForm : Form
             {
                 if (csvDay != _simDate && _symbol == symbol) { csvDay = _simDate; csv = SimulationDataLoader.LoadPollingSpotCandles(symbol, csvDay); }
                 return Replayed(csv, start, end);
-            });
+            },
+            () => _rthChart.TradeSpotMarks);
         _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
 

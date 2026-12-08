@@ -336,8 +336,19 @@ public class SimulatedChartPanel : Panel
         var eventSeconds = eventTimeUtc.HasValue ? ToFakeUtcEpochSeconds(eventTimeUtc.Value) : (long?)null;
         var eventArg = eventSeconds.HasValue ? eventSeconds.Value.ToString() : "null";
         await _webView.CoreWebView2.ExecuteScriptAsync($"markEntrySpot({priceStr}, undefined, {JsonSerializer.Serialize(color)}, {isCloseStr}, {isCallStr}, {JsonSerializer.Serialize(pairId)}, {strikeArg}, {eventArg});");
+        if (eventSeconds.HasValue) KeepSpotMark(new TradeSpotMark(price, eventSeconds.Value, color, isClose, isCall, pairId));
         if (eventSeconds.HasValue) OnEntrySpotMarked?.Invoke(price, eventSeconds.Value, isClose);
     }
+
+    // the trade rayitas marked on this chart (for the ToS Imagen window); dropped with their trade
+    private readonly List<TradeSpotMark> _tradeSpotMarks = new();
+    internal IReadOnlyList<TradeSpotMark> TradeSpotMarks => _tradeSpotMarks.ToList();
+    private void KeepSpotMark(TradeSpotMark mark)
+    {
+        if (!_tradeSpotMarks.Any(m => m.Price == mark.Price && m.IsClose == mark.IsClose && Math.Abs(m.ChartSeconds - mark.ChartSeconds) < 900))
+            _tradeSpotMarks.Add(mark);
+    }
+
 
     // Fired when a trade open/close rayita is marked (price, chart seconds, isClose) — see the candle-detail window.
     public event Action<decimal, long, bool>? OnEntrySpotMarked;
@@ -1223,6 +1234,7 @@ public class SimulatedChartPanel : Panel
             {
                 string? tmPair = root.TryGetProperty("pairId", out var tmp) && tmp.ValueKind == JsonValueKind.String ? tmp.GetString() : null;
                 decimal? tmStrike = root.TryGetProperty("strike", out var tms) && tms.ValueKind == JsonValueKind.Number ? tms.GetDecimal() : null;
+                if (tmPair != null) _tradeSpotMarks.RemoveAll(m => m.PairId == tmPair);
                 OnTradeMarksDeletedEvent?.Invoke(tmPair, tmStrike);
                 return;
             }

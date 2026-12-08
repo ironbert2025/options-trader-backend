@@ -25,6 +25,7 @@ internal sealed class ToSImageForm : Form
     private readonly Func<Task<double?>> _barSpacing; // panel 2's candle width, followed as its zoom changes
     private double _spacing = 12;
     private readonly Func<DateTime, DateTime, List<CandleData>>? _csvMinutes; // the Simulator's other source: the polling CSV
+    private readonly Func<IReadOnlyList<TradeSpotMark>>? _tradeMarks;         // panel 2's trade rayitas
     private bool _useCsv;             // websocket by default
     private readonly Func<(DateOnly Day, DateTime ClockUtc)>? _replay; // the Simulator's day and clock; null = live
     private bool _ready;
@@ -60,8 +61,9 @@ internal sealed class ToSImageForm : Form
 
     public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles,
         Func<Task<double?>> barSpacing, Func<(DateOnly Day, DateTime ClockUtc)>? replay = null,
-        Func<DateTime, DateTime, List<CandleData>>? csvMinutes = null)
+        Func<DateTime, DateTime, List<CandleData>>? csvMinutes = null, Func<IReadOnlyList<TradeSpotMark>>? tradeMarks = null)
     {
+        _tradeMarks = tradeMarks;
         _csvMinutes = csvMinutes;
         _symbol = symbol;
         _minutes = minuteCandles;
@@ -245,6 +247,7 @@ internal sealed class ToSImageForm : Form
             replay = replay != null,
             candles,
             premarket,
+            marks = TradeMarks(day),
             source = _csvMinutes == null ? null : _useCsv ? "csv" : "websocket" // null: no choice (live)
         });
         if (json == _lastCandles) return;
@@ -264,6 +267,21 @@ internal sealed class ToSImageForm : Form
             .GroupBy(m => (int)(m.Time - open).TotalMinutes / 15)
             .Select(g => new Bar(g.Key, g.First().Open, g.Max(m => m.High), g.Min(m => m.Low), g.Last().Close))
             .ToList();
+    }
+
+    // Panel 2's trade rayitas of that day's session, by 15m candle (i: 0 = 9:30). A chart's seconds are the Eastern wall clock as if UTC.
+    private object[] TradeMarks(DateOnly day)
+    {
+        if (_tradeMarks == null) return Array.Empty<object>();
+        var result = new List<object>();
+        foreach (var m in _tradeMarks())
+        {
+            var wall = DateTimeOffset.FromUnixTimeSeconds(m.ChartSeconds).UtcDateTime;
+            var minutes = (wall.TimeOfDay - new TimeSpan(9, 30, 0)).TotalMinutes;
+            if (DateOnly.FromDateTime(wall) != day || minutes < 0 || minutes >= 390) continue;
+            result.Add(new { i = (int)(minutes / 15), p = m.Price, color = m.Color, close = m.IsClose, call = m.IsCall });
+        }
+        return result.ToArray();
     }
 
     // The premarket captured today, as 15m candles; i: 0 = 4:00 ... 21 = 9:15.
