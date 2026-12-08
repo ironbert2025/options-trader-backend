@@ -317,6 +317,21 @@ internal sealed class ToSImageForm : Form
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool FlashWindowEx(ref FlashInfo info);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+
+    // The main window came to the front: the open ToS Imagen windows come with it, just behind it (restored if minimized), without taking the focus.
+    internal static void ComeAlongWith(Form main)
+    {
+        const uint NoSize = 0x1, NoMove = 0x2, NoActivate = 0x10;
+        foreach (var w in Live.Where(w => !w.IsDisposed && w.IsHandleCreated && w.Visible))
+        {
+            if (w.WindowState == FormWindowState.Minimized) ShowWindow(w.Handle, 4); // SW_SHOWNOACTIVATE: restored, not focused
+            SetWindowPos(w.Handle, main.Handle, 0, 0, 0, 0, NoSize | NoMove | NoActivate);
+        }
+    }
 
     private async Task RunAsync(string script)
     {

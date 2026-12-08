@@ -158,6 +158,7 @@ public partial class Form1 : Form
     public Form1()
     {
         InitializeComponent();
+        Activated += (s, e) => ToSImageForm.ComeAlongWith(this); // the ToS Imagen windows come to the screen with this one
         // Hidden carrier column — not shown on this grid, only exists so the Demo/Real flag rides
         // along the normal cell-values copy that TwoPanelChartsControl's mirror grid already does
         // (RefreshTradesGrid copies dgvTrades' cells positionally); the mirror is the only place
