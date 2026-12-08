@@ -1936,7 +1936,10 @@ public partial class Form1 : Form
 
         _ = RenewAccessTokenIfNeededAsync();
 
-        _tokenKeepAliveTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+        // every 5 min, renewing ahead of time (see RenewAccessTokenIfNeededAsync): a token checked only every 30 min — its own
+        // lifetime — expired between two checks, and once this instance stopped polling (11:00) nothing renewed it right away, so
+        // the other instances found an expired one on disk for a few seconds every half hour.
+        _tokenKeepAliveTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
         _tokenKeepAliveTimer.Tick += async (s, e) =>
         {
             if (MarketHours.NowEst.TimeOfDay >= new TimeSpan(16, 0, 0))
@@ -1985,6 +1988,8 @@ public partial class Form1 : Form
         }
     }
 
+    private static readonly TimeSpan TokenRenewAhead = TimeSpan.FromMinutes(10);
+
     private async Task RenewAccessTokenIfNeededAsync()
     {
         try
@@ -1993,13 +1998,17 @@ public partial class Form1 : Form
             var tokens = SchwabTokenStore.Load();
             if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
 
+            // renewed while it still has up to 10 min left, so the token on disk is never expired for the other instances
+            var expiresAt = tokens?.AccessTokenExpiresAt ?? DateTime.MinValue;
+            if (!string.IsNullOrEmpty(tokens?.AccessToken) && expiresAt - DateTime.UtcNow > TokenRenewAhead) return; // plenty left: nothing to do
+
             var isAuthority = IsTokenAuthority();
             LogTokenAuthorityState(isAuthority, tokens?.AccessTokenExpiresAt);
 
             await _schwabAuth.GetAccessTokenAsync(
                 creds.ApiKey, creds.ApiSecret,
                 tokens?.AccessToken ?? string.Empty,
-                tokens?.AccessTokenExpiresAt ?? DateTime.MinValue,
+                isAuthority ? DateTime.MinValue : expiresAt, // the authority renews now; any other just reloads from disk
                 tokens?.RefreshToken ?? string.Empty,
                 OnSchwabTokenRenewed,
                 isAuthority, ReloadTokenFromDisk);
