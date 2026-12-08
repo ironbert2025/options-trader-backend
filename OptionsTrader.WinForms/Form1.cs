@@ -1988,7 +1988,7 @@ public partial class Form1 : Form
         }
     }
 
-    private static readonly TimeSpan TokenRenewAhead = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan TokenRenewAhead = TimeSpan.FromMinutes(5);
 
     private async Task RenewAccessTokenIfNeededAsync()
     {
@@ -1998,7 +1998,7 @@ public partial class Form1 : Form
             var tokens = SchwabTokenStore.Load();
             if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
 
-            // renewed while it still has up to 10 min left, so the token on disk is never expired for the other instances
+            // renewed while it still has up to 5 min left, so the token on disk is never expired for the other instances
             var expiresAt = tokens?.AccessTokenExpiresAt ?? DateTime.MinValue;
             if (!string.IsNullOrEmpty(tokens?.AccessToken) && expiresAt - DateTime.UtcNow > TokenRenewAhead) return; // plenty left: nothing to do
 
