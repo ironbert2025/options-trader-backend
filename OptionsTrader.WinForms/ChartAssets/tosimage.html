@@ -379,7 +379,7 @@
         g.fillRect(left, RY(zHi), right - left, zSpan * rk);      // over the session, its own
       }
       const x1 = a.x1 * s, y1 = Y(a.p1), x2 = a.x2 * s, y2 = Y(a.p2);
-      const color = arrowColor(zone);
+      const color = arrowColor(a.p1, a.p2);
       arrowShape(x1, y1, x2, y2, color, 2);
       g.fillStyle = color; g.textAlign = 'left';
       const lo = zone && !zone.error ? Math.min(zone.proximal, zone.distal) : 0, hi = zone && !zone.error ? Math.max(zone.proximal, zone.distal) : 0;
@@ -395,12 +395,12 @@
         g.textAlign = 'left';
       }
     }
-    if (arrowing && arrowing.x != null && hoverPt) // while drawing, already in the colour of the zone under the tip
-      arrowShape(arrowing.x * s, Y(arrowing.p), hoverPt.x, hoverPt.y, arrowColor(zoneAt(layout.top - hoverPt.y / layout.k)), 2);
+    if (arrowing && arrowing.x != null && hoverPt) // while drawing, already in the colour of its direction
+      arrowShape(arrowing.x * s, Y(arrowing.p), hoverPt.x, hoverPt.y, arrowColor(arrowing.p, layout.top - hoverPt.y / layout.k), 2);
   }
 
-  // the user's arrow: red at a supply zone, green at a demand zone, yellow when it picks none
-  const arrowColor = zone => !zone || zone.error ? '#ffeb3b' : zone.kind === 'SZ' ? '#ef5350' : '#26a69a';
+  // the user's arrow by its direction (start and tip prices): pointing down red, up green
+  const arrowColor = (from, to) => to < from ? '#ef5350' : to > from ? '#26a69a' : '#ffeb3b';
 
   // the zone lines on the session's side, at their prices on its scale (RY); the label keeps its place above the line
   function drawZones(left, right, s, RY) {
