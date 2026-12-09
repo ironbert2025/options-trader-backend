@@ -47,7 +47,7 @@
   let picking = null;      // while calibrating: the points taken so far
   let pending = null;      // the clicked row waiting for its price
   let view = null;         // where the image is on screen: {x, y, s}
-  const LIVE_MIN = 250, AXIS = 62;
+  const LIVE_MIN = 250, AXIS = 62, GUTTER = 64; // GUTTER: empty room after the 15:45 candle where the zone prices are written
   const barEl = document.getElementById('bar'), fitBtn = document.getElementById('fit');
   let fitPending = false;  // ask the window for the width this content needs (once the candles are known)
 
@@ -133,7 +133,7 @@
     const imgTop = priceAtRow(0), imgBottom = priceAtRow(img.height);
     const all = pre.concat(bars);
     const spacing = (data && data.spacing) || 12;
-    const liveW = Math.max(LIVE_MIN, 26 * spacing + AXIS + 8); // 26 candles and the axis, no more
+    const liveW = Math.max(LIVE_MIN, 26 * spacing + GUTTER + AXIS + 8); // 26 candles, the room for the zone prices, and the axis
     const marked = cal.bx != null;
     const cut = marked ? cal.bx : img.width; // from B on, the image gives way to the session on black
     const sHeight = H / (img.height); // the image as tall as the window
@@ -153,7 +153,7 @@
       for (const p of pre) candle(p, b - (22 - p.i) * step + step / 2, step, Y, k);
     }
 
-    const left = cut * s + (marked ? 0 : 4), slotBase = Math.min(spacing, Math.max(1, (W - AXIS - 8 - left) / 26)), right = left + 26 * slotBase;
+    const left = cut * s + (marked ? 0 : 4), slotBase = Math.min(spacing, Math.max(1, (W - AXIS - 8 - GUTTER - left) / 26)), right = left + 26 * slotBase + GUTTER;
     if (fitPending && data) { // the window wide enough for the image at full height plus the session; extra width stays black on the right
       fitPending = false;
       chrome.webview.postMessage({ type: 'fit', width: Math.ceil(cut * sHeight + (marked ? 0 : 4) + liveW) });
