@@ -528,6 +528,7 @@
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
   c.onmousemove = e => {
+    c.style.cursor = rlay && !picking && !marking && !arrowing && e.clientX >= rlay.right && e.clientX < rlay.right + AXIS ? 'ns-resize' : '';
     if (marking && view) { hoverX = imageX(e); draw(); }
     else if (arrowing && arrowing.x != null) { hoverPt = { x: e.clientX, y: e.clientY - c.getBoundingClientRect().top }; draw(); }
   };
@@ -560,14 +561,19 @@
   }, { passive: false });
   c.addEventListener('mousedown', e => {
     if (e.button !== 0 || !inSession(e)) return;
-    drag = { x: e.clientX, y: e.clientY, top: null, bottom: null, xo: null }; dragged = false;
+    drag = { x: e.clientX, y: e.clientY, top: null, bottom: null, xo: null, axis: e.clientX >= rlay.right }; dragged = false; // axis: on the price bar
   });
   addEventListener('mousemove', e => {
     if (!drag) return;
     if (!dragged && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
     if (!dragged) { freeze(); drag.top = rth.top; drag.bottom = rth.bottom; drag.xo = rth.xo; dragged = true; }
-    const dp = (e.clientY - drag.y) / rlay.rk;
-    rth.top = drag.top + dp; rth.bottom = drag.bottom + dp; rth.xo = drag.xo + (e.clientX - drag.x);
+    if (drag.axis) { // the price bar: up widens the range on both sides, down narrows it on both (around its middle)
+      const mid = (drag.top + drag.bottom) / 2, half = (drag.top - drag.bottom) / 2 * Math.exp((drag.y - e.clientY) * .006);
+      rth.top = mid + half; rth.bottom = mid - half;
+    } else {
+      const dp = (e.clientY - drag.y) / rlay.rk;
+      rth.top = drag.top + dp; rth.bottom = drag.bottom + dp; rth.xo = drag.xo + (e.clientX - drag.x);
+    }
     draw();
   });
   addEventListener('mouseup', () => { drag = null; });
