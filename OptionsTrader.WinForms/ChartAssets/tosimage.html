@@ -184,6 +184,17 @@
     }
     g.save(); g.beginPath(); g.rect(left, 0, right - left, H); g.clip(); // the session's own area
     if (marked && showZones) drawZones(left, right, s, RY);
+    if (marked) { // the zones the arrows point at, shaded between proximal and distal on the session side only (under the candles)
+      const seen = new Set(), ref = all.length ? all[all.length - 1].c : null;
+      for (const a of (cal.arrows || [])) {
+        const z = zoneAt(a.p1, ref);
+        if (!z || z.error || seen.has(z.kind + z.proximal + z.distal)) continue;
+        seen.add(z.kind + z.proximal + z.distal);
+        g.fillStyle = z.kind === 'SZ' ? 'rgba(239,83,80,.18)' : 'rgba(38,166,154,.18)';
+        const yA = RY(z.proximal), yB = RY(z.distal);
+        g.fillRect(left, Math.min(yA, yB), right - left, Math.abs(yA - yB));
+      }
+    }
     if (showPoints) { // the two calibration points, as the price scale has them (under the candles)
       g.fillStyle = '#ffeb3b';
       for (const p of [cal.p1, cal.p2]) g.fillRect(left, RY(p), right - left, 1);
