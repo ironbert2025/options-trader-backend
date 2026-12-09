@@ -452,6 +452,10 @@
     let prevBottom = -Infinity;
     for (const { z, hh, y } of items) {
       g.fillStyle = z.color; g.fillRect(left, y, right - left, hh);
+      if (selZone && selZone.keys.has(zkey(z))) { // selected: outlined in white (Delete removes it and its pair)
+        g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([4, 3]);
+        g.strokeRect(left, Math.round(y) - 2.5, right - left, hh + 5); g.setLineDash([]);
+      }
       const t = z.label, lh = t ? t.canvas.height * s : 12;
       let top = t ? y + (t.y - z.y) * s : y - 3 - lh;
       if (top < prevBottom + 1) top = Math.max(y + hh + 2, prevBottom + 1);
@@ -555,7 +559,7 @@
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
@@ -656,12 +660,49 @@
                    : Object.assign({}, cal, { zonesDel: (cal.zonesDel || []).concat([zp(z)]) });
     keep(); draw();
   }
-  zonesResetBtn.onclick = () => { cal = Object.assign({}, cal, { zonesAdd: [], zonesDel: [] }); keep(); draw(); };
+  // Selecting a zone line of the session side (click on it) marks it and its pair (a proximal and its distal); the Delete key removes both
+  // from the session side only (the screenshot keeps its own lines).
+  let selZone = null;       // {keys: Set of 'hue|price'}
+  const zkey = z => z.hue + '|' + zp(z).toFixed(3);
+  function lastPrice() {
+    const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
+    return bars.length ? bars[bars.length - 1].c : pre.length ? pre[pre.length - 1].c : null;
+  }
+  function pairOf(z) { // the green line's distal is the red the arrow rule gives it; for a red one, the green whose distal it is
+    const list = ensureZones(), last = lastPrice();
+    const distalOf = g => { const zn = zoneAt(zp(g), last); return zn && !zn.error ? zn.distal : null; };
+    const mate = z.hue === 1
+      ? (d => d == null ? null : list.find(o => o.hue === 0 && Math.abs(zp(o) - d) < 1e-6))(distalOf(z))
+      : list.find(o => o.hue === 1 && distalOf(o) != null && Math.abs(distalOf(o) - zp(z)) < 1e-6);
+    return mate ? [z, mate] : [z];
+  }
+  function selectZoneAt(e) { // true when a line was hit
+    const y = canvasY(e);
+    let hit = null;
+    for (const z of ensureZones()) { const d = Math.abs((rlay.rTop - zp(z)) * rlay.rk - y); if (d < 5 && (!hit || d < hit.d)) hit = { z, d }; }
+    selZone = hit ? { keys: new Set(pairOf(hit.z).map(zkey)) } : null;
+    draw();
+    return !!hit;
+  }
+  function deleteSelectedZone() {
+    const del = [], add = (cal.zonesAdd || []).slice();
+    for (const z of ensureZones()) {
+      if (!selZone.keys.has(zkey(z))) continue;
+      if (z.manual) { const i = add.findIndex(m => m.p === z.p && m.red === (z.hue === 0)); if (i >= 0) add.splice(i, 1); }
+      else del.push(zp(z));
+    }
+    selZone = null;
+    cal = Object.assign({}, cal, { zonesAdd: add, zonesDel: (cal.zonesDel || []).concat(del) });
+    keep(); draw();
+  }
+  addEventListener('keydown', e => { if (e.key === 'Delete' && selZone && cal && !picking && !marking && document.activeElement !== priceBox) deleteSelectedZone(); });
+  zonesResetBtn.onclick =() => { cal = Object.assign({}, cal, { zonesAdd: [], zonesDel: [] }); keep(); draw(); };
 
   c.onclick = e => {
     if (dragged) { dragged = false; return; } // the end of a drag, not a click
     if (zonesEditable() && showZones && e.ctrlKey) { deleteZoneAt(e); return; }
     if (zonesEditable() && e.shiftKey) { startZoneAsk(e, true); return; }
+    if (zonesEditable() && showZones && rlay && e.clientX >= rlay.left && e.clientX < rlay.right) selectZoneAt(e); // a click on a line selects its zone; elsewhere it deselects
     if (arrowing && layout) {
       const pt = toArrowPt(e);
       if (arrowing.x == null) { arrowing = pt; armArrowTimer(); draw(); return; }
