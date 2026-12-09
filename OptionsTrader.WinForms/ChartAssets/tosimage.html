@@ -522,7 +522,7 @@
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
@@ -534,7 +534,10 @@
   };
   // canvas point -> the stored form: x in image-pixel units (scale free), y as a price
   const toArrowPt = e => ({ x: e.clientX / layout.s, p: layout.top - (e.clientY - c.getBoundingClientRect().top) / layout.k });
-  arrowBtn.onclick = () => { if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); } draw(); }; // arrows are drawn linked
+  // Arrow mode stays on for several arrows and turns itself off 10 s after the button or the last click
+  let arrowTimer = null;
+  const armArrowTimer = () => { clearTimeout(arrowTimer); arrowTimer = setTimeout(() => { if (arrowing) { cancel(); draw(); } }, 10000); };
+  arrowBtn.onclick = () => { if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); armArrowTimer(); } draw(); }; // arrows are drawn linked
 
   // ---- zoom and scroll of the session's side only ----
   const inSession = e => rlay && !picking && !marking && !arrowing && e.clientX >= rlay.left && e.clientX < rlay.right + AXIS;
@@ -628,11 +631,11 @@
     if (zonesEditable() && e.shiftKey) { startZoneAsk(e, true); return; }
     if (arrowing && layout) {
       const pt = toArrowPt(e);
-      if (arrowing.x == null) { arrowing = pt; draw(); return; }
+      if (arrowing.x == null) { arrowing = pt; armArrowTimer(); draw(); return; }
       const bars = data ? data.candles : [];
       const arrow = { x1: arrowing.x, p1: arrowing.p, x2: pt.x, p2: pt.p, day: data ? data.day : '', fromI: bars.length ? bars[bars.length - 1].i : 0 };
       cal = Object.assign({}, cal, { arrows: (cal.arrows || []).concat([arrow]) });
-      cancel(); keep(); draw(); return;
+      arrowing = {}; hoverPt = null; armArrowTimer(); keep(); draw(); return; // ready for the next one
     }
     if (marking && view) {
       const mx = imageX(e);
