@@ -393,18 +393,12 @@
 
   function drawArrows(bars, left, right, BX, slot, Y, RY, s, rk) {
     g.font = 'bold 12px Segoe UI'; g.textBaseline = 'alphabetic';
-    const used = []; // the arrow labels drawn so far: one that would land on another goes up a line
     for (const a of (cal.arrows || [])) {
       const last = bars.length ? bars[bars.length - 1].c : data && data.premarket && data.premarket.length ? data.premarket[data.premarket.length - 1].c : null;
       const zone = zoneAt(a.p1, last); // by where the arrow is born: next to the zone's proximal
       const x1 = a.x1 * s, y1 = RY(a.p1), x2 = a.x2 * s, y2 = RY(a.p2); // at their prices on the session's scale: they follow their zone's extended line
       const color = arrowColor(a.p1, a.p2);
       arrowShape(x1, y1, x2, y2, color, 2);
-      g.fillStyle = color; g.textAlign = 'left';
-      let ly = y1 - 6;
-      while (used.some(u => Math.abs(u.x - x1) < 130 && Math.abs(u.y - ly) < 13)) ly -= 14;
-      used.push({ x: x1, y: ly });
-      g.fillText(!zone ? 'sin zonas' : zone.error ? zone.error : `${zone.kind} P ${zone.proximal.toFixed(2)} · D ${zone.distal.toFixed(2)}`, x1 + 4, ly);
       const sig = signalOf(a, zone, bars);
       if (sig) { // the program's arrow at the signal candle: down above it at a SZ, up below it at a DZ
         const x = BX(sig.i), sz = zone.kind === 'SZ';
