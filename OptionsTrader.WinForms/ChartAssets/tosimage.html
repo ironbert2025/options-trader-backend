@@ -386,7 +386,7 @@
     for (const a of (cal.arrows || [])) {
       const last = bars.length ? bars[bars.length - 1].c : data && data.premarket && data.premarket.length ? data.premarket[data.premarket.length - 1].c : null;
       const zone = zoneAt(a.p1, last); // by where the arrow is born: next to the zone's proximal
-      const x1 = a.x1 * s, y1 = Y(a.p1), x2 = a.x2 * s, y2 = Y(a.p2);
+      const x1 = a.x1 * s, y1 = RY(a.p1), x2 = a.x2 * s, y2 = RY(a.p2); // at their prices on the session's scale: they follow their zone's extended line
       const color = arrowColor(a.p1, a.p2);
       arrowShape(x1, y1, x2, y2, color, 2);
       g.fillStyle = color; g.textAlign = 'left';
@@ -584,7 +584,7 @@
     e.preventDefault();
     if (zonesEditable() && e.shiftKey) { startZoneAsk(e, false); return; }
     if (!cal || !cal.arrows || !layout) return;
-    const px = e.clientX, py = e.clientY - c.getBoundingClientRect().top, Yp = p => (layout.top - p) * layout.k;
+    const px = e.clientX, py = e.clientY - c.getBoundingClientRect().top, Yp = p => rlay ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
     const dist = a => {
       const x1 = a.x1 * layout.s, y1 = Yp(a.p1), x2 = a.x2 * layout.s, y2 = Yp(a.p2), dx = x2 - x1, dy = y2 - y1;
       const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy || 1)));
