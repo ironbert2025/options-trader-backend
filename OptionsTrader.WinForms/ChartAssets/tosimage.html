@@ -232,7 +232,7 @@
       g.textBaseline = 'alphabetic';
     }
 
-    if (marked) drawArrows(bars, left, right, BX, slot, Y, RY, s, rk);
+    if (marked) { drawArrows(bars, left, right, BX, slot, Y, RY, s, rk); reportZones(bars); }
 
     // the live price: a line across the image (its scale) and the session (its own), the tag on the axis
     if (all.length) {
@@ -379,6 +379,34 @@
       if (sz ? b.c < b.o && b.c < zone.proximal : b.c > b.o && b.c > zone.proximal) return { i: b.i, bar: b, through };
     }
     return null;
+  }
+
+  // What each arrow of this session amounts to (its zone, whether the price touched the proximal, whether the rebound signal fired), told to the
+  // program for the zone journal. Only arrows of the session on screen (an arrow of another day says nothing about these candles), only when it changed.
+  let lastZonesJson = '';
+  function reportZones(bars) {
+    if (!data || data.replay || !cal || !cal.arrows) return;
+    const last = bars.length ? bars[bars.length - 1].c : data.premarket && data.premarket.length ? data.premarket[data.premarket.length - 1].c : null;
+    const events = [];
+    for (const a of cal.arrows) {
+      if (a.day !== data.day) continue;
+      const zone = zoneAt(a.p1, last);
+      const ev = { key: [a.day, a.x1.toFixed(1), a.p1.toFixed(3), a.x2.toFixed(1), a.p2.toFixed(3)].join('|'), p1: a.p1, p2: a.p2, fromI: a.fromI,
+                   kind: null, proximal: null, distal: null, error: null, touchedI: -1, signalI: -1, through: false };
+      if (!zone || zone.error) ev.error = !zone ? 'sin zonas' : zone.error;
+      else {
+        ev.kind = zone.kind; ev.proximal = zone.proximal; ev.distal = zone.distal;
+        const touch = bars.find(b => b.i >= a.fromI && (zone.kind === 'SZ' ? b.h >= zone.proximal : b.l <= zone.proximal));
+        if (touch) ev.touchedI = touch.i;
+        const sig = signalOf(a, zone, bars);
+        if (sig) { ev.signalI = sig.i; ev.through = sig.through; }
+      }
+      events.push(ev);
+    }
+    const json = JSON.stringify(events);
+    if (!events.length || json === lastZonesJson) return;
+    lastZonesJson = json;
+    chrome.webview.postMessage({ type: 'zones', symbol: data.symbol, day: data.day, events });
   }
 
   function arrowShape(x1, y1, x2, y2, color, width) {

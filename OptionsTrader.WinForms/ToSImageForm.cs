@@ -153,6 +153,7 @@ internal sealed class ToSImageForm : Form
                 if (WindowState == FormWindowState.Normal) ClientSize = new Size(Math.Max(280, root.GetProperty("width").GetInt32()), ClientSize.Height);
                 return;
             }
+            if (type == "zones") { JournalZones(root); return; }
             if (_image == null) return;
             if (type == "clear") File.Delete(CalibrationPath(_image));
             else if (type == "calib")
@@ -169,6 +170,38 @@ internal sealed class ToSImageForm : Form
                         ? zd.EnumerateArray().Select(z => z.GetDouble()).ToList() : null));
         }
         catch (Exception ex) { Text = $"{_symbol} — no se guardó la calibración: {ex.Message}"; }
+    }
+
+    // {type:"zones", symbol, day, events:[...]}: what the page worked out for each arrow of that session -> the zone journal (live window only;
+    // the Simulator's replay never writes to it). The chart as it is then is kept as an image when an arrow is new and when its signal fires.
+    private void JournalZones(JsonElement root)
+    {
+        if (_replay != null) return;
+        var day = root.GetProperty("day").GetString() ?? "";
+        var evaluations = root.GetProperty("events").EnumerateArray().Select(e => new ZoneJournal.Evaluation(
+            e.GetProperty("key").GetString() ?? "", day, e.GetProperty("p1").GetDouble(), e.GetProperty("p2").GetDouble(), e.GetProperty("fromI").GetInt32(),
+            e.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() : null,
+            Optional(e, "proximal"), Optional(e, "distal"),
+            e.TryGetProperty("error", out var er) && er.ValueKind == JsonValueKind.String ? er.GetString() : null,
+            e.GetProperty("touchedI").GetInt32(), e.GetProperty("signalI").GetInt32(), e.GetProperty("through").GetBoolean())).ToList();
+        var (fresh, fired) = ZoneJournal.Upsert(_symbol, day, evaluations);
+        foreach (var row in fresh) _ = KeepZoneImageAsync(row, "drawn");
+        foreach (var row in fired) _ = KeepZoneImageAsync(row, "fired");
+    }
+
+    private async Task KeepZoneImageAsync(ZoneJournal.Row row, string kind)
+    {
+        try
+        {
+            await Task.Delay(400); // the page has drawn the new state by now
+            var png = await CaptureChartPngAsync();
+            if (png == null) return;
+            var path = ZoneJournal.ImagePath(row.Symbol + "|" + row.Key, kind);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, png);
+            ZoneJournal.SetImage(row.Symbol, row.Day, row.Key, kind, path);
+        }
+        catch { /* the journal row stays without its image */ }
     }
 
     private async Task RefreshAsync()
