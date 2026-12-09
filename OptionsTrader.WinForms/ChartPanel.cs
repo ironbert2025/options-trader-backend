@@ -91,6 +91,9 @@ public class ChartPanel : Panel
     private readonly SchwabStreamerClient _historyClient;
     private readonly ICandleFeed _liveFeed;
     private readonly ChartPanelMode _mode;
+    // Display only (the 4-ETF window): candles, Bollinger, live price and the visual reference lines — none of the panel's signals, alerts,
+    // saved drawings, feeds to other windows or watches, so it never duplicates what a main chart of the same symbol already does.
+    private readonly bool _quiet;
     private int _intervalMinutes; // mutable only for Fifteen_Full, via ToggleIntervalAsync (5m <-> 15m)
     private readonly bool _rthOnly;
     private readonly Label _header;
@@ -624,8 +627,9 @@ public class ChartPanel : Panel
 
     private static readonly TimeZoneInfo EasternZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
 
-    public ChartPanel(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, ChartPanelMode mode)
+    public ChartPanel(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, ChartPanelMode mode, bool quiet = false)
     {
+        _quiet         = quiet;
         _symbol        = symbol;
         _historyClient = historyClient;
         _liveFeed      = liveFeed;
@@ -3517,15 +3521,18 @@ public class ChartPanel : Panel
 
                 // Light gray fill between the bands — per explicit request, panel 2 (15m RTH) only.
                 await _webView.CoreWebView2.ExecuteScriptAsync("enableBollingerFill();");
-                await _webView.CoreWebView2.ExecuteScriptAsync("configureCandleDetail(true);"); // double click on a candle -> its 1-minute candles
-
-                if (!_webMessageHandlerAttached)
+                if (!_quiet) // display only: no candle detail window, no saved drawings
                 {
-                    _webMessageHandlerAttached = true;
-                    _webView.CoreWebView2.WebMessageReceived += CoreWebView2_WebMessageReceived;
-                }
+                    await _webView.CoreWebView2.ExecuteScriptAsync("configureCandleDetail(true);"); // double click on a candle -> its 1-minute candles
 
-                await LoadSavedTLinesAsync();
+                    if (!_webMessageHandlerAttached)
+                    {
+                        _webMessageHandlerAttached = true;
+                        _webView.CoreWebView2.WebMessageReceived += CoreWebView2_WebMessageReceived;
+                    }
+
+                    await LoadSavedTLinesAsync();
+                }
             }
 
             // Pre-market blue line (1h and 15m RTH panels): only if the chart is opened before
@@ -3585,7 +3592,7 @@ public class ChartPanel : Panel
             // Default zoom on open: 1h panel shows the last 10 days, the 15m RTH+Overnight panel
             // shows the last 3 — full history is still loaded underneath for SMA/Bollinger, this
             // only limits the initial visible window (user can still scroll/zoom out manually).
-            var visibleDays = _mode == ChartPanelMode.Hourly15 ? 10 : 3;
+            var visibleDays = _mode == ChartPanelMode.Hourly15 ? 10 : _quiet ? 2 : 3;
             await _webView.CoreWebView2.ExecuteScriptAsync($"configureVisibleDays({visibleDays});");
 
             // Panel 2 (15m RTH) only, per explicit request: shows a fixed bar count initially
@@ -3596,8 +3603,11 @@ public class ChartPanel : Panel
             // configureInitialBarCount in chart.html.
             if (_mode == ChartPanelMode.Fifteen_RTH)
             {
-                await _webView.CoreWebView2.ExecuteScriptAsync("configureInitialBarCount(65);");
-                await _webView.CoreWebView2.ExecuteScriptAsync("configureRthSlideWindow(65);");
+                if (!_quiet) // display only: the last 2 calendar days (configureVisibleDays above), not a fixed bar count
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync("configureInitialBarCount(65);");
+                    await _webView.CoreWebView2.ExecuteScriptAsync("configureRthSlideWindow(65);");
+                }
                 await _webView.CoreWebView2.ExecuteScriptAsync("setHideAxisHours(true);"); // panel 2: only the date at 9:30 on the time axis (hover still shows the hour)
             }
 
@@ -3702,7 +3712,7 @@ public class ChartPanel : Panel
                         // T-Lines independently too.
                         var todayRth = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
                         var lastBarDateRth = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(last.Time, EasternZone));
-                        if (lastBarDateRth < todayRth)
+                        if (lastBarDateRth < todayRth && !_quiet)
                             EvaluateTLineSignal(last);
                     }
 
@@ -3712,7 +3722,7 @@ public class ChartPanel : Panel
                     // leaving the labels blank until then. Fire once here too, using the last
                     // closed candle's own close as a stand-in for "live price", same fix as
                     // "D.PM"/"BB" (Daily) above, per explicit request.
-                    if (_mode == ChartPanelMode.Hourly15 || _mode == ChartPanelMode.Fifteen_RTH)
+                    if ((_mode == ChartPanelMode.Hourly15 || _mode == ChartPanelMode.Fifteen_RTH) && !_quiet)
                     {
                         EvaluatePuntoMedioSlope();
                         EvaluateBollingerWideningLabel(last.Close);
@@ -3720,7 +3730,7 @@ public class ChartPanel : Panel
 
                     await EvaluatePrevDayHiLoAsync(aggregated);
                     await DrawPrevDayCloseAsync();
-                    await ReplayPersistedEntryMarkersAsync();
+                    if (!_quiet) await ReplayPersistedEntryMarkersAsync();
                 }
             }
         }
@@ -3782,7 +3792,7 @@ public class ChartPanel : Panel
         // "BB" next to "PM" — also live during premarket now (previously only evaluated
         // once RTH ticks started forming today's bucket), so a trader watching premarket
         // already sees whether the bands are opening before the open, not just after.
-        EvaluateBollingerWideningLabel(price);
+        if (!_quiet) EvaluateBollingerWideningLabel(price);
 
         // "Expuesto" text next to the blue premarket line itself — this panel's OWN
         // Bollinger(20,2) band (not the 3-chart combo check MultiChartForm does elsewhere):
@@ -3795,7 +3805,7 @@ public class ChartPanel : Panel
             BollingerDirection.Below => "'below'",
             _ => "null"
         };
-        s_preMarketLineState[$"{_symbol}_{_mode}"] = (DateOnly.FromDateTime(eastern), price, exposedDir);
+        if (!_quiet) s_preMarketLineState[$"{_symbol}_{_mode}"] = (DateOnly.FromDateTime(eastern), price, exposedDir); // shared with panel 2 of the same symbol
 
         BeginInvoke(async () =>
         {
@@ -3886,7 +3896,7 @@ public class ChartPanel : Panel
         else if (_mode == ChartPanelMode.Fifteen_RTH)
         {
             _closedCandles.Add(_liveBucket);
-            EvaluateTLineSignal(_liveBucket);
+            if (!_quiet) EvaluateTLineSignal(_liveBucket);
         }
 
         _liveBucketIndex = index;
@@ -3949,15 +3959,18 @@ public class ChartPanel : Panel
         RestoreHeaderIfWasDisconnected();
 
         var eastern = TimeZoneInfo.ConvertTimeFromUtc(candle.Time, EasternZone);
-        ShowWebsocketArrivalTime(candle.Close);
-        OnLiveTick?.Invoke(eastern, candle.Close);
-        EvaluatePuntoMedioSlope(); // premarket + RTH alike, see method comment
-        EvaluateLastHourCandleBeforeCloseIfNeeded(eastern);
-        EvaluateAllTimeHighLive(candle.Close, eastern); // all 3 panels, premarket + RTH alike
-        if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
-            ArmVolatilityOpeningWatchDefault();
-        if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay < new TimeSpan(9, 30, 0))
-            PremarketCandles.OnBar(_symbol, candle); // for the ToS Imagen window
+        if (!_quiet)
+        {
+            ShowWebsocketArrivalTime(candle.Close);
+            OnLiveTick?.Invoke(eastern, candle.Close);
+            EvaluatePuntoMedioSlope(); // premarket + RTH alike, see method comment
+            EvaluateLastHourCandleBeforeCloseIfNeeded(eastern);
+            EvaluateAllTimeHighLive(candle.Close, eastern); // all 3 panels, premarket + RTH alike
+            if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
+                ArmVolatilityOpeningWatchDefault();
+            if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay < new TimeSpan(9, 30, 0))
+                PremarketCandles.OnBar(_symbol, candle); // for the ToS Imagen window
+        }
         if (_rthOnly && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
         {
             // Pre-market tick on the 1h/15m RTH panels — doesn't form a candle, but feeds the blue
@@ -3969,7 +3982,7 @@ public class ChartPanel : Panel
             return; // outside this panel's session — ignore the tick entirely
         }
 
-        if (_mode == ChartPanelMode.Fifteen_RTH)
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet)
         {
             _minuteStore.OnBar(candle); // official 1-minute bar -> candle-detail window
             RaiseMinuteCandlesChanged();
@@ -4067,7 +4080,8 @@ public class ChartPanel : Panel
         var jsFunction = isHourlyNewDayFirstBucket ? "resetToNewDayCandle" : "updateLastCandle";
         BeginInvoke(async () => await RunScriptAsync(jsFunction, toSend));
 
-        if (_mode == ChartPanelMode.Fifteen_RTH)
+        if (_quiet) { }
+        else if (_mode == ChartPanelMode.Fifteen_RTH)
         {
             EvaluateVolatilityOpening(candle.Close);
             EvaluateBollingerWideningLabel(candle.Close);
@@ -4093,14 +4107,14 @@ public class ChartPanel : Panel
     private void Streamer_OnLevelOneTick(string symbol, decimal price, DateTime utcTime)
     {
         if (symbol != _symbol) return;
-        ShowWebsocketArrivalTime(price);
-        TrackRthCandleClose(utcTime);   // panel 2 only, ticks only
+        if (!_quiet) ShowWebsocketArrivalTime(price);
+        if (!_quiet) TrackRthCandleClose(utcTime);   // panel 2 only, ticks only
         // Pre-market tick on the 1h / 15m RTH panels: feeds the blue line etc. (see ApplyPreMarketPrice).
         // Only when the price changed — ticks come every second, most repeat the last trade.
         if (_mode == ChartPanelMode.Fifteen_RTH || _mode == ChartPanelMode.Hourly15)
         {
             var tickEastern = TimeZoneInfo.ConvertTimeFromUtc(utcTime, EasternZone);
-            if (_mode == ChartPanelMode.Fifteen_RTH && tickEastern.TimeOfDay < new TimeSpan(9, 30, 0))
+            if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet && tickEastern.TimeOfDay < new TimeSpan(9, 30, 0))
                 PremarketCandles.OnTick(_symbol, utcTime, price); // every tick, for the ToS Imagen window
             if (tickEastern.TimeOfDay < new TimeSpan(9, 30, 0) && price != _lastPreMarketTickPrice)
             {
@@ -4131,6 +4145,8 @@ public class ChartPanel : Panel
         RestoreHeaderIfWasDisconnected();
 
         var eastern = TimeZoneInfo.ConvertTimeFromUtc(utcTime, EasternZone);
+        if (!_quiet)
+        {
         OnLiveTick?.Invoke(eastern, price); // fires regardless of session/bucket state, same as Streamer_OnNewCandle
         EvaluatePuntoMedioSlope(); // premarket + RTH alike, see method comment
         EvaluateLastHourCandleBeforeCloseIfNeeded(eastern);
@@ -4138,12 +4154,13 @@ public class ChartPanel : Panel
         if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
             ArmVolatilityOpeningWatchDefault();
         if (eastern.TimeOfDay < new TimeSpan(9, 30, 0)) EvaluateBollingerWideningLabel(price); // "BB" live during premarket too
+        }
         // "Spot fuera de BB" (red label, panel 2): any hour, not only inside the session — the in-session ticks reach it further down, but this panel ignores
         // premarket / after-hours ticks there, so those are evaluated here (same bands, same rule).
-        if (_mode == ChartPanelMode.Fifteen_RTH && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
             EvaluateSpotOutsideBollinger(price);
-        if (_mode == ChartPanelMode.Fifteen_RTH) EvaluatePLineCross(price); // panel 2 only, see TogglePLineModeAsync
-        if (_mode == ChartPanelMode.Fifteen_RTH) EvaluateWickTrigger(price); // panel 2 only, see OnWickTriggerEvent
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet) EvaluatePLineCross(price); // panel 2 only, see TogglePLineModeAsync
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet) EvaluateWickTrigger(price); // panel 2 only, see OnWickTriggerEvent
 
         if (_liveBucket == null) return; // no bucket open yet — CHART_EQUITY seeds the first one
         if (_rthOnly && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
@@ -4212,7 +4229,7 @@ public class ChartPanel : Panel
                 return; // late tick of a candle that is already closed — its bar reconciles it
         }
         if (utcTime > _lastTickUtc) _lastTickUtc = utcTime;
-        if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH)
+        if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH && !_quiet)
         {
             _minuteStore.OnTick(utcTime, price); // Level 1 tick -> 1-minute candle for the candle-detail window
             RaiseMinuteCandlesChanged();
@@ -4232,7 +4249,8 @@ public class ChartPanel : Panel
         var liveJs = hourlyNewDayFirstBucket ? "resetToNewDayCandle" : "updateLastCandle";
         BeginInvoke(async () => await RunScriptAsync(liveJs, toSend));
 
-        if (_mode == ChartPanelMode.Fifteen_RTH)
+        if (_quiet) { }
+        else if (_mode == ChartPanelMode.Fifteen_RTH)
         {
             EvaluateVolatilityOpening(price);
             EvaluateBollingerWideningLabel(price);
