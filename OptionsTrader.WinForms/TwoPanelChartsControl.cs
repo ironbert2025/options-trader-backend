@@ -988,16 +988,10 @@ public class TwoPanelChartsControl : UserControl
             _ = ClosePracticeByStopLossAsync(p, stop);
     }
 
-    // The practice's panel on the 1-minute window, when it is open: live while the practice is, and its closing numbers for 10 s more.
+    // The practice's panel on the 1-minute window, when it is open: live while the practice is; after the Close its final numbers stay until the next practice.
     private void ShowPracticeOnOneMinute()
     {
         if (_practice is { } p) _openCandleDetail?.Invoke()?.SetPracticePanel(PracticeClosePanel(p, DateTime.UtcNow - p.OpenedUtc));
-    }
-
-    private async Task HidePracticeOnOneMinuteLaterAsync()
-    {
-        await Task.Delay(TimeSpan.FromSeconds(10));
-        if (!IsDisposed && _practice == null) _openCandleDetail?.Invoke()?.SetPracticePanel(null);
     }
 
     private async Task ClosePracticeByStopLossAsync(PracticeState p, decimal stop)
@@ -1284,7 +1278,6 @@ public class TwoPanelChartsControl : UserControl
         _refreshTradesGrid?.Invoke();
         var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
         _openCandleDetail?.Invoke()?.SetPracticePanel(panel);
-        _ = HidePracticeOnOneMinuteLaterAsync();
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
         var oneMinute = await CaptureOneMinuteWindowAsync(); // goes under the external (ToS) picture
