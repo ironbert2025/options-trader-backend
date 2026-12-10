@@ -33,7 +33,6 @@ internal sealed class ToSImageForm : Form
     private string? _image;           // path of the image on screen
     private DateTime _imageWritten;
     private string _lastCandles = string.Empty;
-    private DateOnly? _fallbackDay;   // the last session with candles, while today has none
 
     private sealed record Calibration(double Y1, double P1, double Y2, double P2, double? Ax = null, double? Bx = null, // image pixels
         List<ArrowMark>? Arrows = null, List<ZoneMark>? ZonesAdd = null, List<double>? ZonesDel = null);
@@ -270,12 +269,11 @@ internal sealed class ToSImageForm : Form
         var premarket = replay == null && !spx ? Premarket(today) : new List<Bar>(); // the Simulator shows the session only
         if (candles.Count == 0 && premarket.Count == 0 && replay == null && !spx) // the Simulator shows only its own day
         {
+            // the nearest session back, looked for each time: a remembered one went stale once a newer session had passed (12/10 showed 12/08)
             for (var back = 1; back <= 5 && candles.Count == 0; back++)
             {
-                day = _fallbackDay ?? today.AddDays(-back);
+                day = today.AddDays(-back);
                 candles = Candles(day);
-                if (candles.Count > 0) _fallbackDay = day;
-                else _fallbackDay = null;
             }
         }
         try { _spacing = await _barSpacing() ?? _spacing; }
