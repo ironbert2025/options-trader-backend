@@ -3,19 +3,19 @@ using OptionsTrader.Infrastructure.Schwab;
 
 namespace OptionsTrader.WinForms;
 
-// Single window showing the 15m RTH chart (last 2 days, Bollinger only, display only) for the 4 major index ETFs side by side, fed by the same
+// Single window showing the 15m RTH chart (last 2 days, Bollinger only, display only) for SPX and the 4 major index ETFs side by side, fed by the same
 // shared streamer as the per-ticker Live Chart windows (MultiChartForm) — no separate connection.
 public class FourEtfChartsForm : Form
 {
     // Hardcoded for now per explicit request ("por ahora a mano") — SPY/QQQ already come from
     // TickerSettingsStore, but DIA/IWM don't yet. Later this should come from the tickers table
     // instead of being fixed here.
-    public static readonly string[] Symbols = { "SPY", "QQQ", "IWM", "DIA" };
+    public static readonly string[] Symbols = { "$SPX", "SPY", "QQQ", "IWM", "DIA" };
 
     public FourEtfChartsForm(SchwabStreamerClient historyClient, ICandleFeed liveFeed)
     {
-        Text          = "15m Charts — SPY / QQQ / IWM / DIA";
-        Width         = 1040;
+        Text          = "15m Charts — SPX / SPY / QQQ / IWM / DIA";
+        Width         = 1300; // the same room per chart as when there were four
         Height        = 360;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor     = SystemColors.Control;
