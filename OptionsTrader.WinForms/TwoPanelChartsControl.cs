@@ -790,6 +790,9 @@ public class TwoPanelChartsControl : UserControl
         public required decimal EntryBid { get; init; }     // the row's Bid at that moment
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
+        public int Level { get; init; }                      // position from the ATM at the Open (statistics CSV)
+        public bool Itm { get; init; }
+        public decimal? EntrySpot { get; init; }
         public DateTime OpenedUtc { get; init; } = DateTime.UtcNow; // the first click, for the Duration written at the Close
         public List<PracticeMark> Marks { get; } = new();           // its trades on the strike graphs
         public List<PretendTrade> Trades { get; init; } = new(); // the pretend trades (memory only): the strikes between the ATM and the clicked one + the clicked one
@@ -805,6 +808,18 @@ public class TwoPanelChartsControl : UserControl
         p.CurrentPct = pct;
         if (pct < 0m && (p.MinPct == null || pct < p.MinPct)) p.MinPct = pct;
         if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
+    }
+
+    // The strike's Level as the options grid numbers it (1 = nearest to the ATM, counted apart for OTM and ITM). 0 when there is no chain.
+    private (int Level, bool Itm, decimal? Spot) StrikeLevel(string type, decimal strike)
+    {
+        var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var quotes = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes.Where(q => q.OptionType == side).ToList();
+        if (quotes?.FirstOrDefault(q => q.StrikePrice == strike) is not { } clicked) return (0, false, null);
+        var level = quotes.Where(q => q.InTheMoney == clicked.InTheMoney)
+            .Where(q => Math.Abs(q.StrikePrice - clicked.SpotPrice) <= Math.Abs(strike - clicked.SpotPrice))
+            .Select(q => q.StrikePrice).Distinct().Count();
+        return (level, clicked.InTheMoney, clicked.SpotPrice);
     }
 
     // The pretend trades of a practice, created at the Open (see PretendTrades.AtOpen): contracts from the settings.
@@ -1142,7 +1157,8 @@ public class TwoPanelChartsControl : UserControl
                 var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
                 var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
-                _practice = new PracticeState { Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
+                var (level, itm, quoteSpot) = StrikeLevel(type, strike);
+                _practice = new PracticeState { Level = level, Itm = itm, EntrySpot = _lastLiveSpotPrice ?? quoteSpot, Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
                 var projection = PracticeProjectionTable(type, strike); // here, before any await: same chain snapshot as the clicked row and the pretend trades
                 foreach (var pt in _practice.Trades)
                 {
@@ -1183,6 +1199,9 @@ public class TwoPanelChartsControl : UserControl
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
         _practice = null;
+        // Statistics CSV: only the trade of the clicked Ask, with the spot of this very moment.
+        TradeStatsCsv.Append("Practice", _symbol, p.Type, p.Level, p.Itm, p.Ask > 0m ? (bid - p.Ask) / p.Ask * 100m : 0m,
+            p.EntrySpot, markSpot ?? _lastLiveSpotPrice, TimeZoneInfo.ConvertTimeFromUtc(p.OpenedUtc, EasternZone), DateTime.UtcNow - p.OpenedUtc);
         foreach (var mark in p.Marks) mark.ExitSec ??= (int)nowEt.TimeOfDay.TotalSeconds;
         _strikeGraphs?.RefreshMarks();
         HidePracticeTip();

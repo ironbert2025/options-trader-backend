@@ -1367,6 +1367,15 @@ public partial class Form1 : Form
             _ = liveChart.SetAllTimeHighModeAsync(_athMode);
     }
 
+    private static void AppendTradeStats(bool isDemo, string symbol, string optionType, int level, decimal? strike, decimal pnlPercent,
+        decimal entrySpot, decimal? exitSpot, DateTime entryTime, TimeSpan duration)
+    {
+        var call = optionType.Equals("CALL", StringComparison.OrdinalIgnoreCase);
+        var itm = strike is { } k && entrySpot > 0m && (call ? k < entrySpot : k > entrySpot);
+        var eastern = TimeZoneInfo.ConvertTime(entryTime, TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time"));
+        TradeStatsCsv.Append(isDemo ? "Demo" : "Real", symbol, optionType, level, itm, pnlPercent, entrySpot, exitSpot, eastern, duration);
+    }
+
     private void RestoreOpenTrades(string symbol)
     {
         if (string.IsNullOrEmpty(symbol)) return;
@@ -1398,6 +1407,10 @@ public partial class Form1 : Form
                 var pnlPct    = t.EntryPrice > 0 ? Math.Round(pnl / (t.EntryPrice * decimal.Parse(t.Contracts) * 100) * 100, 1) : 0m;
 
                 OpenTradesStore.Remove(t.TradeId);
+                int.TryParse(t.Level, out var expiredLevel);
+                AppendTradeStats(t.IsDemo, t.Symbol, t.OptionType, expiredLevel,
+                    decimal.TryParse(t.StrikePrice.ToString(), out var expiredStrike) ? expiredStrike : null,
+                    pnlPct, t.EntrySpotPrice, null, entryTime, duration); // closed unattended: no closing spot
                 if (t.TradeId != 0) // 0 == entry never even got a local id (SaveTradeToApiAsync failed outright) — nothing to close
                     _ = CloseTradeInApiAsync(t.TradeId, 0m, pnl, pnlPct, duration);
             }
@@ -5036,6 +5049,16 @@ public partial class Form1 : Form
             }
             catch { /* balance bookkeeping must never get in the way of closing a trade */ }
         }
+        // Statistics CSV: Demo and Real only (a Refuerzo's combined row is bookkeeping, its legs are the positions).
+        if ((isDemoKind || string.Equals(tradeKind, "Real", StringComparison.OrdinalIgnoreCase))
+            && tag is { IsReinforcementResult: false })
+        {
+            var record = tradeId != 0 ? TradeHistoryStore.Load().FirstOrDefault(r => r.Id == tradeId) : null;
+            var entrySpotForStats = tag.EntrySpotPrice > 0 ? tag.EntrySpotPrice : record?.SpotPrice ?? 0m;
+            AppendTradeStats(isDemoKind, symbol, type, record?.Level ?? 0, closeTradeStrike, pnlPctVal,
+                entrySpotForStats, closeType == "EXPIRED" && closeSpot <= 0 ? null : closeSpot, tag.EntryTime, duration);
+        }
+
         row.Cells["colTradeExitTime"].Value   = nowStr;
         row.Cells["colTradeClose"].Value      = "Closed";
         row.DefaultCellStyle.ForeColor        = Color.Gray;
