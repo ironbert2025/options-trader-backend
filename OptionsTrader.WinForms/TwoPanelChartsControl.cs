@@ -3156,7 +3156,7 @@ public class TwoPanelChartsControl : UserControl
         // Trades grid — exact same 17 columns as Form1's dgvTrades, mirrored below the charts.
         _dgvTrades.Columns.AddRange(
             new DataGridViewTextBoxColumn { Name = "colTradeTimeLive",       HeaderText = "Time",        Width = 60, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeTypeLive",       HeaderText = "Type",        Width = 45, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeTypeLive",       HeaderText = "Type",        Width = 36, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeStrikeLive",     HeaderText = "Strike",       Width = 65, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeBidLive",       HeaderText = "Bid",          Width = 38, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeAskLive",       HeaderText = "Ask",          Width = 38, ReadOnly = true },
