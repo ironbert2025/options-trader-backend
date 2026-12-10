@@ -6089,6 +6089,31 @@
 
   // Estimates of each strike if the spot reaches the target — a small box at the top left of the window.
   // payload: { header, blocks: [{ label, rows: [{ strike, exitText, contracts, netText, beText, best, ok }] }] }; null clears it.
+  // 1-minute window: the panel of the open practice (the same lines and colors as the tooltip of its orange Ask), top right.
+  // lines: [[{ t: text, c: css color }]]; null removes it.
+  function detailSetPractice(lines) {
+    let el = document.getElementById('detailPractice');
+    if (!lines) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'detailPractice';
+      el.style.cssText = 'position:absolute; right:70px; top:6px; pointer-events:none; z-index:8; padding:5px 8px; ' +
+        'background:#131722; border:1px solid #464c5c; font:12px "Segoe UI", sans-serif; line-height:17px; white-space:pre;';
+      document.body.appendChild(el);
+    }
+    el.textContent = '';
+    lines.forEach(line => {
+      const row = document.createElement('div');
+      line.forEach(seg => {
+        const span = document.createElement('span');
+        span.textContent = seg.t;
+        span.style.color = seg.c;
+        row.appendChild(span);
+      });
+      el.appendChild(row);
+    });
+  }
+
   function detailSetEstimates(payload) {
     let el = document.getElementById('detailEstimate');
     if (!payload || !payload.blocks || payload.blocks.length === 0) { if (el) el.style.display = 'none'; return; }

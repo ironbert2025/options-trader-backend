@@ -113,6 +113,19 @@ internal sealed class CandleDetailForm : Form
     private readonly Dictionary<decimal, decimal> _pnlStart = new();   // PnL% at the very moment of the 2nd click
     private bool P3Fixed => _p3Minute != null && !_p3Live;
 
+    // The panel of the open practice drawn on this chart (null removes it).
+    public async void SetPracticePanel(List<List<(string Text, Color Color)>>? lines)
+    {
+        try
+        {
+            if (IsDisposed || _web.CoreWebView2 == null || _pageReady?.Task.IsCompletedSuccessfully != true) return;
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                lines?.Select(l => l.Select(s => new { t = s.Text, c = $"#{s.Color.R:x2}{s.Color.G:x2}{s.Color.B:x2}" })));
+            await _web.CoreWebView2.ExecuteScriptAsync($"detailSetPractice({json});");
+        }
+        catch { /* the window is closing */ }
+    }
+
     // Picture of the window as it is (its controls plus the chart); null when it is hidden, minimized, not ready or the capture does not answer.
     public async Task<Bitmap?> CaptureImageAsync()
     {

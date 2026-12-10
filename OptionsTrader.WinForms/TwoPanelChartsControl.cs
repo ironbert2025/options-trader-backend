@@ -983,8 +983,21 @@ public class TwoPanelChartsControl : UserControl
         UpdatePracticeTrades(p);
         ReevaluatePracticeTip(refreshContent: true); // the grid was just rebuilt: whatever is under the mouse now decides
         _refreshTradesGrid?.Invoke(); // its row in the trades grid
+        ShowPracticeOnOneMinute();
         if (p.StopLossPct is { } stop && p.CurrentPct is { } pct && pct <= -stop && !_practiceBusy && !Form1.ChainStale)
             _ = ClosePracticeByStopLossAsync(p, stop);
+    }
+
+    // The practice's panel on the 1-minute window, when it is open: live while the practice is, and its closing numbers for 10 s more.
+    private void ShowPracticeOnOneMinute()
+    {
+        if (_practice is { } p) _openCandleDetail?.Invoke()?.SetPracticePanel(PracticeClosePanel(p, DateTime.UtcNow - p.OpenedUtc));
+    }
+
+    private async Task HidePracticeOnOneMinuteLaterAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(10));
+        if (!IsDisposed && _practice == null) _openCandleDetail?.Invoke()?.SetPracticePanel(null);
     }
 
     private async Task ClosePracticeByStopLossAsync(PracticeState p, decimal stop)
@@ -1222,6 +1235,7 @@ public class TwoPanelChartsControl : UserControl
                 _strikeGraphs?.RefreshMarks();
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _form1.SetPracticeOpen(this, true); // the poll goes fast while it is open
+                ShowPracticeOnOneMinute();
                 _refreshTradesGrid?.Invoke();
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
@@ -1269,6 +1283,8 @@ public class TwoPanelChartsControl : UserControl
         _closedPracticeRows.Add(PracticeRowValues(p, DateTime.Now));
         _refreshTradesGrid?.Invoke();
         var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
+        _openCandleDetail?.Invoke()?.SetPracticePanel(panel);
+        _ = HidePracticeOnOneMinuteLaterAsync();
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
         var oneMinute = await CaptureOneMinuteWindowAsync(); // goes under the external (ToS) picture
