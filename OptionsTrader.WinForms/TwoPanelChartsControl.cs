@@ -30,7 +30,7 @@ public class TwoPanelChartsControl : UserControl
     // "ToS Imagen": one window per instance; a second click brings it to the front. It goes with this control.
     private ToSImageForm? _tosImage;
 
-    private void ShowTosImage()
+    internal void ShowTosImage()
     {
         if (_rthPanel is not { } panel) return;
         if (_tosImage is { IsDisposed: false } open)

@@ -412,6 +412,35 @@ public partial class Form1 : Form
 
         if (_selectedTicker != null && MarketHours.IsWithinTwoHoursBeforeOpen)
             await AutoStartPollingAndOpenChartsAsync();
+
+        await OpenTosImageOnStartupAsync();
+    }
+
+    // ToS Imagen opens along with the instance. It draws with the Charts tab's candles, so that tab is shown (which connects it) and the
+    // window opens as soon as its panels exist. Without a ticker or Schwab credentials nothing happens.
+    private async Task OpenTosImageOnStartupAsync()
+    {
+        try
+        {
+            var creds = SchwabCredentialsStore.Load();
+            if (_selectedTicker == null || string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
+
+            tabControl.SelectedTab = tabCharts;
+            for (var i = 0; i < 120 && !IsDisposed; i++) // up to a minute for the connection
+            {
+                if (_chartsTabForm is TwoPanelChartsControl { RthPanel: not null } charts)
+                {
+                    charts.ShowTosImage();
+                    return;
+                }
+                await Task.Delay(500);
+            }
+            if (!IsDisposed) LogLine($"{DateTime.Now:HH:mm:ss} [Startup] ToS Imagen no se abrió: el tab Charts no conectó.", Color.Orange);
+        }
+        catch (Exception ex)
+        {
+            LogLine($"{DateTime.Now:HH:mm:ss} [Startup] ToS Imagen no se abrió: {ex.Message}", Color.Orange);
+        }
     }
 
     // Kept alive for the whole process lifetime — the OS releases it if the process dies, freeing
