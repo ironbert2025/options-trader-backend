@@ -367,8 +367,10 @@
   // green above red = demand (DZ). The arrow's tip picks the line nearest to it and its neighbour of the other colour (the one on the
   // tip's side first).
   // The arrow is born next to a proximal (green) line: the zone is that line's. Its distal is the red right above it (SZ, above the price)
-  // or right below it (DZ, under the price); when both neighbours are red, the side of the price decides (ref: the last price).
+  // or right below it (DZ, under the price); when both neighbours are red, the day's open decides: above it SZ, below it DZ, so a zone keeps
+  // its kind all session however the price crosses it. Before the open (no session candle yet) the last price stands in (ref).
   function zoneAt(price, ref) {
+    if (data && data.candles && data.candles.length) ref = data.candles[0].o;
     const lines = ensureZones().map(z => ({ p: zp(z), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
     const greens = lines.map((l, i) => i).filter(i => !lines[i].red);
     if (!greens.length) return lines.length ? { error: 'sin proximal' } : null;
