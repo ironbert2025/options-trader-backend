@@ -63,6 +63,8 @@ internal static class OneMinutePdfExporter
             _busy = true;
             try { await RunPassAsync(); }
             catch (Exception ex) { Log($"pass failed: {ex}"); /* best-effort, never disturbs the app */ }
+            try { await SendTodayToTelegramAsync(); }
+            catch (Exception ex) { Log($"Telegram pass failed: {ex.GetType().Name}: {ex.Message}"); }
             finally { _busy = false; }
         };
         _timer.Start();
@@ -154,6 +156,51 @@ internal static class OneMinutePdfExporter
                 Log($"{Path.GetFileName(md)}: FAILED (attempt {attempts} of {MaxAttempts}{(attempts < MaxAttempts ? ", retry in 10 min" : ", giving up until the next app start")}): {ex}");
             }
             finally { claim.Dispose(); }
+        }
+    }
+
+    // Today's PDFs of this PC to Telegram (Settings checkbox), once each: a "<pdf>.sent" file next to it says it went, and a ".sending" file
+    // held open keeps two instances from sending the same one. Only today's, and only after the time today's note counts as complete.
+    // A failed send is tried again 10 minutes later, up to MaxAttempts per app run.
+    private static async Task SendTodayToTelegramAsync()
+    {
+        if (!PdfTelegramSettingsStore.Enabled) return;
+        var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        if (nowEt.TimeOfDay < TodayReadyAfter) return;
+        var day = nowEt.ToString("yyyy_MM_dd", CultureInfo.InvariantCulture);
+        var folder = Path.Combine(VaultFolder, day);
+        if (!Directory.Exists(folder)) return;
+
+        var prefix = $"{day}_{Environment.MachineName}_";
+        foreach (var pdf in Directory.GetFiles(folder, prefix + "*_RTH_1Min.pdf"))
+        {
+            var sent = pdf + ".sent";
+            var md = Path.ChangeExtension(pdf, ".md");
+            if (File.Exists(sent) || IsWaitingForRetry(sent) || new FileInfo(pdf).Length == 0 || (File.Exists(md) && NeedsPdf(md))) continue;
+
+            FileStream claim;
+            try { claim = new FileStream(pdf + ".sending", FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (IOException) { continue; } // another instance is sending it
+            using (claim)
+            {
+                if (File.Exists(sent)) continue;
+                var stem = Path.GetFileNameWithoutExtension(pdf);
+                var symbol = stem[prefix.Length..^"_RTH_1Min".Length];
+                var (token, chat) = TelegramSettingsStore.Load();
+                var (ok, detail) = await TelegramNotifier.SendDocumentAsync(token, chat, pdf, $"{symbol} — 1 min RTH {nowEt:yyyy-MM-dd}");
+                if (ok)
+                {
+                    File.WriteAllText(sent, DateTime.Now.ToString("O"));
+                    Failures.Remove(sent);
+                    Log($"{Path.GetFileName(pdf)}: sent to Telegram");
+                }
+                else
+                {
+                    var attempts = (Failures.TryGetValue(sent, out var prev) ? prev.Attempts : 0) + 1;
+                    Failures[sent] = (attempts, DateTime.UtcNow + RetryEvery);
+                    Log($"{Path.GetFileName(pdf)}: NOT sent to Telegram (attempt {attempts} of {MaxAttempts}): {detail}");
+                }
+            }
         }
     }
 

@@ -85,6 +85,28 @@ public static class TelegramNotifier
         }
     }
 
+    // Sends any file as an attachment (sendDocument; a bot may send up to 50 MB).
+    public static async Task<(bool Ok, string Detail)> SendDocumentAsync(string botToken, string chatId, string filePath, string? caption = null)
+    {
+        if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId))
+            return (false, "Bot Token o Chat ID vacío");
+
+        try
+        {
+            using var content = new MultipartFormDataContent { { new StringContent(chatId), "chat_id" } };
+            if (!string.IsNullOrEmpty(caption)) content.Add(new StringContent(caption), "caption");
+            using var fs = File.OpenRead(filePath);
+            content.Add(new StreamContent(fs), "document", Path.GetFileName(filePath));
+
+            var resp = await Http.PostAsync($"https://api.telegram.org/bot{botToken}/sendDocument", content);
+            return resp.IsSuccessStatusCode ? (true, "OK") : (false, await resp.Content.ReadAsStringAsync());
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
     // Short-poll (not true long-poll, to stay simple/robust under a WinForms Timer) — offset is
     // "highest update_id processed so far + 1", so Telegram only returns NEW updates each call.
     // Used by TimeframeViewerForm to detect a reply to a specific rebote push (SpotPrice number).

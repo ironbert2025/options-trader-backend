@@ -1622,6 +1622,16 @@ public partial class Form1 : Form
         new ToolTip().SetToolTip(chkToSImageCapture, "Las imágenes externas salen de la ventana ToS Imagen, no de las coordenadas de pantalla");
         chkToSImageCapture.CheckedChanged += (s, e) => ToSImageCaptureSettingsStore.Save(chkToSImageCapture.Checked);
         tabSettings.Controls.Add(chkToSImageCapture);
+
+        // and under it: today's 1-minute PDF of each symbol of this PC sent to Telegram once it is made, after 11:00 ET (on by default)
+        var chkPdfTelegram = new CheckBox
+        {
+            Text = "Enviar PDF de 1 min a Telegram (11 AM)", AutoSize = true, Location = new Point(800, 478 + 48),
+            Checked = PdfTelegramSettingsStore.Enabled
+        };
+        new ToolTip().SetToolTip(chkPdfTelegram, "Después de las 11:00 ET envía el PDF de hoy de cada símbolo de esta PC, una sola vez");
+        chkPdfTelegram.CheckedChanged += (s, e) => PdfTelegramSettingsStore.Save(chkPdfTelegram.Checked);
+        tabSettings.Controls.Add(chkPdfTelegram);
     }
 
     // Settings tab: the 1-minute price-action note of the Charts tab (9:30-11:00 ET) — on/off (global, starts on) and delete today's.
