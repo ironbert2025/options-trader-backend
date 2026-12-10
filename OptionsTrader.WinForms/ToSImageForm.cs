@@ -186,6 +186,20 @@ internal sealed class ToSImageForm : Form
         var (fresh, fired) = ZoneJournal.Upsert(_symbol, day, evaluations);
         foreach (var row in fresh) _ = KeepZoneImageAsync(row, "drawn");
         foreach (var row in fired) _ = KeepZoneImageAsync(row, "fired");
+        foreach (var row in fired.Where(IsHappeningNow)) ZoneFired?.Invoke(row);
+    }
+
+    // The rebound signal of an arrow has just happened (once per arrow: the journal remembers it).
+    internal event Action<ZoneJournal.Row>? ZoneFired;
+
+    // Today's, during the session, its candle closed within the last 20 minutes: a window opened later in the day does not announce old signals.
+    private static bool IsHappeningNow(ZoneJournal.Row row)
+    {
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern);
+        if (!TimeSpan.TryParse(row.FiredBar, CultureInfo.InvariantCulture, out var bar)) return false;
+        if (row.Day != now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) return false;
+        var since = now.TimeOfDay - bar.Add(TimeSpan.FromMinutes(15));
+        return since >= TimeSpan.FromMinutes(-1) && since <= TimeSpan.FromMinutes(20);
     }
 
     private async Task KeepZoneImageAsync(ZoneJournal.Row row, string kind)

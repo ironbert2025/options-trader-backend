@@ -41,10 +41,82 @@ public class TwoPanelChartsControl : UserControl
         }
         var window = new ToSImageForm(_symbol, panel.GetMinuteCandles, panel.GetBarSpacingAsync, tradeMarks: () => panel.TradeSpotMarks);
         _tosImage = window;
+        window.ZoneFired += row => _ = SendZoneSignalAsync(window, row);
         void CloseWithCharts(object? s, EventArgs e) { if (!window.IsDisposed) window.Close(); }
         Disposed += CloseWithCharts;
         window.FormClosed += (s, e) => Disposed -= CloseWithCharts;
         window.Show();
+    }
+
+    // A rebound signal at one of the user's zones: the options grid scrolls to the side that trades it (Supply -> Puts below, Demand -> Calls
+    // above) and then three images go to Telegram: ToS Imagen, panels 1 + 2 together and the options grid. Sent every time, whatever the
+    // ticker's Telegram toggle says. An image that cannot be taken does not hold back the others.
+    private async Task SendZoneSignalAsync(ToSImageForm window, ZoneJournal.Row row)
+    {
+        try
+        {
+            if (IsDisposed) return;
+            var supply = row.Kind == "SZ";
+            ScrollOptionsGridToSide(supply);
+            await Task.Delay(800); // the grid and the signal arrow are on screen by now
+
+            var (botToken, chatId) = TelegramSettingsStore.Load();
+            if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId))
+            {
+                LogTelegramPushFailure("Bot Token o Chat ID vacío");
+                return;
+            }
+
+            var folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var stem = Path.Combine(folder, $"{_symbol.TrimStart('$')}_Zona_{DateTime.Now:yyyyMMdd_HHmmss}");
+            var images = new List<(string Path, string Label)>();
+
+            try // the grid first: right after the scroll, before a refresh can move it
+            {
+                if (_tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+                {
+                    using var bmp = new Bitmap(tabs.Width, tabs.Height);
+                    tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
+                    bmp.Save(stem + "_opts.png", System.Drawing.Imaging.ImageFormat.Png);
+                    images.Add((stem + "_opts.png", supply ? "Opciones (Puts)" : "Opciones (Calls)"));
+                }
+            }
+            catch (Exception ex) { LogTelegramPushFailure($"grid de opciones: {ex.Message}"); }
+
+            try
+            {
+                if (!window.IsDisposed && await window.CaptureChartPngAsync() is { } png)
+                {
+                    await File.WriteAllBytesAsync(stem + "_tos.png", png);
+                    images.Insert(0, (stem + "_tos.png", "ToS Imagen"));
+                }
+                else LogTelegramPushFailure("ToS Imagen no se pudo capturar (¿minimizada?)");
+            }
+            catch (Exception ex) { LogTelegramPushFailure($"ToS Imagen: {ex.Message}"); }
+
+            try
+            {
+                using var combined = await CaptureCombinedChartImageAsync();
+                if (combined != null)
+                {
+                    combined.Save(stem + "_charts.png", System.Drawing.Imaging.ImageFormat.Png);
+                    images.Insert(Math.Min(1, images.Count), (stem + "_charts.png", "Charts 1h / 15m"));
+                }
+                else LogTelegramPushFailure("No se pudo capturar el snapshot combinado de los charts.");
+            }
+            catch (Exception ex) { LogTelegramPushFailure($"charts: {ex.Message}"); }
+
+            var caption = $"{_symbol} — Rebote en {(supply ? "Supply" : "Demand")} {row.Proximal:F2} / {row.Distal:F2} · vela {row.FiredBar}";
+            foreach (var (path, label) in images)
+            {
+                var (ok, detail, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path, $"{caption}\n{label}");
+                if (ok && messageId.HasValue)
+                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, _symbol, "ZoneSignal", DateTime.Now));
+                if (!ok) LogTelegramPushFailure(detail);
+            }
+        }
+        catch (Exception ex) { LogTelegramPushFailure(ex.Message); }
     }
 
     internal Label PollingTimeLabel { get; } = new()
