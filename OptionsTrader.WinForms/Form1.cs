@@ -1165,7 +1165,15 @@ public partial class Form1 : Form
         }
     }
 
-    private bool HasOpenChartsTrade() => _chartsOpensPending > 0 || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
+    // The Charts tab controls with a practice open: a practice counts like a trade of that tab for the poll's rhythm.
+    private readonly HashSet<object> _openPractices = new();
+
+    internal void SetPracticeOpen(object owner, bool open)
+    {
+        if (open ? _openPractices.Add(owner) : _openPractices.Remove(owner)) UpdatePollingCadence();
+    }
+
+    private bool HasOpenChartsTrade() => _chartsOpensPending > 0 || _openPractices.Count > 0 || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
         r.Tag is TradeRowTag { FromChartsTab: true } && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
 
     // The live timer's interval; assigned only when it changes, so the countdown is not restarted on every call.

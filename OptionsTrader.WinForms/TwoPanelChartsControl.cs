@@ -1221,6 +1221,7 @@ public class TwoPanelChartsControl : UserControl
                 }
                 _strikeGraphs?.RefreshMarks();
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
+                _form1.SetPracticeOpen(this, true); // the poll goes fast while it is open
                 _refreshTradesGrid?.Invoke();
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
@@ -1253,6 +1254,7 @@ public class TwoPanelChartsControl : UserControl
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
         _practice = null;
+        _form1.SetPracticeOpen(this, false);
         // Statistics CSV: only the trade of the clicked Ask, with the spot of this very moment.
         TradeStatsCsv.Append("Practice", _symbol, p.Type, p.Level, p.Itm, p.Ask > 0m ? (bid - p.Ask) / p.Ask * 100m : 0m,
             p.EntrySpot, markSpot ?? _lastLiveSpotPrice, TimeZoneInfo.ConvertTimeFromUtc(p.OpenedUtc, EasternZone), DateTime.UtcNow - p.OpenedUtc);
@@ -3506,6 +3508,7 @@ public class TwoPanelChartsControl : UserControl
         Disposed += (s, e) => _form1.OnTradesUpdatedEvent -= OnForm1TradesUpdated;
         HandleCreated += (s, e) => RefreshTradesGrid();
         _refreshTradesGrid = RefreshTradesGrid;
+        Disposed += (s, e) => _form1.SetPracticeOpen(this, false); // a practice goes with its control
 
         // logRow: crossLog (Fill — keeps the SAME effective width it always had, since that used to
         // just be "whatever's left after optionsGridHost's column", now made explicit) + the
