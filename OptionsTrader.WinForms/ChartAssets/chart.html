@@ -966,14 +966,14 @@
     for (let i = pLinePrimitive._segments.length - 1; i >= 0; i--) {
       const seg = pLinePrimitive._segments[i];
       let snappedTime = seg.time;
-      if (safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
+      if (seg.time != null && safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
         let floor = null;
         for (let j = allCandles.length - 1; j >= 0; j--) {
           if (allCandles[j].time <= seg.time) { floor = allCandles[j].time; break; }
         }
         snappedTime = floor ?? allCandles[0].time;
       }
-      const x = safeTimeToCoordinate(ts, snappedTime);
+      const x = seg.time == null ? 0 : safeTimeToCoordinate(ts, snappedTime);
       const y = candleSeries.priceToCoordinate(seg.price);
       if (x == null || y == null) continue;
       if (distToSegment(px, py, x, y, chart.timeScale().width(), y) <= tolerance) return i;
@@ -2020,14 +2020,14 @@
                 const ts = self._chart.timeScale();
                 self._segments.forEach(seg => {
                   let snappedTime = seg.time;
-                  if (safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
+                  if (seg.time != null && safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
                     let floor = null;
                     for (let i = allCandles.length - 1; i >= 0; i--) {
                       if (allCandles[i].time <= seg.time) { floor = allCandles[i].time; break; }
                     }
                     snappedTime = floor ?? allCandles[0].time;
                   }
-                  const x = safeTimeToCoordinate(ts, snappedTime);
+                  const x = seg.time == null ? 0 : safeTimeToCoordinate(ts, snappedTime); // no time: drawn on another chart, full width
                   const y = candleSeries.priceToCoordinate(seg.price);
                   if (x == null || y == null) return;
                   ctx.strokeStyle = '#ba68c8'; // purple, distinct from H-Line's solid red
@@ -2089,7 +2089,8 @@
   // to the right. It is the single P-Line (replaces another) and sends no "placed" message to C#; flagged so it can be removed on its own.
   function detailDrawMovePLine(time, price, bullish) {
     if (!pLineAttached) { candleSeries.attachPrimitive(pLinePrimitive); pLineAttached = true; }
-    pLinePrimitive._segments = [{ time, price, direction: bullish ? 'above' : 'below', selected: false, fromMove: true }];
+    pLinePrimitive._segments = pLinePrimitive._segments.filter(s => !s.fromMove)
+      .concat([{ time, price, direction: bullish ? 'above' : 'below', selected: false, fromMove: true }]);
     candleSeries.priceScale().applyOptions({ autoScale: true }); // the axis holds the line
     forceRepaint();
   }
@@ -2097,6 +2098,16 @@
     if (!pLinePrimitive._segments.some(s => s.fromMove)) return;
     pLinePrimitive._segments = pLinePrimitive._segments.filter(s => !s.fromMove);
     candleSeries.priceScale().applyOptions({ autoScale: true });
+    forceRepaint();
+  }
+
+  // The symbol's P-Lines as C# has them ([{ price, direction }]): lines already here keep their anchor, the ones drawn on another chart
+  // go full width, the deleted ones leave. The 1-minute window's own fixed-move line is not part of that list.
+  function syncPLines(list) {
+    if (!pLineAttached) { candleSeries.attachPrimitive(pLinePrimitive); pLineAttached = true; }
+    const own = pLinePrimitive._segments;
+    pLinePrimitive._segments = list.map(l => own.find(s => !s.fromMove && Math.abs(s.price - l.price) < 0.005) ||
+      { time: null, price: l.price, direction: l.direction, selected: false }).concat(own.filter(s => s.fromMove));
     forceRepaint();
   }
 

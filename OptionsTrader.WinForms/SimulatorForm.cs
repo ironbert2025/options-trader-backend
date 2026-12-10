@@ -396,6 +396,7 @@ public class SimulatorForm : Form
                 return Replayed(csv, start, end);
             },
             () => _rthChart.TradeSpotMarks);
+        _tosImage.AttachPLines(_rthChart.PLines);
         _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
 
@@ -2457,6 +2458,7 @@ public class SimulatorForm : Form
             // P-Line / .50 / 1.00 live in the 1-minute window itself; they need the contracts the position budget buys.
             window.EnableAnalysisBar(ask => int.TryParse(GetSimContractsValue(ask), out var n) ? n : 0);
             window.EnableStrikeGraphs((minuteUtc, calls) => OpenStrikeGraph(minuteUtc, calls));
+            window.AttachPLines(_rthChart.PLines);
             _candleDetail = window;
             // a trade opened/closed while the window is open gets its rayita too
             Action<decimal, long, bool> onMark = (price, seconds, isClose) => window.AddTrade(price, seconds, isClose);

@@ -113,6 +113,38 @@ internal sealed class CandleDetailForm : Form
     private readonly Dictionary<decimal, decimal> _pnlStart = new();   // PnL% at the very moment of the 2nd click
     private bool P3Fixed => _p3Minute != null && !_p3Live;
 
+    // The symbol's shared P-Lines: all are drawn here, and the newest one is this window's price target.
+    private PLineSet? _pLines;
+    private decimal? _newestPLine;
+
+    internal void AttachPLines(PLineSet lines)
+    {
+        _pLines = lines;
+        lines.Changed += OnPLinesChanged;
+        FormClosed += (s, e) => lines.Changed -= OnPLinesChanged;
+    }
+
+    private async void OnPLinesChanged()
+    {
+        try
+        {
+            if (_pLines == null || IsDisposed || _web.CoreWebView2 == null || _pageReady?.Task.IsCompletedSuccessfully != true) return;
+            await _web.CoreWebView2.ExecuteScriptAsync($"syncPLines({_pLines.Json()});");
+            (decimal Price, string Direction)? newest = _pLines.All.Count > 0 ? _pLines.All[^1] : null;
+            if (newest?.Price == _newestPLine) return;
+            _newestPLine = newest?.Price;
+            if (newest is { } line)
+            {
+                // A price target replaces a fixed move: above the price a CALL, below a PUT.
+                if (_deltaSpot != null) { _deltaSpot = null; SetMoveButtons(null); }
+                await ClearMoveLineAsync();
+                await ApplyTargetAsync(line.Price, line.Direction != "below");
+            }
+            else if (_targetPrice != null) await ApplyTargetAsync(null, false);
+        }
+        catch { /* diagnostics window */ }
+    }
+
     // The panel of the open practice drawn on this chart (null removes it).
     public async void SetPracticePanel(List<List<(string Text, Color Color)>>? lines)
     {
@@ -636,17 +668,17 @@ internal sealed class CandleDetailForm : Form
             var msgType = root.TryGetProperty("type", out var msgTypeEl) ? msgTypeEl.GetString() : null;
             if (msgType == "pline_add")
             {
-                // The P-Line placed in this window = the price target: above the last price a CALL, below a PUT. It replaces a fixed move.
-                if (root.TryGetProperty("price", out var plPrice) && plPrice.TryGetDecimal(out var targetPrice))
-                {
-                    var bullish = !(root.TryGetProperty("direction", out var plDir) && plDir.GetString() == "below");
-                    if (_deltaSpot != null) { _deltaSpot = null; SetMoveButtons(null); }
-                    _moveLineActive = false; // the page's single P-Line is now the hand-placed one
-                    await ApplyTargetAsync(targetPrice, bullish);
-                }
+                if (root.TryGetProperty("price", out var plPrice) && plPrice.TryGetDecimal(out var linePrice))
+                    _pLines?.Add(linePrice, root.TryGetProperty("direction", out var plDir) ? plDir.GetString() ?? "above" : "above");
                 return;
             }
-            if (msgType == "pline_delete") { _moveLineActive = false; await ApplyTargetAsync(null, false); return; }
+            if (msgType == "pline_delete")
+            {
+                if (!root.TryGetProperty("price", out var delPrice) || !delPrice.TryGetDecimal(out var gone)) return;
+                if (_moveLineActive && Math.Abs(gone - _moveLinePrice) < 0.005m) { _moveLineActive = false; await ApplyTargetAsync(null, false); }
+                else _pLines?.Remove(gone);
+                return;
+            }
             if (msgType == "pline_placed") { SetButtonLit(_btnPLine, false); return; }
             if (root.TryGetProperty("type", out var p3Type) && p3Type.GetString() == "detail_p3_deleted")
             {
@@ -885,6 +917,8 @@ internal sealed class CandleDetailForm : Form
             _askAtClick.Clear();
             SetButtonLit(_btnPLine, false);
             _moveLineActive = false;
+            _newestPLine = null;
+            _pLines?.Clear(); // deleted here = deleted on every chart
             if (_web.CoreWebView2 != null && _pageReady?.Task.IsCompletedSuccessfully == true)
                 await _web.CoreWebView2.ExecuteScriptAsync("clearPLines();");
             await ClearPickAsync();
@@ -931,7 +965,7 @@ internal sealed class CandleDetailForm : Form
             _web.CoreWebView2.NavigationCompleted += (s, args) => { if (args.IsSuccess) _pageReady.TrySetResult(); };
             _web.CoreWebView2.Navigate(new Uri(chartPath).AbsoluteUri + $"?v={File.GetLastWriteTimeUtc(chartPath).Ticks}");
             await _pageReady.Task;
-            await _web.CoreWebView2.ExecuteScriptAsync("setPLineSingle(true);"); // one P-Line at a time: the price target
+            BeginInvoke(OnPLinesChanged); // the lines already drawn on the other charts
         }
         catch (Exception ex)
         {

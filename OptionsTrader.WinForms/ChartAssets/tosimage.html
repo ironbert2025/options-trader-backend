@@ -17,7 +17,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points">Puntos</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points">Puntos</button><button id="pline" title="Click donde va la línea. Click sobre una línea y Supr la borra (en todos los charts)">P-Line</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
 <canvas id="c"></canvas>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
@@ -72,6 +72,21 @@
   }
   const sourceBox = document.getElementById('source');
   sourceBox.onchange = e => chrome.webview.postMessage({ type: 'source', csv: e.target.value === 'csv' });
+  // ---- P-Lines: the symbol's price lines, shared with panel 2 and the 1-minute window (the program keeps the list) ----
+  const plineBtn = document.getElementById('pline');
+  let plines = [], plineArmed = false, selPLine = null; // selPLine: price of the selected one
+  function setPLines(list) { plines = list; if (selPLine != null && !plines.some(l => l.price === selPLine)) selPLine = null; draw(); }
+  function drawPLines(imageRight, left, right, Y, RY) {
+    g.strokeStyle = '#ba68c8'; g.fillStyle = '#ba68c8'; g.font = '12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+    for (const l of plines) {
+      g.lineWidth = l.price === selPLine ? 4 : 2; g.setLineDash([12, 4]);
+      g.beginPath(); g.moveTo(0, Y(l.price)); g.lineTo(imageRight, Y(l.price)); g.moveTo(left, RY(l.price)); g.lineTo(right, RY(l.price)); g.stroke();
+      g.setLineDash([]);
+      g.fillText('S=' + l.price.toFixed(2), right - 70, RY(l.price) - 2);
+    }
+    g.lineWidth = 1; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  }
+
   function setCandles(d) { data = d; sourceBox.style.display = d.source ? 'inline-block' : 'none'; draw(); } // the Simulator only
 
   // price <-> row of the image, from the two calibration points
@@ -109,6 +124,8 @@
     pointsBtn.classList.toggle('on', showPoints);
     arrowBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
     arrowBtn.classList.toggle('on', !!arrowing);
+    plineBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    plineBtn.classList.toggle('on', plineArmed);
     arrowsClearBtn.style.display = cal && cal.arrows && cal.arrows.length && !picking && !marking ? '' : 'none';
     if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
 
@@ -232,7 +249,7 @@
       g.textBaseline = 'alphabetic';
     }
 
-    if (marked) { drawArrows(bars, left, right, BX, slot, Y, RY, s, rk); reportZones(bars); }
+    if (marked) { drawArrows(bars, left, right, BX, slot, Y, RY, s, rk); reportZones(bars); drawPLines(cut * s, left, right, Y, RY); }
 
     // the live price: a line across the image (its scale) and the session (its own), the tag on the axis
     if (all.length) {
@@ -554,13 +571,15 @@
     else if (img && marking) text = marking.length === 0 ? 'Click donde empieza la franja del premarket (línea A). Esc cancela.'
       : 'Click donde termina la franja gris y empieza la sesión (línea B).';
     else if (img && arrowing) text = arrowing.x == null ? 'Flecha: click junto al proximal (la línea verde) de la zona. Esc cancela.' : 'Click donde termina la flecha.';
+    else if (img && plineArmed) text = 'P-Line: click en el precio. Esc cancela.';
     else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
     if (!text && noteText) text = noteText;
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { plineArmed = false; selPLine = null; selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
+  plineBtn.onclick = () => { const arm = !plineArmed; cancel(); plineArmed = arm; draw(); };
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
@@ -696,10 +715,28 @@
     keep(); draw();
   }
   addEventListener('keydown', e => { if (e.key === 'Delete' && selZone && cal && !picking && !marking && document.activeElement !== priceBox) deleteSelectedZone(); });
+  addEventListener('keydown', e => {
+    if (e.key !== 'Delete' || selPLine == null || document.activeElement === priceBox) return;
+    chrome.webview.postMessage({ type: 'pline_delete', price: selPLine });
+    selPLine = null; draw();
+  });
   zonesResetBtn.onclick =() => { cal = Object.assign({}, cal, { zonesAdd: [], zonesDel: [] }); keep(); draw(); };
 
   c.onclick = e => {
     if (dragged) { dragged = false; return; } // the end of a drag, not a click
+    if (plineArmed && layout) { // one line per press of the button, like panel 2
+      const price = Math.round(priceAtPoint(e) * 100) / 100, ref = lastPrice();
+      plineArmed = false;
+      chrome.webview.postMessage({ type: 'pline_add', price, direction: ref != null && price < ref ? 'below' : 'above' });
+      draw(); return;
+    }
+    if (zonesEditable() && rlay && !e.ctrlKey && !e.shiftKey) { // a click on a P-Line selects it (Delete removes it)
+      const y = canvasY(e), at = p => e.clientX >= rlay.left ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+      const hit = plines.find(l => Math.abs(at(l.price) - y) < 5);
+      selPLine = hit ? hit.price : null;
+      if (hit) { selZone = null; draw(); return; }
+      draw();
+    }
     if (zonesEditable() && showZones && e.ctrlKey) { deleteZoneAt(e); return; }
     if (zonesEditable() && e.shiftKey) { startZoneAsk(e, true); return; }
     if (zonesEditable() && showZones && rlay && e.clientX >= rlay.left && e.clientX < rlay.right) selectZoneAt(e); // a click on a line selects its zone; elsewhere it deselects

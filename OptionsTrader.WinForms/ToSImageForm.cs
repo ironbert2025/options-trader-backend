@@ -118,6 +118,7 @@ internal sealed class ToSImageForm : Form
                 _ready = true;
                 _image = null;
                 _lastCandles = string.Empty;
+                PushPLines();
                 await RefreshAsync();
                 _timer.Start();
             };
@@ -128,6 +129,27 @@ internal sealed class ToSImageForm : Form
         {
             if (!IsDisposed) Text = $"{_symbol} — no se pudo abrir: {ex.Message}";
         }
+    }
+
+    // The symbol's shared P-Lines (see PLineSet): drawn here, and drawn or deleted from here.
+    private PLineSet? _pLines;
+
+    internal void AttachPLines(PLineSet lines)
+    {
+        _pLines = lines;
+        lines.Changed += PushPLines;
+        FormClosed += (s, e) => lines.Changed -= PushPLines;
+        PushPLines();
+    }
+
+    private async void PushPLines()
+    {
+        try
+        {
+            if (_pLines == null || !_ready || IsDisposed || _web.CoreWebView2 == null) return;
+            await _web.CoreWebView2.ExecuteScriptAsync($"setPLines({_pLines.Json()});");
+        }
+        catch { /* the window is closing */ }
     }
 
     private static double? Optional(JsonElement root, string name) =>
@@ -153,6 +175,8 @@ internal sealed class ToSImageForm : Form
                 return;
             }
             if (type == "zones") { JournalZones(root); return; }
+            if (type == "pline_add") { _pLines?.Add(Math.Round(root.GetProperty("price").GetDecimal(), 2), root.GetProperty("direction").GetString() ?? "above"); return; }
+            if (type == "pline_delete") { _pLines?.Remove(root.GetProperty("price").GetDecimal()); return; }
             if (_image == null) return;
             if (type == "clear") File.Delete(CalibrationPath(_image));
             else if (type == "calib")

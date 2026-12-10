@@ -159,7 +159,7 @@ public class SimulatedChartPanel : Panel
         if (_webView.CoreWebView2 == null) return;
         await _webView.CoreWebView2.ExecuteScriptAsync("resetViewForNewDay();");
         _visibleDaysSet = false;
-        _pLines.Clear();
+        PLines.Clear();
     }
 
     // Replaces the whole visible candle series with the given list — used instead of the live
@@ -939,23 +939,27 @@ public class SimulatedChartPanel : Panel
 
     public event Action? OnPLinePlacedEvent;
     public event Action<decimal, string>? OnPLineCrossedEvent;
-    private readonly List<(decimal Price, string Direction)> _pLines = new();
-
-    // The P-Lines still waiting to be reached (a crossed one leaves the list, its drawing stays) — read by the practice projection table.
-    public List<decimal> PendingPLinePrices() => _pLines.Select(l => l.Price).ToList();
-
-    // Called by the Simulator with the spot at the chart clock after every render.
-    public void EvaluatePLineCross(decimal price)
+    internal PLineSet PLines
     {
-        for (int i = _pLines.Count - 1; i >= 0; i--)
+        get
         {
-            var (linePrice, direction) = _pLines[i];
-            var crossed = direction == "above" ? price >= linePrice : price <= linePrice;
-            if (!crossed) continue;
-            _pLines.RemoveAt(i);
-            OnPLineCrossedEvent?.Invoke(linePrice, direction);
+            if (_pLineSet != null) return _pLineSet;
+            _pLineSet = new PLineSet();
+            _pLineSet.Changed += async () =>
+            {
+                try { if (_webView.CoreWebView2 != null) await _webView.CoreWebView2.ExecuteScriptAsync($"syncPLines({_pLineSet.Json()});"); }
+                catch { /* the panel is closing */ }
+            };
+            return _pLineSet;
         }
     }
+    private PLineSet? _pLineSet;
+
+    // The P-Lines still waiting to be reached (a crossed one leaves this list, its drawing stays) — read by the practice projection table.
+    public List<decimal> PendingPLinePrices() => PLines.PendingPrices();
+
+    // Called by the Simulator with the spot at the chart clock after every render.
+    public void EvaluatePLineCross(decimal price) => PLines.Cross(price, (line, direction) => OnPLineCrossedEvent?.Invoke(line, direction));
 
     public async Task ClearTLineAsync()
     {
@@ -1293,13 +1297,13 @@ public class SimulatedChartPanel : Panel
 
             if (type == "pline_add")
             {
-                _pLines.Add((root.GetProperty("price").GetDecimal(), root.GetProperty("direction").GetString() ?? "above"));
+                PLines.Add(root.GetProperty("price").GetDecimal(), root.GetProperty("direction").GetString() ?? "above");
                 return;
             }
             if (type == "pline_delete")
             {
                 var deleted = root.GetProperty("price").GetDecimal();
-                _pLines.RemoveAll(l => Math.Abs(l.Price - deleted) < 0.005m);
+                PLines.Remove(deleted);
                 return;
             }
             if (type == "pline_placed")

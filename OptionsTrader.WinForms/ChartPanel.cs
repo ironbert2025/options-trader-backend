@@ -1018,31 +1018,28 @@ public class ChartPanel : Panel
     // untouched) — TwoPanelChartsControl subscribes to capture a snapshot and send the Telegram push.
     public event Action<decimal, string>? OnPLineCrossedEvent;
 
-    // (Price, Direction) pairs currently armed and waiting to cross — 'above' fires when a tick
-    // rises to/past Price, 'below' when a tick falls to/past it. Session-only (no persistence,
-    // per explicit request) — cleared naturally on a fresh WebView2/new day, nothing to reset here.
-    private readonly List<(decimal Price, string Direction)> _pLines = new();
-
-    // The P-Lines still waiting to be reached (a crossed one leaves the list, its drawing stays) — read by the practice projection table.
-    public List<decimal> PendingPLinePrices() => _pLines.Select(l => l.Price).ToList();
-
-    // Checks every armed P-Line against the latest live price — called from
-    // UpdateLivePriceFromExternalSource, panel 2 (15m RTH) only. A crossed line fires
-    // OnPLineCrossedEvent once and is removed from _pLines (so it can't fire twice), but the
-    // visual line itself stays drawn in chart.html — per explicit request, only the alert is
-    // one-shot, not the line.
-    private void EvaluatePLineCross(decimal price)
+    // The symbol's P-Lines, shared with the 1-minute window and ToS Imagen (see PLineSet). Panel 2 owns them and watches the price.
+    internal PLineSet PLines
     {
-        if (_pLines.Count == 0) return;
-        for (int i = _pLines.Count - 1; i >= 0; i--)
+        get
         {
-            var (linePrice, direction) = _pLines[i];
-            var crossed = direction == "above" ? price >= linePrice : price <= linePrice;
-            if (!crossed) continue;
-            _pLines.RemoveAt(i);
-            OnPLineCrossedEvent?.Invoke(linePrice, direction);
+            if (_pLineSet != null) return _pLineSet;
+            _pLineSet = new PLineSet();
+            _pLineSet.Changed += async () =>
+            {
+                try { if (_webView.CoreWebView2 != null) await _webView.CoreWebView2.ExecuteScriptAsync($"syncPLines({_pLineSet.Json()});"); }
+                catch { /* the panel is closing */ }
+            };
+            return _pLineSet;
         }
     }
+    private PLineSet? _pLineSet;
+
+    // The P-Lines still waiting to be reached (a crossed one leaves this list, its drawing stays) — read by the practice projection table.
+    public List<decimal> PendingPLinePrices() => PLines.PendingPrices();
+
+    // Checks every pending P-Line against the latest live price — called from UpdateLivePriceFromExternalSource, panel 2 (15m RTH) only.
+    private void EvaluatePLineCross(decimal price) => PLines.Cross(price, (line, direction) => OnPLineCrossedEvent?.Invoke(line, direction));
 
     // Toggles Text-placement mode on/off. While on, every click writes `text` (captured by the
     // caller — MultiChartForm's own multiline textbox, not the Windows clipboard, per explicit
@@ -1877,14 +1874,14 @@ public class ChartPanel : Panel
                     // UpdateLivePriceFromExternalSource. No persistence, per explicit request.
                     var pAddPrice     = root.GetProperty("price").GetDecimal();
                     var pAddDirection = root.GetProperty("direction").GetString() ?? "above";
-                    _pLines.Add((pAddPrice, pAddDirection));
+                    PLines.Add(pAddPrice, pAddDirection);
                     break;
                 }
                 case "pline_delete":
                 {
                     // Cancels the pending alert — no mirroring to clean up (panel 2 only).
                     var pDelPrice = root.GetProperty("price").GetDecimal();
-                    _pLines.RemoveAll(l => Math.Abs(l.Price - pDelPrice) < 0.005m);
+                    PLines.Remove(pDelPrice);
                     break;
                 }
                 case "pline_placed":
