@@ -20,7 +20,8 @@ public record PersistedSimulationTrade(
     string   Level,
     string   PnlTarget,
     decimal  EntrySpotPrice = 0m,
-    string   EntrySpotColor = "#ffffff");
+    string   EntrySpotColor = "#ffffff",
+    decimal? StopLossPct = null);
 
 // Same cross-process file-locking shape as OpenTradesStore — see that file's own comment for why
 // a plain Load-then-Save isn't safe here (multiple ticker instances share this one file).

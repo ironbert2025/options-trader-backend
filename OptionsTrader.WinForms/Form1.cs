@@ -27,7 +27,7 @@ file record TradeRowTag(int TradeId, DateTime EntryTime, bool SuppressAutoClose 
     int? ReinforcementGroupId = null, bool IsReinforcementResult = false,
     string EntrySpotColor = "#ffffff", Guid? LocalId = null, string? EntryImagePath = null,
     string? EntryExtImagePath = null, string? ProjectionMd = null, List<PretendTrade>? RangeTrades = null,
-    bool FromChartsTab = false);
+    bool FromChartsTab = false, decimal? StopLossPct = null, bool StopFired = false);
 
 public partial class Form1 : Form
 {
@@ -1430,7 +1430,7 @@ public partial class Form1 : Form
                     string.Empty, "Close");
 
                 var restoredRow = dgvTrades.Rows[dgvTrades.Rows.Count - 1];
-                restoredRow.Tag = new TradeRowTag(t.TradeId, t.EntryTime, SuppressAutoClose: targetDeleted, ExpirationDate: t.ExpirationDate, EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, EntryExtImagePath: t.EntryExtImagePath, FromChartsTab: t.FromChartsTab);
+                restoredRow.Tag = new TradeRowTag(t.TradeId, t.EntryTime, SuppressAutoClose: targetDeleted, ExpirationDate: t.ExpirationDate, EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, EntryExtImagePath: t.EntryExtImagePath, FromChartsTab: t.FromChartsTab, StopLossPct: t.StopLossPct);
                 restoredRow.Cells["colTradeEntryPrice"].Style.ForeColor = Color.DodgerBlue;
                 restoredRow.Cells["colTradeCBid"].Style.ForeColor       = Color.Orange;
                 restoredRow.Cells["colTradeCBid"].Style.Font            = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -1489,7 +1489,7 @@ public partial class Form1 : Form
 
             var restoredRow = dgvTrades.Rows[dgvTrades.Rows.Count - 1];
             restoredRow.Tag = new TradeRowTag(0, t.EntryTime, ExpirationDate: t.ExpirationDate,
-                EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, LocalId: t.LocalId, FromChartsTab: true); // Simulation trades only come from the Charts tab
+                EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, LocalId: t.LocalId, FromChartsTab: true, StopLossPct: t.StopLossPct); // Simulation trades only come from the Charts tab
             restoredRow.Cells["colTradeEntryPrice"].Style.ForeColor = Color.DodgerBlue;
             restoredRow.Cells["colTradeCBid"].Style.ForeColor       = Color.Orange;
             restoredRow.Cells["colTradeCBid"].Style.Font            = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -2909,6 +2909,75 @@ public partial class Form1 : Form
     // emptied and the trade no longer closes by target (it runs until closed by hand, like a trade opened without
     // target). Persisted, so the trade comes back the same after a restart. Real trades (their LIMIT order rests at
     // the broker), Simulation trades, closed ones and ones without target are left alone. Returns true if it applied.
+    // ---- StopLoss% of a trade: when its PnL% falls to -StopLoss% or lower it closes by itself, with everything a normal close does. A real
+    // trade sends a MARKET sell to Schwab. The app watches it: with the app closed or offline there is no stop.
+    internal static string GetTradeStopLossText(DataGridViewRow row) =>
+        row.Tag is TradeRowTag { StopLossPct: { } stop } ? stop.ToString("0.##") : string.Empty;
+
+    // value null removes the stop. Returns why it was not accepted, or null.
+    internal string? SetTradeStopLoss(string symbol, int rowIndex, decimal? value)
+    {
+        if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return null;
+        if (rowIndex < 0 || rowIndex >= dgvTrades.Rows.Count) return null;
+        var row = dgvTrades.Rows[rowIndex];
+        if (row.Tag is not TradeRowTag tag || !string.IsNullOrEmpty(row.Cells["colTradeExitTime"].Value?.ToString())) return null;
+        if (tag.StopLossPct == value && !tag.StopFired) return null;
+
+        var type = row.Cells["colTradeType"].Value?.ToString() ?? string.Empty;
+        var strike = row.Cells["colTradeStrike"].Value?.ToString() ?? string.Empty;
+        if (value is { } stop)
+        {
+            if (IsRealWithoutOrderData(row))
+                return $"StopLoss rechazado: {type} {strike} es REAL y la app ya no tiene los datos de la orden (se reinició). Ponlo en Schwab.";
+            if (decimal.TryParse(row.Cells["colTradePnLPercent"].Value?.ToString(), out var pnl) && pnl <= -stop)
+                return $"StopLoss {stop:0.##}% rechazado: {type} {strike} ya va en {pnl:0.0}%.";
+        }
+
+        row.Tag = tag with { StopLossPct = value, StopFired = false };
+        try
+        {
+            if (tag.TradeId != 0 && OpenTradesStore.Load().FirstOrDefault(t => t.TradeId == tag.TradeId) is { } saved)
+                OpenTradesStore.Add(saved with { StopLossPct = value });
+            else if (tag.LocalId is { } localId && SimulationTradesStore.Load().FirstOrDefault(t => t.LocalId == localId) is { } sim)
+                SimulationTradesStore.Add(sim with { StopLossPct = value });
+        }
+        catch { /* the in-memory stop already applies; persistence is best-effort */ }
+
+        LogLine($"{DateTime.Now:HH:mm:ss} [StopLoss] {type} {strike}: {(value is { } v ? $"-{v:0.##}%" : "eliminado")}", Color.Orange);
+        OnTradesUpdatedEvent?.Invoke(symbol);
+        return null;
+    }
+
+    private static bool IsRealWithoutOrderData(DataGridViewRow row) =>
+        string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Real", StringComparison.OrdinalIgnoreCase)
+        && row.Tag is TradeRowTag { IsReinforcementResult: false } tag && (tag.AccountHash == null || tag.OccSymbol == null || tag.Quantity <= 0);
+
+    // Fires once per stop: a sell that fails leaves the trade open with its error on screen, it is not retried on every poll.
+    private void FireStopLoss(DataGridViewRow row)
+    {
+        if (row.Tag is not TradeRowTag { StopFired: false } tag || !string.IsNullOrEmpty(row.Cells["colTradeExitTime"].Value?.ToString())) return;
+        var rows = tag.ReinforcementGroupId is { } groupId
+            ? dgvTrades.Rows.Cast<DataGridViewRow>()
+                .Where(r => r.Tag is TradeRowTag t && t.ReinforcementGroupId == groupId && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()))
+                .ToList()
+            : new List<DataGridViewRow> { row };
+        foreach (var r in rows)
+            if (r.Tag is TradeRowTag t) r.Tag = t with { StopFired = true };
+
+        foreach (var r in rows)
+        {
+            if (IsRealWithoutOrderData(r))
+            {
+                // Marking it closed here would leave the position alive at the broker.
+                var text = $"StopLoss alcanzado en un trade REAL ({r.Cells["colTradeType"].Value} {r.Cells["colTradeStrike"].Value}) y la app no puede enviar la orden. Ciérralo en Schwab.";
+                LogLine($"{DateTime.Now:HH:mm:ss} [StopLoss] {text}", Color.Red);
+                BeginInvoke(() => MessageBox.Show(text, "StopLoss", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                continue;
+            }
+            _ = CloseTradeRowAsync(r, "STOPLOSS");
+        }
+    }
+
     internal bool RemoveTradeTarget(string symbol, int rowIndex)
     {
         if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return false;
@@ -4910,6 +4979,8 @@ public partial class Form1 : Form
     // group makes them all close at the price that's actually true for all of them (same underlying
     // quote), matching exactly what the MANUAL group-close path already does correctly (see
     // DgvTrades_CellClick's own comment: "each at its own current C_Bid").
+    private readonly HashSet<DataGridViewRow> _sellingRows = new();
+
     private async Task CloseTradeRowAsync(DataGridViewRow row, string closeType, decimal? exitPriceOverride = null, decimal? closeSpotOverride = null)
     {
         var now       = DateTime.Now;
@@ -4930,8 +5001,10 @@ public partial class Form1 : Form
         // stayed open at the broker). "TARGET" closes are exempt: that path only fires for
         // Trade-Target, where the LIMIT exit already resting at the broker is what's actually
         // closing the position, so sending another order here would just double-sell it.
-        if (closeType == "MANUAL" && row.Tag is TradeRowTag { AccountHash: not null, OccSymbol: not null, Quantity: > 0 } realTag)
+        if (closeType is "MANUAL" or "STOPLOSS" && row.Tag is TradeRowTag { AccountHash: not null, OccSymbol: not null, Quantity: > 0 } realTag)
         {
+            if (!_sellingRows.Add(row)) return; // a sell for this trade is already on its way (stop and click at once): never sell twice
+
             try
             {
                 var trading = CreateTradingService();
@@ -4966,6 +5039,7 @@ public partial class Form1 : Form
                 MessageBox.Show(
                     $"The position could NOT be closed at the broker:\n\n{ex.Message}\n\nThe trade stays open here — close it manually in Schwab and try again, or retry Close.",
                     "Close Order Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _sellingRows.Remove(row);
                 return; // leave the row open — don't lie in the log about the position being closed
             }
         }
@@ -5795,6 +5869,7 @@ public partial class Form1 : Form
                                   Dictionary<(string, decimal, DateOnly), OptionQuoteDto> putMap)
     {
         var rowsToClose = new List<(DataGridViewRow Row, decimal CurrentBid)>();
+        var stopRows = new List<DataGridViewRow>();
 
         foreach (DataGridViewRow row in dgvTrades.Rows)
         {
@@ -5846,7 +5921,12 @@ public partial class Form1 : Form
             // Plain real trades (no target order) are manual-close only; Trade-Target rows still
             // auto-close here to mirror the real LIMIT order closing on the server.
             var suppressAutoClose = row.Tag is TradeRowTag { SuppressAutoClose: true };
-            if (!suppressAutoClose
+            // StopLoss% (typed in the Charts tab) works for every trade, with or without a target.
+            if (!ChainStale && row.Tag is TradeRowTag { StopLossPct: { } stop, StopFired: false } && currentBid > 0 && pnlPct <= -stop)
+            {
+                stopRows.Add(row);
+            }
+            else if (!suppressAutoClose
                 && !ChainStale // a frozen chain must not close trades at the first fresh poll (seen 19-oct 10:18:19)
                 && decimal.TryParse(row.Cells["colTradeTBid"].Value?.ToString(), out var targetBid)
                 && targetBid > 0 && currentBid >= targetBid)
@@ -5854,6 +5934,8 @@ public partial class Form1 : Form
                 rowsToClose.Add((row, currentBid));
             }
         }
+
+        foreach (var row in stopRows) FireStopLoss(row);
 
         // Fire target closes after iterating so the loop isn't re-entered mid-enumeration.
         // Refuerzo groups: all 3 linked rows share the same (Type, Strike) quote, so they can all

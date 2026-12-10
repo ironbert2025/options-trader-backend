@@ -790,6 +790,8 @@ public class TwoPanelChartsControl : UserControl
         public required decimal EntryBid { get; init; }     // the row's Bid at that moment
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
+        public decimal? StopLossPct { get; set; }            // typed in the trades grid
+        public DateTime OpenedLocal { get; } = DateTime.Now; // the Time shown in the trades grid
         public int Level { get; init; }                      // position from the ATM at the Open (statistics CSV)
         public bool Itm { get; init; }
         public decimal? EntrySpot { get; init; }
@@ -980,6 +982,57 @@ public class TwoPanelChartsControl : UserControl
         }
         UpdatePracticeTrades(p);
         ReevaluatePracticeTip(refreshContent: true); // the grid was just rebuilt: whatever is under the mouse now decides
+        _refreshTradesGrid?.Invoke(); // its row in the trades grid
+        if (p.StopLossPct is { } stop && p.CurrentPct is { } pct && pct <= -stop && !_practiceBusy && !Form1.ChainStale)
+            _ = ClosePracticeByStopLossAsync(p, stop);
+    }
+
+    private async Task ClosePracticeByStopLossAsync(PracticeState p, decimal stop)
+    {
+        _practiceBusy = true;
+        try { await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine: null, stopLoss: stop); }
+        catch { /* a practice must never disturb the grid */ }
+        finally { _practiceBusy = false; }
+    }
+
+    // ---- The practice's row in the trades grid ("Practice" in Demo/Real): the open one and the ones closed since the app started.
+    private readonly List<object?[]> _closedPracticeRows = new();
+    private Action? _refreshTradesGrid; // the constructor's RefreshTradesGrid, for the code outside it
+
+    private static object?[] PracticeRowValues(PracticeState p, DateTime? closedAt)
+    {
+        var contracts = p.Trades.FirstOrDefault(t => t.IsClicked)?.Contracts ?? 0;
+        var bid = p.CurrentBid ?? p.EntryBid;
+        return new object?[]
+        {
+            p.OpenedLocal.ToString("HH:mm:ss"), p.Type, p.Strike.ToString("0.##"), p.EntryBid.ToString("F2"), p.Ask.ToString("F2"),
+            contracts.ToString(), p.Ask.ToString("F2"), bid.ToString("F2"), string.Empty, ((bid - p.Ask) * contracts * 100m).ToString("F2"),
+            p.CurrentPct?.ToString("F1"), string.Empty, closedAt?.ToString("HH:mm:ss") ?? string.Empty, closedAt == null ? "Close" : "Closed",
+            p.MinPct?.ToString("F1"), p.MaxPct?.ToString("F1"), string.Empty, "Practice", p.StopLossPct?.ToString("0.##")
+        };
+    }
+
+    private void ClosePracticeFromTradesGrid()
+    {
+        if (_practice is not { } p || _practiceBusy) return;
+        _practiceBusy = true;
+        _ = CloseAsync();
+        async Task CloseAsync()
+        {
+            try { await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine: null); }
+            catch { /* a practice must never disturb the grid */ }
+            finally { _practiceBusy = false; }
+        }
+    }
+
+    // value null removes the stop. Returns why it was not accepted, or null.
+    private string? SetPracticeStopLoss(decimal? value)
+    {
+        if (_practice is not { } p) return null;
+        if (value is { } stop && p.CurrentPct is { } pct && pct <= -stop)
+            return $"StopLoss {stop:0.##}% rechazado: la práctica ya va en {pct:0.0}%.";
+        p.StopLossPct = value;
+        return null;
     }
 
     // ---- The red / green arrow pair points to a scenario: scroll the Hoy options grid to that side. Calls are listed first, then a separator row,
@@ -1168,6 +1221,7 @@ public class TwoPanelChartsControl : UserControl
                 }
                 _strikeGraphs?.RefreshMarks();
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
+                _refreshTradesGrid?.Invoke();
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
                 await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
                 ReevaluatePracticeTip(refreshContent: true); // the mouse is already over that Ask: show the tooltip now
@@ -1194,7 +1248,7 @@ public class TwoPanelChartsControl : UserControl
     // The Close of a practice: from the click on the Bid, or (pLine != null) because the spot reached the P-Line — then the entry says so and is the
     // "P-Line reached" block: the result, the pretend trades table and the images of that moment.
     // markSpot: the spot for the white rayita (the P-Line close passes the spot of the very instant of the cross, not the one after the fetch).
-    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine, decimal? markSpot = null)
+    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine, decimal? markSpot = null, decimal? stopLoss = null)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
@@ -1210,13 +1264,17 @@ public class TwoPanelChartsControl : UserControl
         _dgvOptions.Refresh(); // orange off before the screenshot
         var duration = DateTime.UtcNow - p.OpenedUtc;
         ApplyPracticeBid(p, bid); // C_Bid / PnL% / Min / Max of the close itself
+        _closedPracticeRows.Add(PracticeRowValues(p, DateTime.Now));
+        _refreshTradesGrid?.Invoke();
         var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
         var oneMinute = await CaptureOneMinuteWindowAsync(); // goes under the external (ToS) picture
         var diff = bid - p.Ask;
         var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;
-        var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**") : $"**Close {nowEt:HH:mm:ss} ET**";
+        var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**")
+            : stopLoss is { } sl ? string.Create(inv, $"**Stop Loss -{sl:0.##}% — Close {nowEt:HH:mm:ss} ET**")
+            : $"**Close {nowEt:HH:mm:ss} ET**";
         SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
             string.Create(inv, $"{head} · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
                 $"\n\nDuration: {duration:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
@@ -3191,7 +3249,8 @@ public class TwoPanelChartsControl : UserControl
             new DataGridViewTextBoxColumn { Name = "colTradePnLMinLive",    HeaderText = "Min PnL%",     Width = 36, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradePnLMaxLive",    HeaderText = "Max PnL%",     Width = 36, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeMoneynessLive", HeaderText = "OTM/ITM",      Width = 55, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeDemoRealLive", HeaderText = "Demo/Real",    Width = 78, ReadOnly = true });
+            new DataGridViewTextBoxColumn { Name = "colTradeDemoRealLive", HeaderText = "Demo/Real",    Width = 78, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeStopLossLive", HeaderText = "StopLoss%",    Width = 68 });
         foreach (DataGridViewColumn col in _dgvTrades.Columns)
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
@@ -3204,9 +3263,45 @@ public class TwoPanelChartsControl : UserControl
         // Close click: forwards into Form1's own DgvTrades_CellClick (real trades place an actual
         // SELL_TO_CLOSE order; demo trades just close in the log) — identical to clicking Close on
         // Form1's own grid for the same row.
+        // StopLoss% is the only cell that is typed: one click on it (open trade or practice), Enter to accept, empty to remove.
+        bool IsPracticeTradeRow(int rowIndex) => _dgvTrades.Rows[rowIndex].Cells["colTradeDemoRealLive"].Value as string == "Practice";
+        _dgvTrades.EditMode = DataGridViewEditMode.EditProgrammatically;
+        _dgvTrades.CellClick += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _dgvTrades.Columns["colTradeStopLossLive"]!.Index) return;
+            var row = _dgvTrades.Rows[e.RowIndex];
+            if (string.IsNullOrEmpty(row.Cells["colTradeTimeLive"].Value?.ToString())) return;
+            if (!string.IsNullOrEmpty(row.Cells["colTradeExitTimeLive"].Value?.ToString())) return;
+            _dgvTrades.CurrentCell = row.Cells[e.ColumnIndex];
+            _dgvTrades.BeginEdit(true);
+        };
+        _dgvTrades.CellEndEdit += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _dgvTrades.Columns["colTradeStopLossLive"]!.Index) return;
+            var text = (_dgvTrades.Rows[e.RowIndex].Cells[e.ColumnIndex].Value?.ToString() ?? string.Empty).Trim().TrimEnd('%').TrimStart('-').Trim();
+            string? problem;
+            decimal? value = null;
+            if (text.Length > 0 && (!decimal.TryParse(text, out var typed) || typed <= 0m || typed > 100m))
+                problem = $"StopLoss no válido: \"{text}\" (escribe un número entre 1 y 100).";
+            else
+            {
+                if (text.Length > 0) value = decimal.Parse(text);
+                problem = IsPracticeTradeRow(e.RowIndex) ? SetPracticeStopLoss(value) : _form1.SetTradeStopLoss(_symbol, e.RowIndex, value);
+            }
+            if (problem != null) AddLog2Raw($"{DateTime.Now:HH:mm:ss} {problem}", Color.Orange);
+            _refreshTradesGrid?.Invoke(); // shows what is really set
+        };
+
         _dgvTrades.CellClick += (s, e) =>
         {
             if (e.RowIndex < 0) return;
+            if (IsPracticeTradeRow(e.RowIndex))
+            {
+                if (e.ColumnIndex == _dgvTrades.Columns["colTradeCloseLive"]!.Index
+                    && string.IsNullOrEmpty(_dgvTrades.Rows[e.RowIndex].Cells["colTradeExitTimeLive"].Value?.ToString()))
+                    ClosePracticeFromTradesGrid();
+                return;
+            }
             if (e.ColumnIndex == _dgvTrades.Columns["colTradeStrikeLive"]!.Index)
             {
                 _form1.TriggerForceStrikeInQuotesGrid(_symbol, e.RowIndex);
@@ -3330,6 +3425,7 @@ public class TwoPanelChartsControl : UserControl
             if (!_dgvTrades.IsHandleCreated) _ = _dgvTrades.Handle;
             _dgvTrades.BeginInvoke(() =>
             {
+                if (_dgvTrades.IsCurrentCellInEditMode) return; // a StopLoss% is being typed: rebuilding would erase it
                 var scrollRowToRestore = _dgvTrades.Rows.Count > 0 ? _dgvTrades.FirstDisplayedScrollingRowIndex : -1;
                 _dgvTrades.Rows.Clear();
                 foreach (DataGridViewRow sourceRow in sourceGrid.Rows)
@@ -3356,6 +3452,21 @@ public class TwoPanelChartsControl : UserControl
                     demoRealCell.Style.ForeColor =
                         string.Equals(demoRealValue, "Simulation", StringComparison.OrdinalIgnoreCase) ? Color.Black :
                         string.Equals(demoRealValue, "Real", StringComparison.OrdinalIgnoreCase) ? Color.Green : Color.Orange;
+                    mirrorRow.Cells["colTradeStopLossLive"].Value = Form1.GetTradeStopLossText(sourceRow);
+                }
+
+                // Practices are not in Form1's grid: they take its blank rows (so every trade keeps its row number), or go at the end.
+                var practiceRows = _practice is { } open ? _closedPracticeRows.Append(PracticeRowValues(open, null)) : _closedPracticeRows;
+                var slot = 0;
+                foreach (var values in practiceRows)
+                {
+                    while (slot < _dgvTrades.Rows.Count && !string.IsNullOrEmpty(_dgvTrades.Rows[slot].Cells["colTradeTimeLive"].Value?.ToString())) slot++;
+                    if (slot == _dgvTrades.Rows.Count) _dgvTrades.Rows.Add();
+                    var target = _dgvTrades.Rows[slot];
+                    for (var i = 0; i < values.Length; i++) target.Cells[i].Value = values[i];
+                    var closed = values[13] as string == "Closed";
+                    target.DefaultCellStyle.ForeColor = closed ? Color.Gray : _dgvTrades.DefaultCellStyle.ForeColor;
+                    target.Cells["colTradeDemoRealLive"].Style.ForeColor = Color.DodgerBlue;
                 }
                 if (scrollRowToRestore >= 0 && _dgvTrades.Rows.Count > 0)
                     _dgvTrades.FirstDisplayedScrollingRowIndex = Math.Min(scrollRowToRestore, _dgvTrades.Rows.Count - 1);
@@ -3394,6 +3505,7 @@ public class TwoPanelChartsControl : UserControl
         }
         Disposed += (s, e) => _form1.OnTradesUpdatedEvent -= OnForm1TradesUpdated;
         HandleCreated += (s, e) => RefreshTradesGrid();
+        _refreshTradesGrid = RefreshTradesGrid;
 
         // logRow: crossLog (Fill — keeps the SAME effective width it always had, since that used to
         // just be "whatever's left after optionsGridHost's column", now made explicit) + the
