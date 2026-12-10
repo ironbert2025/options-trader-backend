@@ -750,8 +750,20 @@ public partial class Form1 : Form
         if (sender is RadioButton { Checked: true } selected)
         {
             _selectedCounts = selected.Text;
-            _ = ApplyCountsChangeAsync();
+            if (!_selectingDefaultCounts) _ = ApplyCountsChangeAsync();
         }
+    }
+
+    // Choosing a ticker sets its Counts: SPX starts on "In Range", every other one on 6. A choice made by hand holds until a ticker is chosen
+    // again. No redraw or fetch here: the grids are reset by the ticker selection and fill with the next poll.
+    private bool _selectingDefaultCounts;
+
+    private void SelectDefaultCountsFor(string? symbol)
+    {
+        var spx = symbol?.TrimStart('$').Equals("SPX", StringComparison.OrdinalIgnoreCase) == true;
+        _selectingDefaultCounts = true;
+        try { (spx ? rbCountsInRange : rbCounts6).Checked = true; }
+        finally { _selectingDefaultCounts = false; }
     }
 
     // Counts changed: redraw at once from the cached chain, then do a real fetch.
@@ -1204,6 +1216,7 @@ public partial class Form1 : Form
         clicked.Font = new Font(clicked.Font, FontStyle.Bold);
 
         _selectedTicker = clicked.Tag as TickerEntry;
+        SelectDefaultCountsFor(_selectedTicker?.Symbol);
         RefreshAwsTelegramSettingsCheckboxes();
         if (_isInitialTickerSelection)
         {
