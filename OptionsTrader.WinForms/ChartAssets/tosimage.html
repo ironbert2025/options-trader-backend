@@ -52,6 +52,12 @@
   let fitPending = false;  // ask the window for the width this content needs (once the candles are known)
 
   // ask: no calibration yet -> straight into calibrating (prices, then B)
+  // the two yellow lines shown to check the calibration, then gone after 10 s (the "Puntos" button brings them back)
+  function flashPoints() {
+    showPoints = true; clearTimeout(pointsTimer);
+    pointsTimer = setTimeout(() => { showPoints = false; draw(); }, 10000);
+  }
+
   function setImage(url, calibration, message, ask) {
     empty = message || '';
     cancel();
@@ -66,6 +72,7 @@
       const o = off.getContext('2d', { willReadFrequently: true });
       o.drawImage(img, 0, 0);
       pixels = o.getImageData(0, 0, img.width, img.height).data;
+      if (cal) flashPoints(); // a calibration that comes saved with the image shows its yellow lines only for a moment too
       draw();
     };
     next.src = url;
@@ -789,9 +796,7 @@
               zonesAdd: cal ? cal.zonesAdd : null, zonesDel: cal ? cal.zonesDel : null }; // recalibrating the prices keeps the vertical marks
       picking = null;
       keep();
-      // the two yellow lines shown to check the calibration, then gone after 10 s (the "Puntos" button brings them back)
-      showPoints = true; clearTimeout(pointsTimer);
-      pointsTimer = setTimeout(() => { showPoints = false; draw(); }, 10000);
+      flashPoints();
       if (cal.bx == null) { // B: found in the image when it can be, else asked for (A is optional: "Líneas A/B")
         const b = autoB();
         if (b != null) { cal = Object.assign({}, cal, { bx: b }); keep(); note('Línea B puesta sola (inicio de la franja oscura de hoy). Si no está bien, corrígela con "Líneas A/B".'); }
