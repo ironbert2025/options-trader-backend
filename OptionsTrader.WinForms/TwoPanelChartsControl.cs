@@ -588,11 +588,11 @@ public class TwoPanelChartsControl : UserControl
     private SimPriceActionRun? _omRun;
     private DateOnly _omRunDay;
     private TabControl? _tabOptions; // the Hoy / Próxima options grid, photographed in the 1-minute note
-    // Demo / Real trades opened or closed since the last 1-minute entry: that entry also gets the trades grid as it is AT ITS MINUTE.
+    // Practice / Demo / Real positions opened or closed since the last 1-minute entry (their caption goes on that entry).
     private readonly List<(bool IsOpen, DateTime LocalTime, string Type, string Strike)> _omPendingTrades = new();
 
-    // Called by Form1 when a Demo / Real trade of this symbol opens or closes (Simulation never calls it). Only while the 1-minute
-    // note is on and inside its 9:30-11:00 window; the grid itself is photographed by the next minute entry, not now.
+    // Called when a Demo / Real trade of this symbol (from Form1; Simulation never calls it) or a practice opens or closes. Only while
+    // the 1-minute note is on and inside its 9:30-11:00 window; the grid itself is photographed by the next minute entry, not now.
     public void NoteTradeForOneMinute(bool isOpen, DateTime localTime, string type, string strike)
     {
         if (!OneMinEnabled || IsDisposed || !EnsurePriceActionClaim()) return;
@@ -601,6 +601,41 @@ public class TwoPanelChartsControl : UserControl
         _omPendingTrades.Add((isOpen, localTime, type, strike));
     }
     private (DateOnly Day, int Minute) _omLastKey;
+
+    // The picture of the trades grid for the 1-minute note: the header and only the open positions (Practice / Demo / Real), plus those
+    // just closed — drawn on a copy of the grid, so none is left out for being scrolled out of view. Null when there is nothing to show.
+    private Bitmap? CaptureTradesForOneMinute()
+    {
+        string Cell(DataGridViewRow r, string name) => r.Cells[name].Value?.ToString() ?? string.Empty;
+        var justClosed = _omPendingTrades.Where(p => !p.IsOpen).Select(p => p.LocalTime.ToString("HH:mm:ss")).ToHashSet();
+        var rows = _dgvTrades.Rows.Cast<DataGridViewRow>().Where(r =>
+            Cell(r, "colTradeTimeLive").Length > 0 && Cell(r, "colTradeDemoRealLive") is "Practice" or "Demo" or "Real"
+            && (Cell(r, "colTradeExitTimeLive") is var exit && (exit.Length == 0 || justClosed.Contains(exit)))).ToList();
+        if (rows.Count == 0) return null;
+
+        using var copy = new DataGridView
+        {
+            Font = _dgvTrades.Font, RowHeadersVisible = false, AllowUserToAddRows = false, ScrollBars = ScrollBars.None,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing, ColumnHeadersHeight = _dgvTrades.ColumnHeadersHeight,
+            DefaultCellStyle = _dgvTrades.DefaultCellStyle.Clone(), BackgroundColor = _dgvTrades.BackgroundColor, GridColor = _dgvTrades.GridColor
+        };
+        foreach (DataGridViewColumn column in _dgvTrades.Columns) copy.Columns.Add((DataGridViewColumn)column.Clone());
+        foreach (var source in rows)
+        {
+            var row = copy.Rows[copy.Rows.Add(source.Cells.Cast<DataGridViewCell>().Select(c => c.Value).ToArray())];
+            row.DefaultCellStyle = source.DefaultCellStyle.Clone();
+            for (var i = 0; i < source.Cells.Count; i++)
+                if (source.Cells[i].HasStyle) row.Cells[i].Style = source.Cells[i].Style.Clone();
+        }
+        copy.Size = new Size(copy.Columns.GetColumnsWidth(DataGridViewElementStates.Visible) + 2,
+            copy.ColumnHeadersHeight + copy.Rows.GetRowsHeight(DataGridViewElementStates.Visible) + 2);
+        _ = copy.Handle;
+        copy.CurrentCell = null;
+        copy.ClearSelection();
+        var image = new Bitmap(copy.Width, copy.Height);
+        copy.DrawToBitmap(image, new Rectangle(Point.Empty, copy.Size));
+        return image;
+    }
     private int _omRunGeneration;
     private bool _omWorking;
     private static int _omGeneration; // bumped by the Settings delete button so a capture already in flight does not recreate the note
@@ -696,25 +731,23 @@ public class TwoPanelChartsControl : UserControl
                             }
                         }
                         catch { optionsPath = null; }
-                        // A trade opened/closed since the last entry: the trades grid right now (its live PnL), with one caption per event.
-                        if (_omPendingTrades.Count > 0)
+                        // The trades grid right now (its live PnL): every minute while a Practice / Demo / Real position is open, and once more
+                        // after its Close; one caption per Open / Close since the last entry.
+                        try
                         {
-                            try
+                            using var bmp = CaptureTradesForOneMinute();
+                            if (bmp != null)
                             {
-                                if (_dgvTrades is { IsHandleCreated: true, Width: > 0, Height: > 0 } grid)
-                                {
-                                    using var bmp = new Bitmap(grid.Width, grid.Height);
-                                    grid.DrawToBitmap(bmp, new Rectangle(Point.Empty, grid.Size));
-                                    Directory.CreateDirectory(run.ImageFolder);
-                                    tradesPath = Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_trades.png");
-                                    bmp.Save(tradesPath, System.Drawing.Imaging.ImageFormat.Png);
+                                Directory.CreateDirectory(run.ImageFolder);
+                                tradesPath = Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_trades.png");
+                                bmp.Save(tradesPath, System.Drawing.Imaging.ImageFormat.Png);
+                                if (_omPendingTrades.Count > 0)
                                     tradeCaption = string.Join("<br>", _omPendingTrades.Select(p =>
                                         $"_{(p.IsOpen ? "Open" : "Close")} {TimeZoneInfo.ConvertTime(p.LocalTime, EasternZone):HH:mm:ss} · {p.Type} {p.Strike}_"));
-                                    _omPendingTrades.Clear();
-                                }
+                                _omPendingTrades.Clear();
                             }
-                            catch { tradesPath = null; tradeCaption = null; }
                         }
+                        catch { tradesPath = null; tradeCaption = null; }
                     }
                 }
             }
@@ -1230,6 +1263,7 @@ public class TwoPanelChartsControl : UserControl
                 _strikeGraphs?.RefreshMarks();
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _form1.SetPracticeOpen(this, true); // the poll goes fast while it is open
+                NoteTradeForOneMinute(isOpen: true, _practice.OpenedLocal, $"Practice {type}", strike.ToString("0.##"));
                 ShowPracticeOnOneMinute();
                 _refreshTradesGrid?.Invoke();
                 _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
@@ -1275,7 +1309,9 @@ public class TwoPanelChartsControl : UserControl
         _dgvOptions.Refresh(); // orange off before the screenshot
         var duration = DateTime.UtcNow - p.OpenedUtc;
         ApplyPracticeBid(p, bid); // C_Bid / PnL% / Min / Max of the close itself
-        _closedPracticeRows.Add(PracticeRowValues(p, DateTime.Now));
+        var closedAt = DateTime.Now;
+        _closedPracticeRows.Add(PracticeRowValues(p, closedAt));
+        NoteTradeForOneMinute(isOpen: false, closedAt, $"Practice {p.Type}", p.Strike.ToString("0.##"));
         _refreshTradesGrid?.Invoke();
         var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
         _openCandleDetail?.Invoke()?.SetPracticePanel(panel);
