@@ -447,16 +447,25 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
     }
 
     // Level One quotes of single option contracts (LEVELONE_OPTIONS) — there is no "chain" subscription, each contract is its own key
-    // ("IWM   261211C00268000"). Added and removed on the live connection. For now only the Block Mov test uses it: not re-sent after a
-    // reconnect, and the messages are handed out raw (OnOptionsMessage) so what Schwab really sends can be looked at.
-    // Fields: 0=symbol 2=bid 3=ask 4=last 8=total volume. Updates are deltas — a message only carries the fields that changed.
-    public event Action<string>? OnOptionsMessage;
+    // ("IWM   261211C00268000"). Added and removed on the live connection. Fields: 0=symbol 2=bid 3=ask 4=last 8=total volume.
+    // Updates are deltas — a message only carries the fields that changed, so null = unchanged.
+    public event Action<string, decimal?, decimal?, long?>? OnOptionQuote;
 
-    public Task SubscribeLevelOneOptions(IEnumerable<string> contracts, CancellationToken ct = default) =>
-        SendLevelOneOptions("ADD", contracts, ct);
+    private readonly HashSet<string> _optionSymbols = new(); // for the re-ADD after a reconnect
 
-    public Task UnsubscribeLevelOneOptions(IEnumerable<string> contracts, CancellationToken ct = default) =>
-        SendLevelOneOptions("UNSUBS", contracts, ct);
+    public Task SubscribeLevelOneOptions(IEnumerable<string> contracts, CancellationToken ct = default)
+    {
+        var list = contracts.ToList();
+        lock (_optionSymbols) _optionSymbols.UnionWith(list);
+        return SendLevelOneOptions("ADD", list, ct);
+    }
+
+    public Task UnsubscribeLevelOneOptions(IEnumerable<string> contracts, CancellationToken ct = default)
+    {
+        var list = contracts.ToList();
+        lock (_optionSymbols) _optionSymbols.ExceptWith(list);
+        return SendLevelOneOptions("UNSUBS", list, ct);
+    }
 
     private Task SendLevelOneOptions(string command, IEnumerable<string> contracts, CancellationToken ct)
     {
@@ -566,9 +575,13 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
             {
                 foreach (var entry in responseArray.EnumerateArray())
                 {
-                    if (entry.TryGetProperty("service", out var optSvc) && optSvc.GetString() == "LEVELONE_OPTIONS")
+                    if (entry.TryGetProperty("service", out var optSvc) && optSvc.GetString() == "LEVELONE_OPTIONS"
+                        && entry.TryGetProperty("content", out var optContent)
+                        && optContent.TryGetProperty("code", out var optCode) && optCode.TryGetInt32(out var optCodeValue)
+                        && optCodeValue != 0)
                     {
-                        OnOptionsMessage?.Invoke("RESPUESTA " + entry.GetRawText());
+                        var optMsg = optContent.TryGetProperty("msg", out var optMsgEl) ? optMsgEl.GetString() : null;
+                        OnWsStatusEvent?.Invoke($"Options subscription rejected ({optCodeValue}): {optMsg}");
                         continue;
                     }
 
@@ -660,7 +673,12 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
                 else if (serviceName == "LEVELONE_OPTIONS")
                 {
                     foreach (var item in content.EnumerateArray())
-                        OnOptionsMessage?.Invoke("DATO " + item.GetRawText());
+                    {
+                        var contract = item.TryGetProperty("key", out var keyEl) ? keyEl.GetString() : null;
+                        if (string.IsNullOrEmpty(contract)) continue;
+                        decimal? Value(string field) => item.TryGetProperty(field, out var v) && v.TryGetDecimal(out var d) ? d : null;
+                        OnOptionQuote?.Invoke(contract, Value("2"), Value("3"), (long?)Value("8"));
+                    }
                 }
                 else if (serviceName == "LEVELONE_FUTURES")
                 {
@@ -802,6 +820,10 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
                     await SubscribeLevelOneEquity(_levelOneSymbols.ToList());
                 if (_futuresSymbols.Count > 0)
                     await SubscribeLevelOneFutures(_futuresSymbols.ToList());
+                List<string> options;
+                lock (_optionSymbols) options = _optionSymbols.ToList();
+                if (options.Count > 0)
+                    await SubscribeLevelOneOptions(options);
                 _reconnectAttempt = 0;
                 return;
             }
