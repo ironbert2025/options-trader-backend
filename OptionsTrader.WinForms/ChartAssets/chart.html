@@ -5806,8 +5806,8 @@
                   const y = candleSeries.priceToCoordinate(t.price);
                   if (x == null || y == null) return;
                   ctx.beginPath();
-                  ctx.moveTo((x - spacing * 0.45) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
-                  ctx.lineTo((x + spacing * 0.45) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+                  ctx.moveTo((x - spacing * 0.8) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+                  ctx.lineTo((x + spacing * 0.8) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
                   ctx.stroke();
                 });
               });
