@@ -446,6 +446,42 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
         return SendAsync(payload, ct);
     }
 
+    // Level One quotes of single option contracts (LEVELONE_OPTIONS) — there is no "chain" subscription, each contract is its own key
+    // ("IWM   261211C00268000"). Added and removed on the live connection. For now only the Block Mov test uses it: not re-sent after a
+    // reconnect, and the messages are handed out raw (OnOptionsMessage) so what Schwab really sends can be looked at.
+    // Fields: 0=symbol 2=bid 3=ask 4=last 8=total volume. Updates are deltas — a message only carries the fields that changed.
+    public event Action<string>? OnOptionsMessage;
+
+    public Task SubscribeLevelOneOptions(IEnumerable<string> contracts, CancellationToken ct = default) =>
+        SendLevelOneOptions("ADD", contracts, ct);
+
+    public Task UnsubscribeLevelOneOptions(IEnumerable<string> contracts, CancellationToken ct = default) =>
+        SendLevelOneOptions("UNSUBS", contracts, ct);
+
+    private Task SendLevelOneOptions(string command, IEnumerable<string> contracts, CancellationToken ct)
+    {
+        var payload = new
+        {
+            requests = new[]
+            {
+                new
+                {
+                    service   = "LEVELONE_OPTIONS",
+                    command,
+                    requestid = NextRequestId(),
+                    SchwabClientCustomerId = _schwabClientCustomerId,
+                    SchwabClientCorrelId   = _schwabClientCorrelId,
+                    parameters = new
+                    {
+                        keys   = string.Join(",", contracts),
+                        fields = "0,2,3,4,8"
+                    }
+                }
+            }
+        };
+        return SendAsync(payload, ct);
+    }
+
     private int NextRequestId() => Interlocked.Increment(ref _requestId);
 
     private async Task SendAsync(object payload, CancellationToken ct)
@@ -530,6 +566,12 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
             {
                 foreach (var entry in responseArray.EnumerateArray())
                 {
+                    if (entry.TryGetProperty("service", out var optSvc) && optSvc.GetString() == "LEVELONE_OPTIONS")
+                    {
+                        OnOptionsMessage?.Invoke("RESPUESTA " + entry.GetRawText());
+                        continue;
+                    }
+
                     // A rejected futures ADD (wrong key format, no futures entitlement...) is surfaced
                     // on the status line instead of vanishing — the ack is otherwise ignored.
                     if (entry.TryGetProperty("service", out var futSvc) && futSvc.GetString() == "LEVELONE_FUTURES"
@@ -614,6 +656,11 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
                         if (lastPrice > 0)
                             RaiseOnLevelOneTick(symbol, lastPrice, tradeTime);
                     }
+                }
+                else if (serviceName == "LEVELONE_OPTIONS")
+                {
+                    foreach (var item in content.EnumerateArray())
+                        OnOptionsMessage?.Invoke("DATO " + item.GetRawText());
                 }
                 else if (serviceName == "LEVELONE_FUTURES")
                 {

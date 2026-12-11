@@ -4403,7 +4403,11 @@ public partial class Form1 : Form
             return;
         }
 
-        var form = new FourEtfChartsForm(_historyClient!, _liveFeed!);
+        var form = new FourEtfChartsForm(_historyClient!, _liveFeed!, () =>
+        {
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            return CreateSchwabMarketDataService(enableDumps: false).GetOptionsChainAsync("IWM", today, today.AddDays(7), 10);
+        });
         form.FormClosed += (s, e2) => _fourEtfChartsForm = null;
         _fourEtfChartsForm = form;
         form.Show();
