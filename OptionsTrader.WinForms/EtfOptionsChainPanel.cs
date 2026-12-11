@@ -440,9 +440,16 @@ internal sealed class EtfOptionsChainPanel : UserControl
             row.Cells["pnl"].Style.ForeColor = money >= 0m ? Color.Green : Color.Red;
         }
         row.Cells["pct"].Value = Percent(p.Pct);
-        row.Cells["pct"].Style.ForeColor = p.Pct >= 0m ? Color.Green : Color.Red;
+        row.Cells["pct"].Style.ForeColor = p.Pct >= 0m ? Color.DarkGreen : Color.Red;
+        row.Cells["pct"].Style.Font = new Font(row.DataGridView!.Font, FontStyle.Bold);
         row.Cells["min"].Value = Percent(p.MinPct);
         row.Cells["max"].Value = Percent(p.MaxPct);
+        // the same colors as the values of a Demo trade
+        row.Cells["ask"].Style.ForeColor = Color.DodgerBlue; // the entry price
+        row.Cells["bid"].Style.ForeColor = Color.Orange;     // the current Bid
+        row.Cells["bid"].Style.Font = row.Cells["pct"].Style.Font;
+        row.Cells["min"].Style.ForeColor = Color.Red;
+        row.Cells["max"].Style.ForeColor = Color.Green;
     }
 
     private async Task ClosePracticeAsync(DataGridViewRow row, Practice p, bool stopped = false)

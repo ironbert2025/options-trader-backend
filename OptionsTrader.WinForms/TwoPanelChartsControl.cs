@@ -1042,6 +1042,25 @@ public class TwoPanelChartsControl : UserControl
     private readonly List<object?[]> _closedPracticeRows = new();
     private Action? _refreshTradesGrid; // the constructor's RefreshTradesGrid, for the code outside it
 
+    // The same colors Form1 gives the values of a Demo trade.
+    private static void ColorPracticeValues(DataGridViewRow row)
+    {
+        var bold = new Font(row.DataGridView!.Font, FontStyle.Bold);
+        void Paint(string column, Color color, bool strong = false)
+        {
+            row.Cells[column].Style.ForeColor = color;
+            if (strong) row.Cells[column].Style.Font = bold;
+        }
+        bool Negative(string column) => row.Cells[column].Value?.ToString()?.StartsWith('-') == true;
+        Paint("colTradeTypeLive", row.Cells["colTradeTypeLive"].Value as string == "CALL" ? Color.Green : Color.Red);
+        Paint("colTradeEntryPriceLive", Color.DodgerBlue);
+        Paint("colTradeCBidLive", Color.Orange, strong: true);
+        Paint("colTradePnLLive", Negative("colTradePnLLive") ? Color.Red : Color.Green);
+        Paint("colTradePnLPercentLive", Negative("colTradePnLPercentLive") ? Color.Red : Color.DarkGreen, strong: true);
+        Paint("colTradePnLMinLive", Color.Red);
+        Paint("colTradePnLMaxLive", Color.Green);
+    }
+
     private static object?[] PracticeRowValues(PracticeState p, DateTime? closedAt)
     {
         var contracts = p.Trades.FirstOrDefault(t => t.IsClicked)?.Contracts ?? 0;
@@ -3518,6 +3537,7 @@ public class TwoPanelChartsControl : UserControl
                     var closed = values[13] as string == "Closed";
                     target.DefaultCellStyle.ForeColor = closed ? Color.Gray : _dgvTrades.DefaultCellStyle.ForeColor;
                     target.Cells["colTradeDemoRealLive"].Style.ForeColor = Color.DodgerBlue;
+                    ColorPracticeValues(target);
                 }
                 if (scrollRowToRestore >= 0 && _dgvTrades.Rows.Count > 0)
                     _dgvTrades.FirstDisplayedScrollingRowIndex = Math.Min(scrollRowToRestore, _dgvTrades.Rows.Count - 1);
