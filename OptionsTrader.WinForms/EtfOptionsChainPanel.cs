@@ -6,9 +6,11 @@ using OptionsTrader.Infrastructure.Schwab;
 
 namespace OptionsTrader.WinForms;
 
-// The live options chain under the Block Mov charts (view only for now): one tab per ETF, "Apagado" first so nothing is subscribed until
+// The live options chain under the Block Mov charts, with its practice trades beside it: one tab per ETF, "Apagado" first so nothing is subscribed until
 // asked. Calls on the left, Puts on the right, the strikes around the price. The first values come from the chain request; from then on the
-// streamer pushes every change (LEVELONE_OPTIONS). Only one chain at a time: leaving a tab drops its contracts. Hub instance only.
+// streamer pushes every change (LEVELONE_OPTIONS). Only one chain at a time: leaving a tab drops its contracts, except those of an open
+// trade. A click on an Ask opens a practice (memory only, nothing is sent to the broker; each Close adds its line to the statistics CSV).
+// Hub instance only.
 internal sealed class EtfOptionsChainPanel : UserControl
 {
     private static readonly string[] Etfs = { "SPY", "QQQ", "IWM", "DIA" };
@@ -16,7 +18,28 @@ internal sealed class EtfOptionsChainPanel : UserControl
     private const int FetchStrikes = 40; // asked to the chain, so the window can follow the price without asking again
     private const int TabsHeight = 28, OpenHeight = 330;
 
+    private const int CallAskColumn = 2, PutAskColumn = 5;
+
     private sealed class Quote { public decimal? Bid, Ask; public long? Volume; }
+
+    private sealed class Practice
+    {
+        public required string Symbol { get; init; }
+        public required bool Call { get; init; }
+        public required decimal Strike { get; init; }
+        public required string Contract { get; init; }
+        public required decimal Ask { get; init; }   // the Ask clicked
+        public required int Contracts { get; init; }
+        public required int Level { get; init; }     // from the ATM at the Open, as the statistics CSV counts it
+        public required bool Itm { get; init; }
+        public required decimal EntrySpot { get; init; }
+        public required int Number { get; init; }
+        public DateTime OpenedUtc { get; } = DateTime.UtcNow;
+        public decimal? Bid, MinPct, MaxPct, StopLossPct;
+        public bool Closed;
+        public string Type => Call ? "CALL" : "PUT";
+        public decimal? Pct => Bid is { } b && Ask > 0m ? (b - Ask) / Ask * 100m : null;
+    }
 
     private readonly SchwabStreamerClient? _streamer;
     private readonly Func<string, Task<IEnumerable<OptionQuoteDto>>> _chain;
@@ -24,6 +47,11 @@ internal sealed class EtfOptionsChainPanel : UserControl
     private readonly Panel _body = new() { Dock = DockStyle.Fill };
     private readonly Label _status = new() { Dock = DockStyle.Top, Height = 22, TextAlign = ContentAlignment.MiddleCenter };
     private readonly DataGridView _grid = new();
+    private readonly DataGridView _trades = new();
+    private readonly Func<string, decimal, bool, bool, string, Task> _markChart; // (symbol, spot, isClose, isCall, pairId): the rayita on that ETF's chart
+    private readonly ConcurrentDictionary<string, decimal> _prices = new();      // last price of each underlying, from the stream
+    private readonly List<Practice> _practices = new();
+    private int _practiceNumber;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
     private readonly ConcurrentDictionary<string, Quote> _quotes = new(); // by contract symbol; written by the streamer's thread
     private readonly SemaphoreSlim _subscribing = new(1, 1);              // one subscribe / unsubscribe at a time
@@ -33,24 +61,35 @@ internal sealed class EtfOptionsChainPanel : UserControl
     private List<decimal> _shown = new();          // those in the grid, highest first
     private HashSet<string> _subscribed = new();
     private DateOnly _expiration;
-    private volatile string _priceSymbol = string.Empty;
     private decimal _spot;
     private DateTime _lastData;
 
-    public EtfOptionsChainPanel(SchwabStreamerClient? streamer, Func<string, Task<IEnumerable<OptionQuoteDto>>> chain)
+    public int OpenTrades => _practices.Count(p => !p.Closed);
+
+    public EtfOptionsChainPanel(SchwabStreamerClient? streamer, Func<string, Task<IEnumerable<OptionQuoteDto>>> chain,
+        Func<string, decimal, bool, bool, string, Task> markChart)
     {
         _streamer = streamer;
         _chain = chain;
+        _markChart = markChart;
         Dock = DockStyle.Bottom;
         Height = TabsHeight;
 
         _tabs.TabPages.Add(new TabPage("Apagado"));
         foreach (var etf in Etfs) _tabs.TabPages.Add(new TabPage(etf) { Tag = etf });
         BuildGrid();
-        _body.Controls.Add(_grid);
+        BuildTradesGrid();
+        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        split.Controls.Add(_grid, 0, 0);
+        split.Controls.Add(_trades, 1, 0);
+        _body.Controls.Add(split);
         _body.Controls.Add(_status);
         _tabs.SelectedIndexChanged += async (s, e) => await ShowAsync(_tabs.SelectedTab?.Tag as string);
         _timer.Tick += async (s, e) => await RefreshAsync();
+        _timer.Start();
         Controls.Add(_tabs);
 
         if (_streamer != null)
@@ -93,38 +132,31 @@ internal sealed class EtfOptionsChainPanel : UserControl
 
     private void OnTick(string symbol, decimal price, DateTime time)
     {
-        if (symbol == _priceSymbol && price > 0) _spot = price;
+        if (price > 0) _prices[symbol] = price;
     }
 
     private async Task ShowAsync(string? symbol)
     {
-        // the area opens under the tab strip (and the window grows) only while an ETF is selected
-        var height = symbol == null ? TabsHeight : OpenHeight;
+        // the area opens under the tab strip (and the window grows) while an ETF is selected or there are trades to look at
+        var open = symbol != null || _practices.Count > 0;
+        var height = open ? OpenHeight : TabsHeight;
         if (Height != height && FindForm() is { } form)
         {
             var grow = height - Height;
             Height = height;
             if (form.WindowState == FormWindowState.Normal) form.Height += grow;
         }
-        if (symbol != null) _tabs.SelectedTab!.Controls.Add(_body);
+        if (open) _tabs.SelectedTab!.Controls.Add(_body);
 
         await _subscribing.WaitAsync();
         try
         {
             if (IsDisposed || (_tabs.SelectedTab?.Tag as string) != symbol) return; // another tab was clicked meanwhile
-            _timer.Stop();
             _symbol = null;
-            _priceSymbol = string.Empty;
             _grid.Rows.Clear();
             _shown = new List<decimal>();
-            if (_subscribed.Count > 0)
-            {
-                var old = _subscribed.ToList();
-                _subscribed = new HashSet<string>();
-                await _streamer!.UnsubscribeLevelOneOptions(old);
-            }
-            _quotes.Clear();
-            if (symbol == null) return;
+            await SubscribeAsync(); // drops the chain left behind; the contracts of open trades stay
+            if (symbol == null) { _status.Text = "Cadena apagada · los trades abiertos siguen en vivo"; return; }
             if (_streamer == null) { _status.Text = "La cadena en vivo solo corre en la instancia que tiene la conexión con Schwab (hub)."; return; }
 
             _status.Text = $"Pidiendo la cadena de {symbol}…";
@@ -136,12 +168,11 @@ internal sealed class EtfOptionsChainPanel : UserControl
             _strikes = nearest.Select(q => q.StrikePrice).Distinct().OrderBy(k => k).ToList();
             _symbol = symbol;
             _spot = nearest[0].SpotPrice;
-            _priceSymbol = symbol;
+            _prices[symbol] = _spot;
             foreach (var q in nearest)
                 _quotes[Contract(symbol, q.OptionType == OptionType.Call, q.StrikePrice)] = new Quote { Bid = q.Bid, Ask = q.Ask };
             await FollowPriceAsync();
             Paint();
-            _timer.Start();
         }
         catch (Exception ex) { if (!IsDisposed) _status.Text = $"Error: {ex.Message}"; }
         finally { _subscribing.Release(); }
@@ -149,14 +180,30 @@ internal sealed class EtfOptionsChainPanel : UserControl
 
     private async Task RefreshAsync()
     {
+        UpdatePractices();
         if (_symbol == null || !_subscribing.Wait(0)) return;
         try
         {
+            if (_prices.TryGetValue(_symbol, out var price)) _spot = price;
             await FollowPriceAsync();
             Paint();
         }
         catch (Exception ex) { _status.Text = $"Error: {ex.Message}"; }
         finally { _subscribing.Release(); }
+    }
+
+    // Brings the subscription to what is needed now: the strikes on screen plus the contracts of the open trades.
+    private async Task SubscribeAsync()
+    {
+        if (_streamer == null) return;
+        var wanted = _practices.Where(p => !p.Closed).Select(p => p.Contract).ToHashSet();
+        if (_symbol != null)
+            foreach (var k in _shown) { wanted.Add(Contract(_symbol, true, k)); wanted.Add(Contract(_symbol, false, k)); }
+        var drop = _subscribed.Except(wanted).ToList();
+        var add = wanted.Except(_subscribed).ToList();
+        if (drop.Count > 0) await _streamer.UnsubscribeLevelOneOptions(drop);
+        if (add.Count > 0) await _streamer.SubscribeLevelOneOptions(add);
+        _subscribed = wanted;
     }
 
     // The strikes around the price: when it moves, the new ones are subscribed and those left behind are dropped. It waits until the price is
@@ -170,13 +217,8 @@ internal sealed class EtfOptionsChainPanel : UserControl
         var shown = _strikes.Skip(from).Take(above + StrikesPerSide - from).OrderByDescending(k => k).ToList();
         if (shown.SequenceEqual(_shown)) return;
 
-        var wanted = shown.SelectMany(k => new[] { Contract(_symbol!, true, k), Contract(_symbol!, false, k) }).ToHashSet();
-        var drop = _subscribed.Except(wanted).ToList();
-        var add = wanted.Except(_subscribed).ToList();
-        if (drop.Count > 0) await _streamer!.UnsubscribeLevelOneOptions(drop);
-        if (add.Count > 0) await _streamer!.SubscribeLevelOneOptions(add);
-        _subscribed = wanted;
         _shown = shown;
+        await SubscribeAsync();
         _grid.Rows.Clear();
         foreach (var _ in shown) _grid.Rows.Add();
         _grid.ClearSelection();
@@ -241,5 +283,170 @@ internal sealed class EtfOptionsChainPanel : UserControl
             _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = header, SortMode = DataGridViewColumnSortMode.NotSortable });
         _grid.Columns[3].DefaultCellStyle.Font = new Font(Font, FontStyle.Bold);
         _grid.SelectionChanged += (s, e) => { if (_grid.SelectedCells.Count > 0) _grid.ClearSelection(); };
+        foreach (var ask in new[] { CallAskColumn, PutAskColumn })
+        {
+            _grid.Columns[ask].HeaderText += " ▶";
+            _grid.Columns[ask].DefaultCellStyle.Font = new Font(Font, FontStyle.Underline);
+        }
+        _grid.CellClick += async (s, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex is CallAskColumn or PutAskColumn)
+                await OpenPracticeAsync(e.RowIndex, call: e.ColumnIndex == CallAskColumn);
+        };
+        _grid.CellMouseEnter += (s, e) => _grid.Cursor = e.RowIndex >= 0 && e.ColumnIndex is CallAskColumn or PutAskColumn ? Cursors.Hand : Cursors.Default;
+    }
+
+    // ---- practice trades ----
+
+    private async Task OpenPracticeAsync(int rowIndex, bool call)
+    {
+        if (_symbol == null || rowIndex >= _shown.Count) return;
+        var strike = _shown[rowIndex];
+        var contract = Contract(_symbol, call, strike);
+        decimal ask = 0m, bid = 0m;
+        if (_quotes.TryGetValue(contract, out var q)) lock (q) { ask = q.Ask ?? 0m; bid = q.Bid ?? 0m; }
+        if (ask <= 0m) { _status.Text = "Ese contrato no tiene Ask ahora."; return; }
+
+        var spot = _spot;
+        var itm = call ? strike < spot : strike > spot;
+        var level = _strikes.Count(k => (call ? k < spot : k > spot) == itm && Math.Abs(k - spot) <= Math.Abs(strike - spot));
+        var practice = new Practice
+        {
+            Symbol = _symbol, Call = call, Strike = strike, Contract = contract, Ask = ask, Bid = bid,
+            Contracts = int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0,
+            Level = level, Itm = itm, EntrySpot = spot, Number = ++_practiceNumber
+        };
+        _practices.Add(practice);
+
+        _trades.Rows.Insert(0, 1); // newest on top
+        var row = _trades.Rows[0];
+        row.Tag = practice;
+        row.Cells["time"].Value = DateTime.Now.ToString("HH:mm:ss");
+        row.Cells["symbol"].Value = practice.Symbol;
+        row.Cells["type"].Value = practice.Type;
+        row.Cells["type"].Style.ForeColor = call ? Color.Green : Color.Red;
+        row.Cells["strike"].Value = strike.ToString("0.##", CultureInfo.InvariantCulture);
+        row.Cells["ask"].Value = ask.ToString("0.00", CultureInfo.InvariantCulture);
+        row.Cells["conts"].Value = practice.Contracts;
+        row.Cells["close"].Value = "Close";
+        PaintPractice(row, practice);
+        await MarkAsync(practice, spot, isClose: false);
+    }
+
+    private void UpdatePractices()
+    {
+        foreach (DataGridViewRow row in _trades.Rows)
+        {
+            if (row.Tag is not Practice { Closed: false } p) continue;
+            if (_quotes.TryGetValue(p.Contract, out var q)) lock (q) { if (q.Bid is { } b) p.Bid = b; }
+            if (p.Pct is not { } pct) continue;
+            if (pct < 0m && (p.MinPct == null || pct < p.MinPct)) p.MinPct = pct;
+            if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
+            PaintPractice(row, p);
+            if (p.StopLossPct is { } stop && pct <= -stop) _ = ClosePracticeAsync(row, p, stopped: true);
+        }
+    }
+
+    private static void PaintPractice(DataGridViewRow row, Practice p)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        string Percent(decimal? v) => v?.ToString("+0.0;-0.0;0.0", inv) ?? "";
+        row.Cells["bid"].Value = p.Bid?.ToString("0.00", inv) ?? "";
+        if (p.Bid is { } bid)
+        {
+            // same as the other pretend trades: (Bid - Ask) x contracts x 100 - commission
+            var money = (bid - p.Ask) * p.Contracts * 100m - Math.Round(Form1.BrokerCommissionPerContract * p.Contracts, 2);
+            row.Cells["pnl"].Value = money.ToString("+0.00;-0.00;0.00", inv);
+            row.Cells["pnl"].Style.ForeColor = money >= 0m ? Color.Green : Color.Red;
+        }
+        row.Cells["pct"].Value = Percent(p.Pct);
+        row.Cells["pct"].Style.ForeColor = p.Pct >= 0m ? Color.Green : Color.Red;
+        row.Cells["min"].Value = Percent(p.MinPct);
+        row.Cells["max"].Value = Percent(p.MaxPct);
+    }
+
+    private async Task ClosePracticeAsync(DataGridViewRow row, Practice p, bool stopped = false)
+    {
+        if (p.Closed || p.Pct is not { } pct) return;
+        p.Closed = true;
+        var spot = _prices.TryGetValue(p.Symbol, out var price) ? price : p.EntrySpot;
+        var eastern = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(p.OpenedUtc, "Eastern Standard Time");
+        TradeStatsCsv.Append("Practice", p.Symbol, p.Type, p.Level, p.Itm, pct, p.EntrySpot, spot, eastern, DateTime.UtcNow - p.OpenedUtc);
+        PaintPractice(row, p);
+        row.Cells["close"].Value = stopped ? "Stop" : "Closed";
+        row.Cells["stop"].ReadOnly = true;
+        row.DefaultCellStyle.BackColor = Color.Gainsboro;
+        await MarkAsync(p, spot, isClose: true);
+        if (!_subscribing.Wait(0)) return; // someone else is subscribing: the contract is dropped on its next pass
+        try { await SubscribeAsync(); }
+        catch (Exception ex) { _status.Text = $"Error: {ex.Message}"; }
+        finally { _subscribing.Release(); }
+    }
+
+    private async Task MarkAsync(Practice p, decimal spot, bool isClose)
+    {
+        try { await _markChart(p.Symbol, spot, isClose, p.Call, $"blockmov-{p.Number}"); }
+        catch { /* the trade goes on without the rayita */ }
+    }
+
+    private void BuildTradesGrid()
+    {
+        _trades.Dock = DockStyle.Fill;
+        _trades.AllowUserToAddRows = false;
+        _trades.AllowUserToResizeRows = false;
+        _trades.RowHeadersVisible = false;
+        _trades.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _trades.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        _trades.ColumnHeadersHeight = 24;
+        _trades.RowTemplate.Height = 23;
+        _trades.BackgroundColor = SystemColors.Control;
+        _trades.EditMode = DataGridViewEditMode.EditOnEnter;
+        _trades.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        _trades.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        void Column(string name, string header, float weight, DataGridViewColumn? column = null)
+        {
+            column ??= new DataGridViewTextBoxColumn { ReadOnly = true };
+            column.Name = name;
+            column.HeaderText = header;
+            column.FillWeight = weight;
+            column.SortMode = DataGridViewColumnSortMode.NotSortable;
+            _trades.Columns.Add(column);
+        }
+        Column("time", "Time", 62);
+        Column("symbol", "Sym", 40);
+        Column("type", "Type", 40);
+        Column("strike", "Strike", 48);
+        Column("ask", "Ask", 40);
+        Column("bid", "Bid", 40);
+        Column("conts", "Conts", 40);
+        Column("pnl", "PnL $", 58);
+        Column("pct", "PnL%", 46);
+        Column("min", "Min", 42);
+        Column("max", "Max", 42);
+        Column("stop", "Stop%", 46, new DataGridViewTextBoxColumn());
+        Column("close", "", 52, new DataGridViewButtonColumn());
+        _trades.Columns["stop"]!.DefaultCellStyle.BackColor = Color.LightYellow;
+
+        _trades.CellContentClick += async (s, e) =>
+        {
+            if (e.RowIndex < 0 || _trades.Columns[e.ColumnIndex].Name != "close") return;
+            var row = _trades.Rows[e.RowIndex];
+            if (row.Tag is Practice p) await ClosePracticeAsync(row, p);
+        };
+        // the stop is typed as a positive percentage (35 = close at -35%); empty = none
+        _trades.CellEndEdit += (s, e) =>
+        {
+            var row = _trades.Rows[e.RowIndex];
+            if (row.Tag is not Practice p || _trades.Columns[e.ColumnIndex].Name != "stop") return;
+            var text = row.Cells["stop"].Value?.ToString()?.Trim().TrimEnd('%').TrimStart('-').Replace(',', '.') ?? "";
+            decimal? stop = decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var v) && v > 0m ? v : null;
+            if (stop is { } x && p.Pct is { } pct && pct <= -x)
+            {
+                stop = null;
+                _status.Text = $"Stop -{x:0.##}% ya cruzado (va en {pct:0.0}%): no se puso.";
+            }
+            p.StopLossPct = stop;
+            row.Cells["stop"].Value = stop?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        };
     }
 }

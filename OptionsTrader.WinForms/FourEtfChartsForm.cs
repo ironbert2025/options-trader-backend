@@ -32,6 +32,7 @@ public class FourEtfChartsForm : Form
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / Symbols.Length));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
+        var charts = new Dictionary<string, ChartPanel>();
         for (int i = 0; i < Symbols.Length; i++)
         {
             var panel = new ChartPanel(Symbols[i], historyClient, liveFeed, ChartPanelMode.Fifteen_RTH, quiet: true)
@@ -40,10 +41,23 @@ public class FourEtfChartsForm : Form
                 Margin = new Padding(6)
             };
             layout.Controls.Add(panel, i, 0);
+            charts[Symbols[i]] = panel;
         }
 
         Controls.Add(layout);
         // the live options chain, under the charts (only the instance that owns the Schwab connection can subscribe)
-        Controls.Add(new EtfOptionsChainPanel(liveFeed as SchwabStreamerClient, chain));
+        var options = new EtfOptionsChainPanel(liveFeed as SchwabStreamerClient, chain, (symbol, spot, isClose, isCall, pairId) =>
+            charts.TryGetValue(symbol, out var chart)
+                ? chart.MarkEntrySpotAsync(spot, null, "#ffffff", isClose, isCall, pairId)
+                : Task.CompletedTask);
+        Controls.Add(options);
+        // practices live only in this window: closing it by hand with one open asks first
+        FormClosing += (s, e) =>
+        {
+            if (e.CloseReason == CloseReason.UserClosing && options.OpenTrades > 0 &&
+                MessageBox.Show(this, $"Hay {options.OpenTrades} práctica(s) abierta(s). Si cierras la ventana se pierden. ¿Cerrar?",
+                    "Block Mov", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                e.Cancel = true;
+        };
     }
 }
