@@ -992,7 +992,9 @@ public class TwoPanelChartsControl : UserControl
                 {
                     var e = list[i];
                     var pct = q.Ask > 0m ? e.Net / q.Ask : 0m; // net $ per contract / (Ask × 100) × 100
-                    sb.Append(string.Create(inv, $" {e.ExitBid:0.00} → {e.Net:+0.00;-0.00;0.00} $ ({pct:+0.0;-0.0;0.0}%) |"));
+                    // Same colors as the pretend trades table: green for a gain, red for a loss.
+                    var result = string.Create(inv, $"{e.Net:+0.00;-0.00;0.00} $ ({pct:+0.0;-0.0;0.0}%)");
+                    sb.Append(string.Create(inv, $" {e.ExitBid:0.00} → <span style=\"color:{(e.Net >= 0 ? "limegreen" : "red")}\">{result}</span> |"));
                 }
                 sb.Append('\n');
             }
