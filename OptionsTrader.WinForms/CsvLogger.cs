@@ -10,7 +10,10 @@ namespace OptionsTrader.WinForms;
 /// </summary>
 public sealed class CsvLogger : IDisposable
 {
-    private const string OutputFolder = @"C:\OptionsData\Trades\Iv";
+    private const string DefaultFolder = @"C:\OptionsData\Trades\Iv";
+    private readonly string _folder;
+
+    public CsvLogger(string folder = DefaultFolder) => _folder = folder;
     private const string Header = "Time,SpotPrice,StrikePrice,Bid,Ask,IntValue,ExtValue,Delta,Gamma,Theta,Vega,IV";
 
     private StreamWriter? _callWriter;
@@ -19,7 +22,7 @@ public sealed class CsvLogger : IDisposable
 
     public void Open(string symbol, DateOnly runDate, DateOnly expDate)
     {
-        Directory.CreateDirectory(OutputFolder);
+        Directory.CreateDirectory(_folder);
 
         var callPath = BuildPath(symbol, "Call", runDate, expDate);
         var putPath  = BuildPath(symbol, "Put",  runDate, expDate);
@@ -72,9 +75,9 @@ public sealed class CsvLogger : IDisposable
         _disposed = true;
     }
 
-    private static string BuildPath(string symbol, string type, DateOnly runDate, DateOnly expDate)
+    private string BuildPath(string symbol, string type, DateOnly runDate, DateOnly expDate)
     {
         var fileName = $"{symbol}_{type}_{runDate:yyyyMMdd}_{expDate:yyyyMMdd}.csv";
-        return Path.Combine(OutputFolder, fileName);
+        return Path.Combine(_folder, fileName);
     }
 }

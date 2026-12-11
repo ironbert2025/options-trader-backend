@@ -447,9 +447,10 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
     }
 
     // Level One quotes of single option contracts (LEVELONE_OPTIONS) — there is no "chain" subscription, each contract is its own key
-    // ("IWM   261211C00268000"). Added and removed on the live connection. Fields: 0=symbol 2=bid 3=ask 4=last 8=total volume.
+    // ("IWM   261211C00268000"). Added and removed on the live connection. Fields: 0=symbol 2=bid 3=ask 4=last 8=total volume
+    // 10=implied volatility 28=delta 29=gamma 30=theta 31=vega.
     // Updates are deltas — a message only carries the fields that changed, so null = unchanged.
-    public event Action<string, decimal?, decimal?, long?>? OnOptionQuote;
+    public event Action<string, OptionStreamUpdate>? OnOptionQuote;
 
     private readonly HashSet<string> _optionSymbols = new(); // for the re-ADD after a reconnect
 
@@ -483,7 +484,7 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
                     parameters = new
                     {
                         keys   = string.Join(",", contracts),
-                        fields = "0,2,3,4,8"
+                        fields = "0,2,3,4,8,10,28,29,30,31"
                     }
                 }
             }
@@ -677,7 +678,8 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
                         var contract = item.TryGetProperty("key", out var keyEl) ? keyEl.GetString() : null;
                         if (string.IsNullOrEmpty(contract)) continue;
                         decimal? Value(string field) => item.TryGetProperty(field, out var v) && v.TryGetDecimal(out var d) ? d : null;
-                        OnOptionQuote?.Invoke(contract, Value("2"), Value("3"), (long?)Value("8"));
+                        OnOptionQuote?.Invoke(contract, new OptionStreamUpdate(Value("2"), Value("3"), (long?)Value("8"),
+                            Value("10"), Value("28"), Value("29"), Value("30"), Value("31")));
                     }
                 }
                 else if (serviceName == "LEVELONE_FUTURES")
@@ -865,3 +867,6 @@ public class SchwabStreamerClient : ICandleFeed, IAsyncDisposable
         _receiveLoopCts?.Dispose();
     }
 }
+
+// What one LEVELONE_OPTIONS message changed in a contract; null = not in the message.
+public sealed record OptionStreamUpdate(decimal? Bid, decimal? Ask, long? Volume, decimal? Iv, decimal? Delta, decimal? Gamma, decimal? Theta, decimal? Vega);

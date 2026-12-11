@@ -6,21 +6,34 @@ using OptionsTrader.Infrastructure.Schwab;
 
 namespace OptionsTrader.WinForms;
 
-// The live options chain under the Block Mov charts, with its practice trades beside it: one tab per ETF, "Apagado" first so nothing is subscribed until
-// asked. Calls on the left, Puts on the right, the strikes around the price. The first values come from the chain request; from then on the
-// streamer pushes every change (LEVELONE_OPTIONS). Only one chain at a time: leaving a tab drops its contracts, except those of an open
-// trade. A click on an Ask opens a practice (memory only, nothing is sent to the broker; each Close adds its line to the statistics CSV).
-// Hub instance only.
+// The live options chain under the Block Mov charts, with its practice trades beside it. While the window is open the four ETFs stay
+// subscribed (the strikes around each price, plus the contracts of open trades): the first values come from the chain request, from then on the
+// streamer pushes every change (LEVELONE_OPTIONS), and during the session a picture of all of them is saved every 4 s to the Block Mov CSVs.
+// The tabs only choose which one is looked at ("Apagado" folds the area). Calls on the left, Puts on the right. A click on an Ask opens a
+// practice (memory only, nothing is sent to the broker; each Close adds its line to the statistics CSV). Hub instance only.
 internal sealed class EtfOptionsChainPanel : UserControl
 {
     private static readonly string[] Etfs = { "SPY", "QQQ", "IWM", "DIA" };
     private const int StrikesPerSide = 5;
     private const int FetchStrikes = 40; // asked to the chain, so the window can follow the price without asking again
     private const int TabsHeight = 28, OpenHeight = 330;
+    private const string CsvFolder = @"C:\OptionsData\Trades\BlockMov"; // apart from the polling's CSVs, same format
+    private static readonly TimeSpan RecordEvery = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan RecordFrom = new(9, 30, 0), RecordTo = new(16, 15, 0); // Eastern
 
     private const int CallAskColumn = 2, PutAskColumn = 5;
 
-    private sealed class Quote { public decimal? Bid, Ask; public long? Volume; }
+    private sealed class Quote { public decimal? Bid, Ask, Iv, Delta, Gamma, Theta, Vega; public long? Volume; }
+
+    private sealed class Chain
+    {
+        public required string Symbol { get; init; }
+        public required DateOnly Expiration { get; init; }
+        public required List<decimal> Strikes { get; init; } // every strike of the expiration, ascending
+        public List<decimal> Shown { get; set; } = new();    // those subscribed, highest first
+        public decimal Spot;
+        public CsvLogger? Csv;
+    }
 
     private sealed class Practice
     {
@@ -56,13 +69,12 @@ internal sealed class EtfOptionsChainPanel : UserControl
     private readonly ConcurrentDictionary<string, Quote> _quotes = new(); // by contract symbol; written by the streamer's thread
     private readonly SemaphoreSlim _subscribing = new(1, 1);              // one subscribe / unsubscribe at a time
 
+    private readonly Dictionary<string, Chain> _chains = new();
     private string? _symbol;                       // the ETF on screen; null = off
-    private List<decimal> _strikes = new();        // every strike of the expiration, ascending
-    private List<decimal> _shown = new();          // those in the grid, highest first
+    private List<decimal> _painted = new();        // the strikes of the grid's rows
     private HashSet<string> _subscribed = new();
-    private DateOnly _expiration;
-    private decimal _spot;
-    private DateTime _lastData;
+    private DateTime _lastData, _lastRecord, _lastLoadTry;
+    private string _loadError = string.Empty;
 
     public int OpenTrades => _practices.Count(p => !p.Closed);
 
@@ -87,7 +99,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
         split.Controls.Add(_trades, 1, 0);
         _body.Controls.Add(split);
         _body.Controls.Add(_status);
-        _tabs.SelectedIndexChanged += async (s, e) => await ShowAsync(_tabs.SelectedTab?.Tag as string);
+        _tabs.SelectedIndexChanged += (s, e) => Show(_tabs.SelectedTab?.Tag as string);
         _timer.Tick += async (s, e) => await RefreshAsync();
         _timer.Start();
         Controls.Add(_tabs);
@@ -109,6 +121,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
             _subscribed = new HashSet<string>();
             if (left.Count > 0) _ = DropAsync(left);
             _timer.Dispose();
+            foreach (var chain in _chains.Values) chain.Csv?.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -118,14 +131,19 @@ internal sealed class EtfOptionsChainPanel : UserControl
         try { await _streamer!.UnsubscribeLevelOneOptions(contracts); } catch { /* the connection is gone, nothing to drop */ }
     }
 
-    private void OnOptionQuote(string contract, decimal? bid, decimal? ask, long? volume)
+    private void OnOptionQuote(string contract, OptionStreamUpdate u)
     {
         var quote = _quotes.GetOrAdd(contract, _ => new Quote());
         lock (quote) // updates are deltas: only what came is replaced
         {
-            if (bid != null) quote.Bid = bid;
-            if (ask != null) quote.Ask = ask;
-            if (volume != null) quote.Volume = volume;
+            quote.Bid = u.Bid ?? quote.Bid;
+            quote.Ask = u.Ask ?? quote.Ask;
+            quote.Volume = u.Volume ?? quote.Volume;
+            quote.Iv = u.Iv ?? quote.Iv;
+            quote.Delta = u.Delta ?? quote.Delta;
+            quote.Gamma = u.Gamma ?? quote.Gamma;
+            quote.Theta = u.Theta ?? quote.Theta;
+            quote.Vega = u.Vega ?? quote.Vega;
         }
         _lastData = DateTime.Now;
     }
@@ -135,7 +153,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
         if (price > 0) _prices[symbol] = price;
     }
 
-    private async Task ShowAsync(string? symbol)
+    private void Show(string? symbol)
     {
         // the area opens under the tab strip (and the window grows) while an ETF is selected or there are trades to look at
         var open = symbol != null || _practices.Count > 0;
@@ -147,58 +165,70 @@ internal sealed class EtfOptionsChainPanel : UserControl
             if (form.WindowState == FormWindowState.Normal) form.Height += grow;
         }
         if (open) _tabs.SelectedTab!.Controls.Add(_body);
-
-        await _subscribing.WaitAsync();
-        try
-        {
-            if (IsDisposed || (_tabs.SelectedTab?.Tag as string) != symbol) return; // another tab was clicked meanwhile
-            _symbol = null;
-            _grid.Rows.Clear();
-            _shown = new List<decimal>();
-            await SubscribeAsync(); // drops the chain left behind; the contracts of open trades stay
-            if (symbol == null) { _status.Text = "Cadena apagada · los trades abiertos siguen en vivo"; return; }
-            if (_streamer == null) { _status.Text = "La cadena en vivo solo corre en la instancia que tiene la conexión con Schwab (hub)."; return; }
-
-            _status.Text = $"Pidiendo la cadena de {symbol}…";
-            var all = (await _chain(symbol)).ToList();
-            if (IsDisposed) return;
-            if (all.Count == 0) { _status.Text = $"La cadena de {symbol} llegó vacía."; return; }
-            _expiration = all.Min(q => q.ExpirationDate); // today's when there is one, else the next
-            var nearest = all.Where(q => q.ExpirationDate == _expiration).ToList();
-            _strikes = nearest.Select(q => q.StrikePrice).Distinct().OrderBy(k => k).ToList();
-            _symbol = symbol;
-            _spot = nearest[0].SpotPrice;
-            _prices[symbol] = _spot;
-            foreach (var q in nearest)
-                _quotes[Contract(symbol, q.OptionType == OptionType.Call, q.StrikePrice)] = new Quote { Bid = q.Bid, Ask = q.Ask };
-            await FollowPriceAsync();
-            Paint();
-        }
-        catch (Exception ex) { if (!IsDisposed) _status.Text = $"Error: {ex.Message}"; }
-        finally { _subscribing.Release(); }
+        _symbol = symbol;
+        _grid.Rows.Clear();
+        _painted = new List<decimal>();
+        Paint();
     }
 
     private async Task RefreshAsync()
     {
         UpdatePractices();
-        if (_symbol == null || !_subscribing.Wait(0)) return;
+        if (_streamer == null) { if (_symbol != null) _status.Text = "La cadena en vivo solo corre en la instancia que tiene la conexión con Schwab (hub)."; return; }
+        if (!_subscribing.Wait(0)) return;
         try
         {
-            if (_prices.TryGetValue(_symbol, out var price)) _spot = price;
-            await FollowPriceAsync();
+            if (_chains.Count < Etfs.Length && DateTime.UtcNow - _lastLoadTry > TimeSpan.FromSeconds(30)) await LoadChainsAsync();
+            if (IsDisposed) return;
+            foreach (var chain in _chains.Values)
+            {
+                if (_prices.TryGetValue(chain.Symbol, out var price)) chain.Spot = price;
+                FollowPrice(chain);
+            }
+            await SubscribeAsync();
             Paint();
+            Record();
         }
-        catch (Exception ex) { _status.Text = $"Error: {ex.Message}"; }
+        catch (Exception ex) { if (!IsDisposed) _status.Text = $"Error: {ex.Message}"; }
         finally { _subscribing.Release(); }
     }
 
-    // Brings the subscription to what is needed now: the strikes on screen plus the contracts of the open trades.
+    // The chain of each ETF not loaded yet; one that fails is tried again later without holding back the others.
+    private async Task LoadChainsAsync()
+    {
+        _lastLoadTry = DateTime.UtcNow;
+        foreach (var symbol in Etfs.Where(s => !_chains.ContainsKey(s)))
+        {
+            try
+            {
+                var all = (await _chain(symbol)).ToList();
+                if (IsDisposed) return;
+                if (all.Count == 0) { _loadError = $"La cadena de {symbol} llegó vacía."; continue; }
+                var expiration = all.Min(q => q.ExpirationDate); // today's when there is one, else the next
+                var nearest = all.Where(q => q.ExpirationDate == expiration).ToList();
+                var chain = new Chain
+                {
+                    Symbol = symbol, Expiration = expiration, Spot = nearest[0].SpotPrice,
+                    Strikes = nearest.Select(q => q.StrikePrice).Distinct().OrderBy(k => k).ToList()
+                };
+                foreach (var q in nearest)
+                    _quotes[Contract(chain, q.OptionType == OptionType.Call, q.StrikePrice)] = new Quote
+                    {
+                        Bid = q.Bid, Ask = q.Ask, Iv = q.ImpliedVolatility, Delta = q.Delta, Gamma = q.Gamma, Theta = q.Theta, Vega = q.Vega
+                    };
+                _chains[symbol] = chain;
+            }
+            catch (Exception ex) { _loadError = $"{symbol}: {ex.Message}"; }
+        }
+    }
+
+    // Brings the subscription to what is needed now: the strikes around each price plus the contracts of the open trades.
     private async Task SubscribeAsync()
     {
         if (_streamer == null) return;
         var wanted = _practices.Where(p => !p.Closed).Select(p => p.Contract).ToHashSet();
-        if (_symbol != null)
-            foreach (var k in _shown) { wanted.Add(Contract(_symbol, true, k)); wanted.Add(Contract(_symbol, false, k)); }
+        foreach (var chain in _chains.Values)
+            foreach (var k in chain.Shown) { wanted.Add(Contract(chain, true, k)); wanted.Add(Contract(chain, false, k)); }
         var drop = _subscribed.Except(wanted).ToList();
         var add = wanted.Except(_subscribed).ToList();
         if (drop.Count > 0) await _streamer.UnsubscribeLevelOneOptions(drop);
@@ -208,40 +238,90 @@ internal sealed class EtfOptionsChainPanel : UserControl
 
     // The strikes around the price: when it moves, the new ones are subscribed and those left behind are dropped. It waits until the price is
     // more than one strike from the middle, so a price sitting between two does not subscribe back and forth.
-    private async Task FollowPriceAsync()
+    private static void FollowPrice(Chain chain)
     {
-        var above = _strikes.FindIndex(k => k >= _spot);
-        if (above < 0) above = _strikes.Count;
-        if (_shown.Count > 0 && _shown.Count(k => k >= _spot) is var up && Math.Abs(up - (_shown.Count - up)) <= 2) return;
+        var shown = chain.Shown;
+        if (shown.Count > 0 && shown.Count(k => k >= chain.Spot) is var up && Math.Abs(up - (shown.Count - up)) <= 2) return;
+        var above = chain.Strikes.FindIndex(k => k >= chain.Spot);
+        if (above < 0) above = chain.Strikes.Count;
         var from = Math.Max(0, above - StrikesPerSide);
-        var shown = _strikes.Skip(from).Take(above + StrikesPerSide - from).OrderByDescending(k => k).ToList();
-        if (shown.SequenceEqual(_shown)) return;
+        chain.Shown = chain.Strikes.Skip(from).Take(above + StrikesPerSide - from).OrderByDescending(k => k).ToList();
+    }
 
-        _shown = shown;
-        await SubscribeAsync();
-        _grid.Rows.Clear();
-        foreach (var _ in shown) _grid.Rows.Add();
-        _grid.ClearSelection();
+    // A row per contract on the strikes of each ETF, every few seconds of the session, in the polling's CSV format.
+    private void Record()
+    {
+        if (DateTime.UtcNow - _lastRecord < RecordEvery) return;
+        var eastern = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTime.UtcNow, "Eastern Standard Time");
+        if (eastern.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || eastern.TimeOfDay < RecordFrom || eastern.TimeOfDay > RecordTo) return;
+        if (DateTime.Now - _lastData > TimeSpan.FromMinutes(2)) return; // nothing coming from the stream (holiday, disconnected): no stale rows
+        _lastRecord = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        foreach (var chain in _chains.Values)
+        {
+            var rows = new List<OptionQuoteDto>();
+            foreach (var strike in chain.Shown)
+                foreach (var call in new[] { true, false })
+                {
+                    if (!_quotes.TryGetValue(Contract(chain, call, strike), out var q)) continue;
+                    lock (q)
+                    {
+                        if (q.Bid is not { } bid || q.Ask is not { } ask) continue;
+                        var intrinsic = call ? chain.Spot - strike : strike - chain.Spot; // signed, as Schwab sends it
+                        rows.Add(new OptionQuoteDto
+                        {
+                            Symbol = chain.Symbol, OptionType = call ? OptionType.Call : OptionType.Put, SpotPrice = chain.Spot, StrikePrice = strike,
+                            Bid = bid, Ask = ask, ExpirationDate = chain.Expiration,
+                            IntrinsicValue = Math.Round(intrinsic, 2), ExtrinsicValue = Math.Round((bid + ask) / 2m - intrinsic, 2),
+                            Delta = q.Delta ?? 0m, Gamma = q.Gamma ?? 0m, Theta = q.Theta ?? 0m, Vega = q.Vega ?? 0m, ImpliedVolatility = q.Iv ?? 0m
+                        });
+                    }
+                }
+            try
+            {
+                if (chain.Csv == null)
+                {
+                    var logger = new CsvLogger(CsvFolder);
+                    logger.Open(chain.Symbol, today, chain.Expiration);
+                    chain.Csv = logger;
+                }
+                chain.Csv.AppendRows(rows);
+            }
+            catch (IOException) { /* the file is held by someone else: this picture is skipped */ }
+        }
     }
 
     private void Paint()
     {
-        if (_symbol == null || _grid.Rows.Count != _shown.Count) return;
-        var inv = CultureInfo.InvariantCulture;
-        var atm = _shown.OrderBy(k => Math.Abs(k - _spot)).FirstOrDefault();
-        for (var i = 0; i < _shown.Count; i++)
+        if (_symbol == null) return;
+        if (!_chains.TryGetValue(_symbol, out var chain))
         {
-            var strike = _shown[i];
+            _status.Text = _loadError.Length > 0 ? _loadError : $"Pidiendo la cadena de {_symbol}…";
+            return;
+        }
+        if (!chain.Shown.SequenceEqual(_painted))
+        {
+            _painted = chain.Shown;
+            _grid.Rows.Clear();
+            foreach (var _ in _painted) _grid.Rows.Add();
+            _grid.ClearSelection();
+        }
+        var inv = CultureInfo.InvariantCulture;
+        var spot = chain.Spot;
+        var atm = _painted.OrderBy(k => Math.Abs(k - spot)).FirstOrDefault();
+        for (var i = 0; i < _painted.Count; i++)
+        {
+            var strike = _painted[i];
             var row = _grid.Rows[i];
-            Fill(row, 0, Contract(_symbol, true, strike), volumeFirst: true);
-            Fill(row, 4, Contract(_symbol, false, strike), volumeFirst: false);
+            Fill(row, 0, Contract(chain, true, strike), volumeFirst: true);
+            Fill(row, 4, Contract(chain, false, strike), volumeFirst: false);
             row.Cells[3].Value = strike.ToString("0.##", inv);
             row.Cells[3].Style.BackColor = strike == atm ? Color.Gold : Color.Gainsboro;
-            var callItm = strike < _spot;
-            for (var c = 0; c < 3; c++) row.Cells[c].Style.BackColor = callItm ? Color.FromArgb(232, 245, 233) : Color.White;
-            for (var c = 4; c < 7; c++) row.Cells[c].Style.BackColor = callItm ? Color.White : Color.FromArgb(253, 236, 234);
+            var callItm = strike < spot;
+            for (var col = 0; col < 3; col++) row.Cells[col].Style.BackColor = callItm ? Color.FromArgb(232, 245, 233) : Color.White;
+            for (var col = 4; col < 7; col++) row.Cells[col].Style.BackColor = callItm ? Color.White : Color.FromArgb(253, 236, 234);
         }
-        _status.Text = $"{_symbol}  {_spot.ToString("0.00", inv)}   ·   vence {_expiration:MM/dd}   ·   " +
+        _status.Text = $"{_symbol}  {spot.ToString("0.00", inv)}   ·   vence {chain.Expiration:MM/dd}   ·   " +
                        (_lastData == default ? "esperando el stream…" : $"último dato {_lastData:HH:mm:ss}");
     }
 
@@ -262,8 +342,8 @@ internal sealed class EtfOptionsChainPanel : UserControl
     }
 
     // Schwab's option symbol: root padded to 6, expiration yyMMdd, C / P, strike x 1000 in 8 digits ("IWM   261211C00268000").
-    private string Contract(string symbol, bool call, decimal strike) =>
-        $"{symbol,-6}{_expiration:yyMMdd}{(call ? 'C' : 'P')}{(long)(strike * 1000):00000000}";
+    private static string Contract(Chain chain, bool call, decimal strike) =>
+        $"{chain.Symbol,-6}{chain.Expiration:yyMMdd}{(call ? 'C' : 'P')}{(long)(strike * 1000):00000000}";
 
     private void BuildGrid()
     {
@@ -300,16 +380,16 @@ internal sealed class EtfOptionsChainPanel : UserControl
 
     private async Task OpenPracticeAsync(int rowIndex, bool call)
     {
-        if (_symbol == null || rowIndex >= _shown.Count) return;
-        var strike = _shown[rowIndex];
-        var contract = Contract(_symbol, call, strike);
+        if (_symbol == null || !_chains.TryGetValue(_symbol, out var chain) || rowIndex >= _painted.Count) return;
+        var strike = _painted[rowIndex];
+        var contract = Contract(chain, call, strike);
         decimal ask = 0m, bid = 0m;
         if (_quotes.TryGetValue(contract, out var q)) lock (q) { ask = q.Ask ?? 0m; bid = q.Bid ?? 0m; }
         if (ask <= 0m) { _status.Text = "Ese contrato no tiene Ask ahora."; return; }
 
-        var spot = _spot;
+        var spot = chain.Spot;
         var itm = call ? strike < spot : strike > spot;
-        var level = _strikes.Count(k => (call ? k < spot : k > spot) == itm && Math.Abs(k - spot) <= Math.Abs(strike - spot));
+        var level = chain.Strikes.Count(k => (call ? k < spot : k > spot) == itm && Math.Abs(k - spot) <= Math.Abs(strike - spot));
         var practice = new Practice
         {
             Symbol = _symbol, Call = call, Strike = strike, Contract = contract, Ask = ask, Bid = bid,
