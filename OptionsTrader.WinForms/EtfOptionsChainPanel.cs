@@ -53,6 +53,8 @@ internal sealed class EtfOptionsChainPanel : UserControl
         public required int Number { get; init; }
         public DateTime OpenedUtc { get; } = DateTime.UtcNow;
         public decimal? Bid, MinPct, MaxPct, StopLossPct;
+        public decimal EntryBid;          // the Bid at the Open
+        public decimal? TargetPct, TBid;  // Target % of Settings and the Bid that closes it; null once deleted
         public bool Closed;
         public string Type => Call ? "CALL" : "PUT";
         public decimal? Pct => Bid is { } b && Ask > 0m ? (b - Ask) / Ask * 100m : null;
@@ -481,22 +483,36 @@ internal sealed class EtfOptionsChainPanel : UserControl
         var practice = new Practice
         {
             Symbol = _symbol, Call = call, Strike = strike, Contract = contract, Ask = ask, Bid = bid,
-            Contracts = int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0,
-            Level = level, Itm = itm, EntrySpot = spot, Number = ++_practiceNumber
+            Contracts = int.TryParse(Form1.GetContractsValue(ask), out var n) && n > 0 ? n : 1, // a practice is at least 1 contract
+            Level = level, Itm = itm, EntrySpot = spot, Number = ++_practiceNumber, EntryBid = bid
         };
+        if (decimal.TryParse(TargetSettingsStore.Load(), out var targetPct) && targetPct > 0m)
+        {
+            practice.TargetPct = targetPct;
+            practice.TBid = Math.Round(ask * (1 + targetPct / 100m) + Form1.TargetCommissionPerContract, 2); // as a Demo trade's T_Bid
+        }
         _practices.Add(practice);
 
-        _trades.Rows.Insert(0, 1); // newest on top
-        var row = _trades.Rows[0];
+        var slot = 0;
+        while (slot < _trades.Rows.Count && _trades.Rows[slot].Tag != null) slot++;
+        if (slot == _trades.Rows.Count) _trades.Rows.Add();
+        var row = _trades.Rows[slot];
         row.Tag = practice;
+        var inv = CultureInfo.InvariantCulture;
         row.Cells["time"].Value = DateTime.Now.ToString("HH:mm:ss");
         row.Cells["symbol"].Value = practice.Symbol;
         row.Cells["type"].Value = practice.Type;
-        row.Cells["type"].Style.ForeColor = call ? Color.Green : Color.Red;
-        row.Cells["strike"].Value = strike.ToString("0.##", CultureInfo.InvariantCulture);
-        row.Cells["ask"].Value = ask.ToString("0.00", CultureInfo.InvariantCulture);
+        row.Cells["strike"].Value = strike.ToString("0.##", inv);
+        row.Cells["bid"].Value = practice.EntryBid.ToString("F2", inv);
+        row.Cells["ask"].Value = ask.ToString("F2", inv);
         row.Cells["conts"].Value = practice.Contracts;
+        row.Cells["entry"].Value = ask.ToString("F2", inv);
+        row.Cells["tbid"].Value = practice.TBid?.ToString("F2", inv) ?? "";
+        row.Cells["target"].Value = practice.TargetPct?.ToString("F0", inv) ?? "";
+        row.Cells["otm"].Value = itm ? "ITM" : "OTM";
+        row.Cells["mode"].Value = "Practice";
         row.Cells["close"].Value = "Close";
+        row.Cells["stop"].ReadOnly = false;
         PaintPractice(row, practice);
         await MarkAsync(practice, spot, isClose: false);
     }
@@ -511,36 +527,44 @@ internal sealed class EtfOptionsChainPanel : UserControl
             if (pct < 0m && (p.MinPct == null || pct < p.MinPct)) p.MinPct = pct;
             if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
             PaintPractice(row, p);
-            if (p.StopLossPct is { } stop && pct <= -stop) _ = ClosePracticeAsync(row, p, stopped: true);
+            if (p.StopLossPct is { } stop && pct <= -stop) _ = ClosePracticeAsync(row, p);
+            else if (p.TBid is { } target && p.Bid >= target)
+            {
+                p.Bid = target; // the target is a limit: it closes at T_Bid, as a Demo trade
+                _ = ClosePracticeAsync(row, p);
+            }
         }
     }
 
+    // Same values, formats and colors as the practice rows of the Charts tab's trades grid.
     private static void PaintPractice(DataGridViewRow row, Practice p)
     {
         var inv = CultureInfo.InvariantCulture;
-        string Percent(decimal? v) => v?.ToString("+0.0;-0.0;0.0", inv) ?? "";
-        row.Cells["bid"].Value = p.Bid?.ToString("0.00", inv) ?? "";
-        if (p.Bid is { } bid)
+        var bid = p.Bid ?? p.EntryBid;
+        row.Cells["cbid"].Value = bid.ToString("F2", inv);
+        row.Cells["pnl"].Value = ((bid - p.Ask) * p.Contracts * 100m).ToString("F2", inv);
+        row.Cells["pct"].Value = p.Pct?.ToString("F1", inv) ?? "";
+        row.Cells["min"].Value = p.MinPct?.ToString("F1", inv) ?? "";
+        row.Cells["max"].Value = p.MaxPct?.ToString("F1", inv) ?? "";
+
+        var bold = new Font(row.DataGridView!.Font, FontStyle.Bold);
+        void Color_(string column, Color color, bool strong = false)
         {
-            // same as the other pretend trades: (Bid - Ask) x contracts x 100 - commission
-            var money = (bid - p.Ask) * p.Contracts * 100m - Math.Round(Form1.BrokerCommissionPerContract * p.Contracts, 2);
-            row.Cells["pnl"].Value = money.ToString("+0.00;-0.00;0.00", inv);
-            row.Cells["pnl"].Style.ForeColor = money >= 0m ? Color.Green : Color.Red;
+            row.Cells[column].Style.ForeColor = color;
+            if (strong) row.Cells[column].Style.Font = bold;
         }
-        row.Cells["pct"].Value = Percent(p.Pct);
-        row.Cells["pct"].Style.ForeColor = p.Pct >= 0m ? Color.DarkGreen : Color.Red;
-        row.Cells["pct"].Style.Font = new Font(row.DataGridView!.Font, FontStyle.Bold);
-        row.Cells["min"].Value = Percent(p.MinPct);
-        row.Cells["max"].Value = Percent(p.MaxPct);
-        // the same colors as the values of a Demo trade
-        row.Cells["ask"].Style.ForeColor = Color.DodgerBlue; // the entry price
-        row.Cells["bid"].Style.ForeColor = Color.Orange;     // the current Bid
-        row.Cells["bid"].Style.Font = row.Cells["pct"].Style.Font;
-        row.Cells["min"].Style.ForeColor = Color.Red;
-        row.Cells["max"].Style.ForeColor = Color.Green;
+        bool Negative(string column) => row.Cells[column].Value?.ToString()?.StartsWith('-') == true;
+        Color_("type", p.Call ? Color.Green : Color.Red);
+        Color_("entry", Color.DodgerBlue);
+        Color_("cbid", Color.Orange, strong: true);
+        Color_("pnl", Negative("pnl") ? Color.Red : Color.Green);
+        Color_("pct", Negative("pct") ? Color.Red : Color.DarkGreen, strong: true);
+        Color_("min", Color.Red);
+        Color_("max", Color.Green);
+        Color_("mode", Color.DodgerBlue);
     }
 
-    private async Task ClosePracticeAsync(DataGridViewRow row, Practice p, bool stopped = false)
+    private async Task ClosePracticeAsync(DataGridViewRow row, Practice p)
     {
         if (p.Closed || p.Pct is not { } pct) return;
         p.Closed = true;
@@ -548,9 +572,10 @@ internal sealed class EtfOptionsChainPanel : UserControl
         var eastern = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(p.OpenedUtc, "Eastern Standard Time");
         TradeStatsCsv.Append("Practice", p.Symbol, p.Type, p.Level, p.Itm, pct, p.EntrySpot, spot, eastern, DateTime.UtcNow - p.OpenedUtc);
         PaintPractice(row, p);
-        row.Cells["close"].Value = stopped ? "Stop" : "Closed";
+        row.Cells["close"].Value = "Closed";
+        row.Cells["exit"].Value = DateTime.Now.ToString("HH:mm:ss");
         row.Cells["stop"].ReadOnly = true;
-        row.DefaultCellStyle.BackColor = Color.Gainsboro;
+        row.DefaultCellStyle.ForeColor = Color.Gray;
         await MarkAsync(p, spot, isClose: true);
         if (!_subscribing.Wait(0)) return; // someone else is subscribing: the contract is dropped on its next pass
         try { await SubscribeAsync(); }
@@ -564,49 +589,66 @@ internal sealed class EtfOptionsChainPanel : UserControl
         catch { /* the trade goes on without the rayita */ }
     }
 
+    // The columns of the Charts tab's trades grid (same order, headers and widths), plus Sym: here the trades of the four ETFs mix.
     private void BuildTradesGrid()
     {
         _trades.Dock = DockStyle.Fill;
         _trades.AllowUserToAddRows = false;
+        _trades.AllowUserToDeleteRows = false;
         _trades.AllowUserToResizeRows = false;
         _trades.RowHeadersVisible = false;
-        _trades.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _trades.Font = new Font("Segoe UI", 8F);
         _trades.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         _trades.ColumnHeadersHeight = 24;
-        _trades.RowTemplate.Height = 23;
-        _trades.BackgroundColor = SystemColors.Control;
+        _trades.RowTemplate.Height = 22;
         _trades.EditMode = DataGridViewEditMode.EditOnEnter;
-        _trades.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        _trades.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        void Column(string name, string header, float weight, DataGridViewColumn? column = null)
+        void Column(string name, string header, int width, DataGridViewColumn? column = null)
         {
             column ??= new DataGridViewTextBoxColumn { ReadOnly = true };
             column.Name = name;
             column.HeaderText = header;
-            column.FillWeight = weight;
+            column.Width = width;
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
             _trades.Columns.Add(column);
         }
-        Column("time", "Time", 62);
         Column("symbol", "Sym", 40);
-        Column("type", "Type", 40);
-        Column("strike", "Strike", 48);
-        Column("ask", "Ask", 40);
-        Column("bid", "Bid", 40);
-        Column("conts", "Conts", 40);
-        Column("pnl", "PnL $", 58);
-        Column("pct", "PnL%", 46);
-        Column("min", "Min", 42);
-        Column("max", "Max", 42);
-        Column("stop", "Stop%", 46, new DataGridViewTextBoxColumn());
-        Column("close", "", 52, new DataGridViewButtonColumn());
-        _trades.Columns["stop"]!.DefaultCellStyle.BackColor = Color.LightYellow;
+        Column("time", "Time", 60);
+        Column("type", "Type", 36);
+        Column("strike", "Strike", 65);
+        Column("bid", "Bid", 46);
+        Column("ask", "Ask", 46);
+        Column("conts", "Conts", 36);
+        Column("entry", "Entry", 65);
+        Column("cbid", "C_Bid", 40);
+        Column("tbid", "T_Bid", 40);
+        Column("pnl", "PnL", 55);
+        Column("pct", "PnL_Percent", 70);
+        Column("target", "PnL_Target", 65);
+        Column("exit", "ExitTime", 60);
+        Column("close", "Close", 55, new DataGridViewButtonColumn());
+        Column("min", "Min PnL%", 36);
+        Column("max", "Max PnL%", 36);
+        Column("otm", "OTM/ITM", 55);
+        Column("mode", "Demo/Real", 78);
+        Column("stop", "StopLoss%", 68, new DataGridViewTextBoxColumn());
+        for (var i = 0; i < 8; i++) _trades.Rows[_trades.Rows.Add()].Cells["stop"].ReadOnly = true; // blank rows, as the Charts tab's grid
 
         _trades.CellContentClick += async (s, e) =>
         {
             if (e.RowIndex < 0 || _trades.Columns[e.ColumnIndex].Name != "close") return;
             var row = _trades.Rows[e.RowIndex];
             if (row.Tag is Practice p) await ClosePracticeAsync(row, p);
+        };
+        // Delete on the T_Bid / PnL_Target cell of an open trade removes its target.
+        _trades.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode != Keys.Delete || _trades.CurrentCell is not { } cell) return;
+            var name = _trades.Columns[cell.ColumnIndex].Name;
+            var row = _trades.Rows[cell.RowIndex];
+            if (name is not ("tbid" or "target") || row.Tag is not Practice { Closed: false } p) return;
+            p.TBid = p.TargetPct = null;
+            row.Cells["tbid"].Value = row.Cells["target"].Value = "";
+            e.Handled = true;
         };
         // the stop is typed as a positive percentage (35 = close at -35%); empty = none
         _trades.CellEndEdit += (s, e) =>

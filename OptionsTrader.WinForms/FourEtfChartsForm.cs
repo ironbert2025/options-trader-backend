@@ -16,7 +16,7 @@ public class FourEtfChartsForm : Form
     public FourEtfChartsForm(SchwabStreamerClient historyClient, ICandleFeed liveFeed, Func<string, Task<IEnumerable<OptionQuoteDto>>> chain)
     {
         Text          = "15m Charts — SPX / SPY / QQQ / IWM / DIA";
-        Width         = 1300; // the same room per chart as when there were four
+        Width         = Math.Min(1460, Screen.PrimaryScreen?.WorkingArea.Width ?? 1460); // room for the chain grid plus the whole trades grid
         Height        = 390;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor     = SystemColors.Control;
