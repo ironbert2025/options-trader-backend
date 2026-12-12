@@ -6046,7 +6046,7 @@ public partial class Form1 : Form
     private static string FormatStrike(decimal value) =>
         value % 1 == 0 ? value.ToString("F0") : value.ToString("F2");
 
-    private static string FormatSprd(decimal value)
+    internal static string FormatSprd(decimal value)
     {
         // Round to 2 decimals first to avoid floating point issues (e.g. 0.36-0.35 = 0.009999...)
         var rounded = Math.Round(value, 2);
