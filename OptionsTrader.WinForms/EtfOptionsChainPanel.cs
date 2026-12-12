@@ -102,8 +102,8 @@ internal sealed class EtfOptionsChainPanel : UserControl
         BuildGrid();
         BuildTradesGrid();
         var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 326f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         split.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         split.Controls.Add(_grid, 0, 0);
         split.Controls.Add(_trades, 1, 0);
@@ -445,16 +445,15 @@ internal sealed class EtfOptionsChainPanel : UserControl
         _grid.Font = new Font("Segoe UI", 8F);
         _boldFont = new Font(_grid.Font, FontStyle.Bold);
         _wideFont = new Font(_grid.Font.FontFamily, _grid.Font.Size + 2, FontStyle.Bold);
-        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         _grid.ColumnHeadersHeight = 24;
         _grid.RowTemplate.Height = 22;
         _grid.RowTemplate.MinimumHeight = 4;
         _grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        _grid.Columns.Add(new DataGridViewButtonColumn { HeaderText = "Strike", FillWeight = 56, SortMode = DataGridViewColumnSortMode.NotSortable });
-        foreach (var (header, weight) in new[] { ("Bid", 44), ("Ask", 44), ("Sprd", 38), ("Conts", 42), ("Level", 40), ("Range", 78) })
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = header, FillWeight = weight, SortMode = DataGridViewColumnSortMode.NotSortable });
+        _grid.Columns.Add(new DataGridViewButtonColumn { HeaderText = "Strike", Width = 46, SortMode = DataGridViewColumnSortMode.NotSortable });
+        foreach (var (header, width) in new[] { ("Bid", 38), ("Ask", 38), ("Sprd", 34), ("Conts", 40), ("Level", 38), ("Range", 70) }) // the widths of the Charts tab's grid
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = header, Width = width, SortMode = DataGridViewColumnSortMode.NotSortable });
         _grid.SelectionChanged += (s, e) => { if (_grid.SelectedCells.Count > 0) _grid.ClearSelection(); };
         _grid.CellPainting += PaintStrikeButton;
         _grid.CellClick += async (s, e) =>
