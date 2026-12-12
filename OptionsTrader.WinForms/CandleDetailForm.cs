@@ -548,6 +548,15 @@ internal sealed class CandleDetailForm : Form
     private Form? _dockParent;
     private Func<int>? _dockTopAlign;
     private Point? _lastDocked;
+    private Func<Point>? _dockOver; // screen point of the window's top-left when it goes OVER the parent instead of beside it
+
+    // The window goes on top of the parent, its top-left at overScreenPoint() (the Charts tab: panel 1, just below its trend words);
+    // as with DockToRightOf it follows the parent while it stays where it was put.
+    public void DockOver(Form parent, Func<Point> overScreenPoint)
+    {
+        _dockOver = overScreenPoint;
+        DockToRightOf(parent, () => overScreenPoint().Y);
+    }
 
     // First docking, before the window is shown: top aligned with topAlignScreenY() (the chart panel on screen),
     // and from then on it follows the parent while it stays where it was put.
@@ -574,7 +583,9 @@ internal sealed class CandleDetailForm : Form
         if (_dockParent == null || _dockParent.IsDisposed || _dockParent.WindowState == FormWindowState.Minimized) return;
         var area = Screen.FromControl(_dockParent).WorkingArea;
         var topY = _dockTopAlign?.Invoke() ?? _dockParent.Top;
-        var target = WindowDocking.ComputeDockedLocation(_dockParent.Bounds, Size, area, topY);
+        var target = _dockOver is { } over
+            ? new Point(Math.Max(area.Left, over().X), Math.Max(area.Top, over().Y))
+            : WindowDocking.ComputeDockedLocation(_dockParent.Bounds, Size, area, topY);
         Location = target;
         _lastDocked = target;
     }

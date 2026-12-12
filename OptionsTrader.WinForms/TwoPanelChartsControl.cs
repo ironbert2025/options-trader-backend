@@ -2431,7 +2431,7 @@ public class TwoPanelChartsControl : UserControl
                     rthPanel.OnEntrySpotMarked += onMark; // a trade opened/closed while the window is open gets its rayita too
                     window.FormClosed += (s2, e2) => { rthPanel.OnMinuteCandlesChanged -= minutesChanged; rthPanel.OnEntrySpotMarked -= onMark; };
                     if (FindForm() is { } owner)
-                        window.DockToRightOf(owner, () => rthPanel.PointToScreen(Point.Empty).Y); // to the right of the main window, level with panel 2
+                        window.DockOver(owner, () => hourlyPanel.PointToScreen(new Point(0, ChartPanel.HeaderRowHeight))); // over panel 1, its Alcista / Bajista words stay visible
                     window.Show(FindForm());
                 }
                 candleDetail.DockIfStillDocked();

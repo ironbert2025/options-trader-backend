@@ -683,7 +683,7 @@ public class ChartPanel : Panel
         _trendHost.Controls.Add(_trendDashLabel);
         _trendHost.Controls.Add(_trendShortLabel);
 
-        var headerRow = new Panel { Dock = DockStyle.Top, Height = 22, BackColor = Color.FromArgb(19, 23, 34) };
+        var headerRow = new Panel { Dock = DockStyle.Top, Height = HeaderRowHeight, BackColor = Color.FromArgb(19, 23, 34) };
         headerRow.Controls.Add(_header);
         headerRow.Controls.Add(_trendHost);
         headerRow.Controls.Add(_targetPriceHeaderLabel);
@@ -846,6 +846,8 @@ public class ChartPanel : Panel
     // SMA20/40 (short-term) and SMA100/200 (long-term) trend, "up"/"down"/null each, reported by
     // chart.html only when the pair changes (1h panel). Consumers log TrendLogText(...).
     public event Action<string?, string?>? OnTrendStateChanged;
+
+    internal const int HeaderRowHeight = 22; // the ticker and trend words strip on top of the chart
 
     // Panel 1: direction of the latest SMA20/40 cross (null = none) + day keys of every Salto since.
     // Relayed to panel 2's "Salto en Efecto" (see TwoPanelChartsControl / SimulatorForm).
