@@ -966,8 +966,9 @@ public class TwoPanelChartsControl : UserControl
             var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
             if (quotes.Count == 0) return string.Empty;
             var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), sp, isCall: type == "CALL");
-            if (clicked == atm) return string.Empty;
-            var rows = clicked > atm
+            var rows = clicked == atm
+                ? quotes.Where(q => q.StrikePrice == clicked) // nothing between it and the ATM: its own row, so the table is never missing
+                : clicked > atm
                 ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice <= clicked)
                 : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice >= clicked);
             rows = rows.OrderByDescending(q => q.StrikePrice); // always highest strike on top, like the chart
@@ -1385,6 +1386,52 @@ public class TwoPanelChartsControl : UserControl
 
     // The 3 pictures of a practice click, same ones as the 1-minute note: the charts (panel 1 + 2), the options grid as on screen, the external screen.
     // sidePanel: drawn to the right of the options grid picture (the close of a practice).
+    // The charts and options-grid pictures of a Demo / Real trade's own note, at its Open or its Close (the external screen ones are the
+    // trade's usual OpenExt / CloseExt). Never throws.
+    internal async Task<(string? Chart, string? Grid)> CaptureTradeNoteImagesAsync(bool real, DateTime localTime, string what)
+    {
+        try
+        {
+            var eastern = TimeZoneInfo.ConvertTime(localTime, EasternZone);
+            var run = SimPriceActionMarkdownWriter.CreateTradeNoteRun(_symbol, DateOnly.FromDateTime(eastern), real);
+            _dgvOptions.Refresh();
+            await Task.Delay(PriceActionPaintDelay);
+            var (chart, grid, _) = await CapturePracticeImagesAsync(run, $"{eastern:HHmmssfff}_{what}");
+            return (chart, grid);
+        }
+        catch { return (null, null); }
+    }
+
+    // One trade of the Demo / Real note, written whole at its Close so that trades open at the same time do not interleave.
+    internal void WriteTradeNote(bool real, string type, string strike, DateOnly expiration, DateTime openedLocal, decimal ask, decimal spot,
+        string? projection, string? openChart, string? openGrid, string? openExternal, DateTime closedLocal, decimal exitBid, string closeType,
+        string? tradesTable, string? closeChart, string? closeGrid, string? closeExternal)
+    {
+        try
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var opened = TimeZoneInfo.ConvertTime(openedLocal, EasternZone);
+            var closed = TimeZoneInfo.ConvertTime(closedLocal, EasternZone);
+            var run = SimPriceActionMarkdownWriter.CreateTradeNoteRun(_symbol, DateOnly.FromDateTime(opened), real);
+            var number = SimPriceActionMarkdownWriter.NextTradeNoteNumber(run, real);
+            var exp = expiration == default ? string.Empty : $" · Exp {expiration:yyyy-MM-dd}";
+            var spotText = spot > 0m ? string.Create(inv, $" · Spot {spot:0.00}") : string.Empty;
+            SimPriceActionMarkdownWriter.AppendPractice(run,
+                string.Create(inv, $"### {_symbol} ({type} {strike}, {opened:HH:mm:ss}) — {(real ? "Real" : "Demo")} #{number}{exp}"),
+                string.Create(inv, $"**Open {opened:HH:mm:ss} ET** · Ask {ask:0.00}{spotText}"),
+                closes: false, openChart, openGrid, openExternal, projection);
+            var diff = exitBid - ask;
+            var pct = ask > 0m ? diff / ask * 100m : 0m;
+            var reason = closeType.ToUpperInvariant() switch { "STOPLOSS" => "Stop Loss — ", "PLINE" => "P-Line alcanzada — ", "TARGET" => "Target — ", "EXPIRED" => "Expirado — ", _ => string.Empty };
+            var duration = closedLocal - openedLocal;
+            SimPriceActionMarkdownWriter.AppendPractice(run, null,
+                string.Create(inv, $"**{reason}Close {closed:HH:mm:ss} ET** · Bid {exitBid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                    $"\n\nDuration: {duration:hh\\:mm\\:ss}" + (string.IsNullOrWhiteSpace(tradesTable) ? string.Empty : "\n\n" + tradesTable.Trim()),
+                closes: true, closeChart, closeGrid, closeExternal);
+        }
+        catch { /* a note must never get in the way of closing a trade */ }
+    }
+
     private async Task<(string? Chart, string? Grid, string? External)> CapturePracticeImagesAsync(SimPriceActionRun run, string baseName,
         List<List<(string Text, Color Color)>>? sidePanel = null)
     {

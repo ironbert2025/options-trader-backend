@@ -125,6 +125,41 @@ internal static class SimPriceActionMarkdownWriter
         };
     }
 
+    // Demo / Real trades opened from the Charts tab also get their own note per symbol ({date}_{PC}_{SYMBOL}_Demo.md / _Real.md), with the
+    // layout of the practice note. The _Trades / _Real_Trades diaries are not touched.
+    public static SimPriceActionRun CreateTradeNoteRun(string symbol, DateOnly day, bool real)
+    {
+        var dayStr = day.ToString("yyyy_MM_dd");
+        var kind = real ? "Real" : "Demo";
+        return new SimPriceActionRun
+        {
+            Symbol = symbol,
+            DataDate = day,
+            Started = DateTime.Now,
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_{kind}.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, $"{kind}Note", day.ToString("yyyyMMdd")),
+            HeaderLine = $"# {symbol} — {kind} — {day:yyyy-MM-dd}",
+            ReloadLabel = "Reinicio"
+        };
+    }
+
+    // The number of the next trade of such a note = its "— Demo #" / "— Real #" sections + 1.
+    public static int NextTradeNoteNumber(SimPriceActionRun run, bool real)
+    {
+        try
+        {
+            if (!File.Exists(run.MdPath)) return 1;
+            var mark = real ? "— Real #" : "— Demo #";
+            using var stream = new FileStream(run.MdPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            var count = 0;
+            for (string? line; (line = reader.ReadLine()) != null;)
+                if (line.StartsWith("### ", StringComparison.Ordinal) && line.Contains(mark, StringComparison.Ordinal)) count++;
+            return count + 1;
+        }
+        catch { return 1; }
+    }
+
     // The number of the next practice of the day = the "## Práctica" sections already in the note + 1 (survives app restarts).
     public static int NextPracticeNumber(SimPriceActionRun run)
     {

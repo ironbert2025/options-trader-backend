@@ -27,7 +27,8 @@ file record TradeRowTag(int TradeId, DateTime EntryTime, bool SuppressAutoClose 
     int? ReinforcementGroupId = null, bool IsReinforcementResult = false,
     string EntrySpotColor = "#ffffff", Guid? LocalId = null, string? EntryImagePath = null,
     string? EntryExtImagePath = null, string? ProjectionMd = null, List<PretendTrade>? RangeTrades = null,
-    bool FromChartsTab = false, decimal? StopLossPct = null, bool StopFired = false);
+    bool FromChartsTab = false, decimal? StopLossPct = null, bool StopFired = false,
+    string? NoteOpenChart = null, string? NoteOpenGrid = null);
 
 public partial class Form1 : Form
 {
@@ -4027,6 +4028,12 @@ public partial class Form1 : Form
             {
                 _chartsTabForm.RecordTradeInPriceAction(isOpen: true, entryTime);
                 if (!isSimulation) _chartsTabForm.NoteTradeForOneMinute(isOpen: true, entryTime, rowType, strike); // 1-minute note: Demo / Real only
+                // The pictures of the trade's own Demo / Real note; kept on the row until the Close writes the entry.
+                if (!isSimulation && newRow.Tag is TradeRowTag { FromChartsTab: true })
+                {
+                    var (noteChart, noteGrid) = await _chartsTabForm.CaptureTradeNoteImagesAsync(!isDemo, entryTime, "open");
+                    if (newRow.Tag is TradeRowTag current) newRow.Tag = current with { NoteOpenChart = noteChart, NoteOpenGrid = noteGrid };
+                }
             }
         }
 
@@ -5310,6 +5317,18 @@ public partial class Form1 : Form
             foreach (var ct in closingTrades.Where(x => x.IsClicked)) ct.ApplyBid(exitBid); // the clicked trade closes at this exit Bid
             var table = PretendTrades.Table(type.ToUpperInvariant(), closingTrades, oneMinutePath);
             if (table.Length > 0) noteTable = table;
+        }
+        // The trade's own Demo / Real note (same layout as the practice one), besides the diary below.
+        if (!isSimulation && tag is { FromChartsTab: true } && _chartsTabForm != null && _chartsTabForm.Symbol == symbol
+            && !(tag is { ReinforcementGroupId: not null, IsReinforcementResult: false }))
+        {
+            var real = string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Real", StringComparison.OrdinalIgnoreCase);
+            var closedLocal = DateTime.Now;
+            var (noteChart, noteGrid) = await _chartsTabForm.CaptureTradeNoteImagesAsync(real, closedLocal, "close");
+            decimal.TryParse(row.Cells["colTradeEntryPrice"].Value?.ToString(), out var noteAsk);
+            _chartsTabForm.WriteTradeNote(real, type.ToUpperInvariant(), strike, tag.ExpirationDate, tag.EntryTime, noteAsk, tag.EntrySpotPrice,
+                noteProjection, tag.NoteOpenChart, tag.NoteOpenGrid, tag.EntryExtImagePath, closedLocal, exitBid, closeType,
+                noteTable, noteChart, noteGrid, closeExtPath);
         }
         if (isSimulation)
         {
