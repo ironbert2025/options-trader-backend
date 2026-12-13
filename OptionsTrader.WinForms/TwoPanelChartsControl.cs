@@ -404,11 +404,24 @@ public class TwoPanelChartsControl : UserControl
     // Expiration of each options grid (from its latest snapshot) — the strike highlight is per expiration.
     private DateOnly? _todayExpiration, _nextExpiration;
 
-    private HashSet<(string Type, decimal Strike)> FirstItmStrikes(IEnumerable<OptionQuoteDto> allQuotes)
+    private readonly AutoItmStrikes _autoItm = new();
+
+    // The ITM strikes a grid shows: those asked with the 1st ITM buttons, plus the ones it shows by itself (see AutoItmStrikes).
+    private HashSet<(string Type, decimal Strike)> FirstItmStrikes(IReadOnlyCollection<OptionQuoteDto> allQuotes,
+        IEnumerable<OptionQuoteDto> otmCalls, IEnumerable<OptionQuoteDto> otmPuts, TickerEntry ticker)
     {
         var shown = new HashSet<(string Type, decimal Strike)>();
         foreach (var k in Form1.ItmStrikes(allQuotes, isCall: true, _itmCallCount)) shown.Add(("CALL", k));
         foreach (var k in Form1.ItmStrikes(allQuotes, isCall: false, _itmPutCount)) shown.Add(("PUT", k));
+        foreach (var (type, isCall, otm) in new[] { ("CALL", true, otmCalls), ("PUT", false, otmPuts) })
+        {
+            var side = isCall ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var expiration = allQuotes.FirstOrDefault()?.ExpirationDate;
+            foreach (var k in _autoItm.Pick($"{_symbol}|{expiration:yyyyMMdd}|{type}",
+                Form1.ItmStrikes(allQuotes, isCall, 2).ToList(), otm.Select(q => q.Ask).ToList(),
+                strike => allQuotes.FirstOrDefault(q => q.OptionType == side && q.StrikePrice == strike)?.Ask, ticker.Low, ticker.High))
+                shown.Add((type, k));
+        }
         return shown;
     }
 
@@ -3206,7 +3219,7 @@ public class TwoPanelChartsControl : UserControl
             // (which is what made the "Próxima" tab render its headers but never any rows/data).
             _dgvOptions.BeginInvoke(() =>
             {
-                _firstItmToday = FirstItmStrikes(snapshot.Value.AllQuotes);
+                _firstItmToday = FirstItmStrikes(snapshot.Value.AllQuotes, snapshot.Value.OtmCalls, snapshot.Value.OtmPuts, snapshot.Value.Ticker);
                 _todayExpiration = snapshot.Value.AllQuotes.Count > 0 ? snapshot.Value.AllQuotes[0].ExpirationDate : null;
                 var shownToday = _todayExpiration is { } todayExp
                     ? new HashSet<(string Type, decimal Strike)>(_form1.GetChartsTabHighlightedStrikes(todayExp))
@@ -3230,7 +3243,7 @@ public class TwoPanelChartsControl : UserControl
 
                 if (shouldShowNext && snapshotNext != null)
                 {
-                    _firstItmNext = FirstItmStrikes(snapshotNext.Value.AllQuotes);
+                    _firstItmNext = FirstItmStrikes(snapshotNext.Value.AllQuotes, snapshotNext.Value.OtmCalls, snapshotNext.Value.OtmPuts, snapshotNext.Value.Ticker);
                     _nextExpiration = snapshotNext.Value.AllQuotes.Count > 0 ? snapshotNext.Value.AllQuotes[0].ExpirationDate : null;
                     var shownNext = _nextExpiration is { } nextExp
                         ? new HashSet<(string Type, decimal Strike)>(_form1.GetChartsTabHighlightedStrikes(nextExp))

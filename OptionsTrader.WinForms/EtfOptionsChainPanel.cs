@@ -84,6 +84,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
     private readonly Button _btnItmPut = new() { Text = "1st ITM Put", AutoSize = true };
     private readonly Button _btnItmReset = new() { Text = "Reset", AutoSize = true };
     private Dictionary<string, (string Low, string High)> _ranges = new();
+    private readonly AutoItmStrikes _autoItm = new(); // ITM strikes shown by themselves when no OTM Ask is in range
     private HashSet<string> _subscribed = new();
     private DateTime _lastData, _lastRecord, _lastLoadTry;
     private string _loadError = string.Empty;
@@ -329,7 +330,11 @@ internal sealed class EtfOptionsChainPanel : UserControl
         foreach (var call in new[] { true, false })
         {
             var otm = chain.Shown.Where(k => call ? k > spot : k < spot).OrderBy(k => Math.Abs(k - spot)).Take(OtmRows);
-            var itm = chain.Shown.Where(k => call ? k <= spot : k >= spot).OrderBy(k => Math.Abs(k - spot)).Take(call ? _itmCalls : _itmPuts);
+            var allItm = chain.Shown.Where(k => call ? k < spot : k > spot).OrderBy(k => Math.Abs(k - spot)).ToList();
+            var range = _ranges.TryGetValue(chain.Symbol, out var r) ? r : default;
+            decimal? AskOf(decimal k) { if (!_quotes.TryGetValue(Contract(chain, call, k), out var q)) return null; lock (q) return q.Ask; }
+            var itm = allItm.Take(call ? _itmCalls : _itmPuts).Concat(_autoItm.Pick($"{chain.Symbol}|{chain.Expiration:yyyyMMdd}|{call}",
+                allItm.Take(2).ToList(), otm.Select(AskOf).OfType<decimal>().ToList(), AskOf, range.Low, range.High));
             var open = _practices.Where(p => !p.Closed && p.Symbol == chain.Symbol && p.Call == call).Select(p => p.Strike);
             if (!call) rows.Add(null);
             rows.AddRange(otm.Concat(itm).Concat(open).Distinct().OrderByDescending(k => k).Select(k => ((bool Call, decimal Strike)?)(call, k)));
