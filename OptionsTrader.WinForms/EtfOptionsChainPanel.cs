@@ -387,7 +387,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
         row.Cells[BidColumn].Value = bid?.ToString("F2", inv) ?? "";
         row.Cells[AskColumn].Value = ask?.ToString("F2", inv) ?? "";
         row.Cells[SprdColumn].Value = sprd;
-        row.Cells[ContsColumn].Value = ask is { } x ? Form1.GetContractsValue(x) : "";
+        row.Cells[ContsColumn].Value = ask is { } x ? Form1.GetContractsValue(x, BalanceMode.Demo) : ""; // only practices here: sized as Demo
         row.Cells[LevelColumn].Value = level.ToString(inv);
         row.Cells[RangeColumn].Value = range.Low == null ? "" : $"{range.Low} - {range.High}";
 
@@ -488,7 +488,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
         var practice = new Practice
         {
             Symbol = _symbol, Call = call, Strike = strike, Contract = contract, Ask = ask, Bid = bid,
-            Contracts = int.TryParse(Form1.GetContractsValue(ask), out var n) && n > 0 ? n : 1, // a practice is at least 1 contract
+            Contracts = int.TryParse(Form1.GetContractsValue(ask, BalanceMode.Demo), out var n) && n > 0 ? n : 1, // a practice is at least 1 contract
             Level = level, Itm = itm, EntrySpot = spot, Number = ++_practiceNumber, EntryBid = bid
         };
         if (decimal.TryParse(TargetSettingsStore.Load(), out var targetPct) && targetPct > 0m)

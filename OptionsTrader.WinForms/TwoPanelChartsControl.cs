@@ -874,7 +874,7 @@ public class TwoPanelChartsControl : UserControl
     // The pretend trades of a practice, created at the Open (see PretendTrades.AtOpen): contracts from the settings.
     private List<PretendTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, decimal clickedBid, DateTime entryEt)
     {
-        int ContractsFor(decimal ask) => int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0;
+        int ContractsFor(decimal ask) => int.TryParse(Form1.GetContractsValue(ask, BalanceMode.Demo), out var n) ? n : 0; // a practice is sized as Demo
         var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
         var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
         if (all == null || all.Count == 0 || spot is not { } sp)

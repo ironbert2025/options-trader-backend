@@ -201,7 +201,7 @@ public partial class Form1 : Form
         LoadTickers();
         LoadRadioSelection(grpPositionSize, PositionSizeSettingsStore.Load());
         LoadRadioSelection(grpTarget, TargetSettingsStore.Load());
-        LoadRadioSelection(grpContracts, ContractsSettingsStore.Load());
+        ShowContractsSelection();
         ApplyRadioStyle(grpCounts);
         chkSaveDumps.Checked = DumpSettingsStore.Load();
         chkShowOrderConfirmation.Checked = OrderConfirmationSettingsStore.Load();
@@ -770,8 +770,37 @@ public partial class Form1 : Form
     private void ContractsRadioButton_CheckedChanged(object? sender, EventArgs e)
     {
         ApplyRadioStyle(grpContracts);
-        if (sender is RadioButton { Checked: true } selected)
-            ContractsSettingsStore.Save(selected.Text);
+        if (_showingContracts || sender is not RadioButton { Checked: true } selected) return;
+        ContractsSettingsStore.Save(ShownContractsMode, selected.Text);
+        RefreshContractCells();
+    }
+
+    // The Contracts box holds two selections, Demo (also Simulation and Practice) and Real: it shows the one of the trade radios, and the
+    // Demo one while a practice of the Charts tab is open (a practice is always sized as Demo, whatever the radio says).
+    private bool _showingContracts; // the box is being filled: not a choice to save
+    private BalanceMode ShownContractsMode => _openPractices.Count > 0 ? BalanceMode.Demo : CurrentBalanceMode;
+
+    private void ShowContractsSelection()
+    {
+        if (grpContracts.IsDisposed) return;
+        _showingContracts = true;
+        try { LoadRadioSelection(grpContracts, ContractsSettingsStore.Load(ShownContractsMode)); }
+        finally { _showingContracts = false; }
+        ApplyRadioStyle(grpContracts);
+        grpContracts.Text = _openPractices.Count > 0 ? "Conts Practice" : CurrentBalanceMode == BalanceMode.Real ? "Conts REAL" : "Conts Demo";
+    }
+
+    // The Conts column follows the trade radios at once, without waiting for the next poll (the Charts tab's grid rebuilds from the event).
+    private void RefreshContractCells()
+    {
+        foreach (var (grid, cols) in new[] { (dgvQuotes, TodayGridColumns), (dgvQuotesNext, NextGridColumns) })
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                if (row.Tag is not ("CALL" or "PUT")) continue;
+                var (_, ask) = ReadRowBidAsk(row, (string)row.Tag, cols);
+                if (ask > 0m) row.Cells[cols.Contracts].Value = GetContractsValue(ask);
+            }
+        if (_selectedTicker != null && _lastAllQuotes.Count > 0) RaiseQuotesUpdated(_selectedTicker.Symbol);
     }
 
     private void CountsRadioButton_CheckedChanged(object? sender, EventArgs e)
@@ -1171,7 +1200,9 @@ public partial class Form1 : Form
 
     internal void SetPracticeOpen(object owner, bool open)
     {
-        if (open ? _openPractices.Add(owner) : _openPractices.Remove(owner)) UpdatePollingCadence();
+        if (!(open ? _openPractices.Add(owner) : _openPractices.Remove(owner))) return;
+        UpdatePollingCadence();
+        ShowContractsSelection();
     }
 
     private bool HasOpenChartsTrade() => _chartsOpensPending > 0 || _openPractices.Count > 0 || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
@@ -1561,6 +1592,8 @@ public partial class Form1 : Form
         if (CurrentBalanceMode == mode) return;
         CurrentBalanceMode = mode;
         LoadBalance();
+        ShowContractsSelection();
+        RefreshContractCells();
     }
 
     // Other instances (and this one, when a demo trade closes) rewrite balance_demo.json: an instance that
@@ -1584,6 +1617,12 @@ public partial class Form1 : Form
             };
             FileSystemEventHandler onChange = (s, e) =>
             {
+                // The Contracts selection changed (also by another instance): the box and the Conts column must show what will be sent.
+                if (e.Name != null && e.Name.StartsWith("contracts_", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { ShowContractsSelection(); RefreshContractCells(); });
+                    return;
+                }
                 // Only this mode's balance / fund files matter (balance_demo.json, premium_demo.json | ..._real.json).
                 var suffix = CurrentBalanceMode == BalanceMode.Demo ? "_demo.json" : "_real.json";
                 if (e.Name == null || !e.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
@@ -3661,6 +3700,7 @@ public partial class Form1 : Form
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
         if (ask <= 0) return;
+        contracts = GetContractsValue(ask, BalanceMode.Demo);
 
         var (_, newRow) = await RecordEntryAsync(symbol, rowType, strike, level, bid, ask, contracts, "Trade Simulation", isDemo: true,
             suppressAutoClose: false, sendToApi: false, expDateOverride: expDateOverride, isSimulation: true);
@@ -3677,6 +3717,7 @@ public partial class Form1 : Form
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
         if (ask <= 0) return;
+        contracts = GetContractsValue(ask, BalanceMode.Demo);
 
         var (_, newRow) = await RecordEntryAsync(symbol, rowType, strike, level, bid, ask, contracts, "Trade Manual", isDemo: true, suppressAutoClose: false, sendToApi: sendToApi, expDateOverride: expDateOverride);
         await TryCreateReinforcementAsync(newRow, symbol, rowType, strike, suppressAutoClose: false, sendToApi, expDateOverride);
@@ -3697,6 +3738,7 @@ public partial class Form1 : Form
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
         if (ask <= 0) return;
+        contracts = GetContractsValue(ask, BalanceMode.Demo);
 
         var (_, newRow) = await RecordEntryAsync(symbol, rowType, strike, level, bid, ask, contracts, "Trade Manual", isDemo: true, suppressAutoClose: true, sendToApi: sendToApi, expDateOverride: expDateOverride);
         await TryCreateReinforcementAsync(newRow, symbol, rowType, strike, suppressAutoClose: true, sendToApi, expDateOverride);
@@ -4707,10 +4749,11 @@ public partial class Form1 : Form
     {
         var rowType      = row.Tag?.ToString() ?? "CALL";
         var strikeStr    = row.Cells[cols.Strike].Value?.ToString() ?? string.Empty;
-        var contractsStr = row.Cells[cols.Contracts].Value?.ToString() ?? "0";
         var level        = row.Cells[cols.Level].Value?.ToString() ?? string.Empty;
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
+        // A real order is always sized with the Real selection, whatever the box or the grid show at this moment.
+        var contractsStr = GetContractsValue(ask, BalanceMode.Real);
         if (!decimal.TryParse(strikeStr, out var strike)) return;
 
         await PlaceRealTradeCoreAsync(rowType, strike, contractsStr, level, bid, ask, withTarget, sendToApi, expDateOverride);
@@ -6034,11 +6077,11 @@ public partial class Form1 : Form
         }
     }
 
-    private static decimal GetPositionSize()
+    private static decimal GetPositionSize(BalanceMode mode)
     {
-        var balance = BalanceStore.Load(CurrentBalanceMode);
+        var balance = BalanceStore.Load(mode);
         if (!decimal.TryParse(PositionSizeSettingsStore.Load(), out var pct)) return 0;
-        return BalanceStore.PositionAmount(CurrentBalanceMode, balance, pct);
+        return BalanceStore.PositionAmount(mode, balance, pct);
     }
 
     /// Formats spread: removes "0." prefix and leading zeros.
@@ -6064,12 +6107,15 @@ public partial class Form1 : Form
         return contracts.ToString("F0");
     }
 
-    internal static string GetContractsValue(decimal ask)
+    // Without a mode: the one of the trade radios (the Conts column).
+    internal static string GetContractsValue(decimal ask) => GetContractsValue(ask, CurrentBalanceMode);
+
+    internal static string GetContractsValue(decimal ask, BalanceMode mode)
     {
-        var selected = ContractsSettingsStore.Load();
+        var selected = ContractsSettingsStore.Load(mode);
         if (selected != "PositionSize" && int.TryParse(selected, out var fixedCount))
             return fixedCount.ToString();
-        return CalcContracts(GetPositionSize(), ask);
+        return CalcContracts(GetPositionSize(mode), ask);
     }
 
     private void BtnSaveTickers_Click(object? sender, EventArgs e)
