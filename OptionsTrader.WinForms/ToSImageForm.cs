@@ -414,7 +414,11 @@ internal sealed class ToSImageForm : Form
         // an embedded one stands for the window that holds it
         foreach (var w in Live.Where(w => !w.IsDisposed && w.IsHandleCreated && w.Visible).Select(w => w.TopLevel ? w : w.TopLevelControl as Form).OfType<Form>().Distinct().ToList())
         {
-            if (w.WindowState == FormWindowState.Minimized) ShowWindow(w.Handle, 4); // SW_SHOWNOACTIVATE: restored, not focused
+            if (w.WindowState == FormWindowState.Minimized)
+            {
+                if (w is not ToSImageForm) continue; // the ETFs window stays minimized if the user left it so
+                ShowWindow(w.Handle, 4); // SW_SHOWNOACTIVATE: restored, not focused
+            }
             SetWindowPos(w.Handle, main.Handle, 0, 0, 0, 0, NoSize | NoMove | NoActivate);
         }
     }
