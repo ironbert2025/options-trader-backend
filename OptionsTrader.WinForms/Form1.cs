@@ -95,6 +95,7 @@ public partial class Form1 : Form
     // BtnLiveChart_Click below).
     private readonly Dictionary<string, List<DailyChartForm>> _openDailyChartsBySymbol = new();
     private FourEtfChartsForm? _fourEtfChartsForm;
+    private EtfTosImagesForm? _etfTosImagesForm;
     private TimeframeViewerForm? _timeframeViewerForm;
 
     private decimal _lastSpotPrice;
@@ -4420,6 +4421,30 @@ public partial class Form1 : Form
                 await chartsControl.MarkEntrySpotOnRthChartAsync(tag.EntrySpotPrice, tag.EntrySpotColor,
                     isCall: string.Equals(row.Cells["colTradeType"].Value?.ToString(), "CALL", StringComparison.OrdinalIgnoreCase),
                     pairId: tag.EntryTime.Ticks.ToString(), strike: strike);
+        }
+    }
+
+    // The "ETFs" button of a ToS Imagen window: the SPY / QQQ / IWM / DIA ToS Imagen window (one; a second click brings it up).
+    internal async void ShowEtfTosImages()
+    {
+        try
+        {
+            if (_etfTosImagesForm is not { IsDisposed: false })
+            {
+                await EnsureLiveFeedReadyAsync();
+                if (_etfTosImagesForm is not { IsDisposed: false }) // a second click while the connection was awaited
+                {
+                    _etfTosImagesForm = new EtfTosImagesForm(_historyClient!, _liveFeed!);
+                    _etfTosImagesForm.Show();
+                    return;
+                }
+            }
+            if (_etfTosImagesForm.WindowState == FormWindowState.Minimized) _etfTosImagesForm.WindowState = FormWindowState.Maximized;
+            _etfTosImagesForm.Activate();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"No se pudo abrir ToS Imagen ETFs:\n\n{ex.Message}", "ToS Imagen", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 

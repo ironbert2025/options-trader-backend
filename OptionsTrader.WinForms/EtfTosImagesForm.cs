@@ -1,0 +1,127 @@
+using OptionsTrader.Application.DTOs.Streaming;
+using OptionsTrader.Application.Interfaces;
+using OptionsTrader.Infrastructure.Schwab;
+
+namespace OptionsTrader.WinForms;
+
+// SPY / QQQ / IWM / DIA "ToS Imagen" together, 2 x 2: each cell is the same ToSImageForm as for the other symbols (its own folder,
+// calibration, zones, arrows and zone journal), embedded. The candles are kept here (history + the shared live feed), so no tab of those
+// symbols has to be open. The P-Lines drawn here belong to this window. A rebound signal sends that ETF's image to Telegram.
+internal sealed class EtfTosImagesForm : Form
+{
+    private static readonly string[] Symbols = { "SPY", "QQQ", "IWM", "DIA" };
+    private static readonly TimeZoneInfo Eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+
+    private readonly Dictionary<string, MinuteCandleStore> _stores = Symbols.ToDictionary(s => s, _ => new MinuteCandleStore());
+    private readonly Dictionary<string, List<CandleData>> _history = new();
+
+    public EtfTosImagesForm(SchwabStreamerClient historyClient, ICandleFeed liveFeed)
+    {
+        Text = "ToS Imagen — SPY / QQQ / IWM / DIA";
+        BackColor = Color.Black;
+        WindowState = FormWindowState.Maximized;
+        ClientSize = new Size(1400, 800);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
+        for (var i = 0; i < 2; i++)
+        {
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        }
+        Controls.Add(layout);
+
+        var cells = new List<ToSImageForm>();
+        for (var i = 0; i < Symbols.Length; i++)
+        {
+            var symbol = Symbols[i];
+            var cell = new ToSImageForm(symbol, (start, end) => Minutes(symbol, start, end), () => Task.FromResult<double?>(null));
+            cell.Embed();
+            cell.AttachPLines(new PLineSet());
+            cell.ZoneFired += row => _ = SendZoneSignalAsync(cell, symbol, row);
+            var title = new Label { Dock = DockStyle.Top, Height = 18, ForeColor = Color.Gold, Text = cell.Text, TextAlign = ContentAlignment.MiddleLeft };
+            cell.TextChanged += (s, e) => title.Text = cell.Text;
+            var host = new Panel { Dock = DockStyle.Fill, Margin = new Padding(2) };
+            host.Controls.Add(cell);
+            host.Controls.Add(title);
+            layout.Controls.Add(host, i % 2, i / 2);
+            cells.Add(cell);
+        }
+
+        void OnBar(string symbol, CandleData bar)
+        {
+            if (!_stores.TryGetValue(symbol, out var store)) return;
+            store.OnBar(bar);
+            if (IsPremarket(bar.Time)) PremarketCandles.OnBar(symbol, bar);
+        }
+        void OnTick(string symbol, decimal price, DateTime utc)
+        {
+            if (price <= 0 || !_stores.TryGetValue(symbol, out var store)) return;
+            store.OnTick(utc, price);
+            if (IsPremarket(utc)) PremarketCandles.OnTick(symbol, utc, price);
+        }
+        liveFeed.OnNewCandle += OnBar;
+        liveFeed.OnLevelOneTick += OnTick;
+
+        Shown += async (s, e) =>
+        {
+            foreach (var cell in cells) cell.Show();
+            foreach (var symbol in Symbols) await LoadHistoryAsync(historyClient, symbol);
+        };
+        // embedded forms get no closing events of their own
+        FormClosing += (s, e) =>
+        {
+            liveFeed.OnNewCandle -= OnBar;
+            liveFeed.OnLevelOneTick -= OnTick;
+            foreach (var cell in cells) cell.Close();
+        };
+    }
+
+    private static bool IsPremarket(DateTime utc)
+    {
+        var time = TimeZoneInfo.ConvertTimeFromUtc(utc, Eastern).TimeOfDay;
+        return time >= new TimeSpan(4, 0, 0) && time < new TimeSpan(9, 30, 0);
+    }
+
+    // The last sessions' 1-minute candles; today's premarket ones also go to the premarket store, so a window opened late still has them.
+    private async Task LoadHistoryAsync(SchwabStreamerClient client, string symbol)
+    {
+        try
+        {
+            var history = await client.GetHistoricalCandlesAsync(symbol, 3);
+            lock (_history) _history[symbol] = history;
+            var today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern).Date;
+            foreach (var bar in history)
+                if (IsPremarket(bar.Time) && TimeZoneInfo.ConvertTimeFromUtc(bar.Time, Eastern).Date == today)
+                    PremarketCandles.OnBar(symbol, bar);
+        }
+        catch (Exception ex) { if (!IsDisposed) Text = $"ToS Imagen ETFs — sin historia de {symbol}: {ex.Message}"; }
+    }
+
+    private List<CandleData> Minutes(string symbol, DateTime start, DateTime end)
+    {
+        List<CandleData>? history;
+        lock (_history) _history.TryGetValue(symbol, out history);
+        return _stores[symbol].GetRange(start, end, history);
+    }
+
+    private static async Task SendZoneSignalAsync(ToSImageForm cell, string symbol, ZoneJournal.Row row)
+    {
+        try
+        {
+            await Task.Delay(800); // the signal arrow is on screen by now
+            var (botToken, chatId) = TelegramSettingsStore.Load();
+            if (cell.IsDisposed || string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
+            if (await cell.CaptureChartPngAsync() is not { } png) return;
+            const string folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{symbol}_Zona_{DateTime.Now:yyyyMMdd_HHmmss}_tos.png");
+            await File.WriteAllBytesAsync(path, png);
+            var caption = $"{symbol} — Rebote en {(row.Kind == "SZ" ? "Supply" : "Demand")} {row.Proximal:F2} / {row.Distal:F2} · vela {row.FiredBar}";
+            var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path, caption);
+            if (ok && messageId.HasValue)
+                TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "ZoneSignal", DateTime.Now));
+        }
+        catch { /* a signal message must never disturb the window */ }
+    }
+}

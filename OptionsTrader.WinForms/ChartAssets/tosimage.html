@@ -17,7 +17,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points">Puntos</button><button id="pline" title="Click donde va la línea. Click sobre una línea y Supr la borra (en todos los charts)">P-Line</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib">Calibrar</button><button id="marks">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points">Puntos</button><button id="pline" title="Click donde va la línea. Click sobre una línea y Supr la borra (en todos los charts)">P-Line</button><button id="arrow">Flecha</button><button id="arrowsClear">Borrar flechas</button><button id="clear">Borrar calibración</button><button id="fit">Ajustar</button><button id="etfs" style="display:none" title="SPY / QQQ / IWM / DIA">ETFs</button></div>
 <canvas id="c"></canvas>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
@@ -93,6 +93,10 @@
     }
     g.lineWidth = 1; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
   }
+
+  const etfsBtn = document.getElementById('etfs');
+  etfsBtn.onclick = () => chrome.webview.postMessage({ type: 'etfs' });
+  function showEtfsButton() { etfsBtn.style.display = ''; }
 
   function setCandles(d) { data = d; sourceBox.style.display = d.source ? 'inline-block' : 'none'; draw(); } // the Simulator only
 

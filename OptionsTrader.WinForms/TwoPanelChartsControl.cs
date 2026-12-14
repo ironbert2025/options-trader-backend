@@ -43,6 +43,7 @@ public class TwoPanelChartsControl : UserControl
         _tosImage = window;
         window.AttachPLines(panel.PLines);
         window.ZoneFired += row => _ = SendZoneSignalAsync(window, row);
+        window.EtfsRequested += _form1.ShowEtfTosImages;
         void CloseWithCharts(object? s, EventArgs e) { if (!window.IsDisposed) window.Close(); }
         Disposed += CloseWithCharts;
         window.FormClosed += (s, e) => Disposed -= CloseWithCharts;

@@ -44,6 +44,17 @@ internal sealed class ToSImageForm : Form
 
     public string Symbol => _symbol;
 
+    // As a cell of the ETFs window: no frame of its own, and it neither sizes, places nor raises itself.
+    internal void Embed()
+    {
+        TopLevel = false;
+        FormBorderStyle = FormBorderStyle.None;
+        Dock = DockStyle.Fill;
+    }
+
+    // The toolbar's "ETFs" button: only where someone listens (set before the window is shown).
+    internal event Action? EtfsRequested;
+
     // The live windows (not the Simulator's), for the external images (ExternalScreenCapture).
     private static readonly List<ToSImageForm> Live = new();
     internal static ToSImageForm? LiveFor(string symbol) =>
@@ -94,7 +105,7 @@ internal sealed class ToSImageForm : Form
         FormClosing += (s, e) =>
         {
             _timer.Stop();
-            if (WindowState != FormWindowState.Normal) return;
+            if (!TopLevel || WindowState != FormWindowState.Normal) return;
             try { WindowPositionStore.Save(_positionKey, Location); Write(SizePath, new WindowSize(ClientSize.Width, ClientSize.Height)); }
             catch { /* only a convenience */ }
         };
@@ -119,6 +130,7 @@ internal sealed class ToSImageForm : Form
                 _image = null;
                 _lastCandles = string.Empty;
                 PushPLines();
+                if (EtfsRequested != null) await RunAsync("showEtfsButton();");
                 await RefreshAsync();
                 _timer.Start();
             };
@@ -171,9 +183,10 @@ internal sealed class ToSImageForm : Form
             }
             if (type == "fit") // the page's content width: the window as wide as the image and the session need
             {
-                if (WindowState == FormWindowState.Normal) ClientSize = new Size(Math.Max(280, root.GetProperty("width").GetInt32()), ClientSize.Height);
+                if (TopLevel && WindowState == FormWindowState.Normal) ClientSize = new Size(Math.Max(280, root.GetProperty("width").GetInt32()), ClientSize.Height);
                 return;
             }
+            if (type == "etfs") { BeginInvoke(() => EtfsRequested?.Invoke()); return; } // not inside the WebView2 event
             if (type == "zones") { JournalZones(root); return; }
             if (type == "pline_add") { _pLines?.Add(Math.Round(root.GetProperty("price").GetDecimal(), 2), root.GetProperty("direction").GetString() ?? "above"); return; }
             if (type == "pline_delete") { _pLines?.Remove(root.GetProperty("price").GetDecimal()); return; }
@@ -377,6 +390,7 @@ internal sealed class ToSImageForm : Form
     // The image changed and waits for its calibration: this window to the front, its taskbar button flashing until it is used.
     private void AskForCalibration()
     {
+        if (!TopLevel) return;
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
         var info = new FlashInfo { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<FlashInfo>(), Window = Handle, Flags = 0x2 | 0xC }; // tray, until foreground
@@ -397,7 +411,8 @@ internal sealed class ToSImageForm : Form
     internal static void ComeAlongWith(Form main)
     {
         const uint NoSize = 0x1, NoMove = 0x2, NoActivate = 0x10;
-        foreach (var w in Live.Where(w => !w.IsDisposed && w.IsHandleCreated && w.Visible))
+        // an embedded one stands for the window that holds it
+        foreach (var w in Live.Where(w => !w.IsDisposed && w.IsHandleCreated && w.Visible).Select(w => w.TopLevel ? w : w.TopLevelControl as Form).OfType<Form>().Distinct().ToList())
         {
             if (w.WindowState == FormWindowState.Minimized) ShowWindow(w.Handle, 4); // SW_SHOWNOACTIVATE: restored, not focused
             SetWindowPos(w.Handle, main.Handle, 0, 0, 0, 0, NoSize | NoMove | NoActivate);
