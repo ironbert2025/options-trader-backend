@@ -1676,6 +1676,13 @@ public class ChartPanel : Panel
                         BbVolSignalStore.Append(_symbol, bbT, bbDir.GetString() ?? "up");
                     break;
                 }
+                case "bbvoldot":
+                {
+                    // The movement broke (30% retrace from the extreme back to the band): the gray dot, kept the same way.
+                    if (_symbol != null && root.TryGetProperty("time", out var bdTime) && bdTime.TryGetInt64(out var bdT) && root.TryGetProperty("dir", out var bdDir))
+                        BbVolSignalStore.Append(_symbol, bdT, bdDir.GetString() ?? "up", "dot");
+                    break;
+                }
                 case "entryspot_delete":
                 {
                     // A trade's open/close spot rayita deleted from the chart (Delete key). Close

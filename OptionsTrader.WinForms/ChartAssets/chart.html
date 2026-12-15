@@ -4985,34 +4985,51 @@
   }
 
   // ---- "Saliendo de Bollinger con Volatilidad" (panel 2 of the Charts tab, see enableBbVol): evaluated on the FORMING candle only, on every live update.
-  // Up: the spot between the middle band and the upper one (touching it at most) AND both bands opening (upper up, lower down, against the previous
+  // ARROW. Up: the spot between the middle band and the upper one (touching it at most) AND both bands opening (upper up, lower down, against the previous
   // candle) AND the spot above its candle's open and the previous close. Down: the same the other way. The moment the three hold the arrow is drawn
-  // and stays: when the candle closes and as long as the candle is on the chart. Saved by C# (type 'bbvol') so it comes back after a reload.
+  // and stays (when the candle closes and while the candle is on the chart) — until the opposite one fires on that same candle: a candle has ONE direction.
+  // DOT (the movement breaks). The price went out of the band (the wick counts: the candle's high over the upper band, its low under the lower one — or
+  // the previous candle did and closed outside) and has retraced 30% of the way from that extreme back to the band: a gray dot above the candle for a
+  // move up, below it for a move down. Also one per candle, the opposite replaces it. Arrows and dots are independent of each other.
+  // Everything is saved by C# (messages 'bbvol' / 'bbvoldot': the last one of a candle wins) so it comes back after a reload.
+  const BBVOL_RETRACE = 0.30;
   let bbVolEnabled = false, bbVolVisible = true, lastBbBands = null;
-  const bbVolSignals = new Map(); // `${time}|${dir}` -> { time, dir }
+  const bbVolArrows = new Map(); // candle time -> 'up' | 'down'
+  const bbVolDots = new Map();   // candle time -> 'up' | 'down' (the direction of the move that broke)
   function enableBbVol(visible) {
     bbVolEnabled = true; bbVolVisible = visible !== false;
     if (!bbVolAttached) { candleSeries.attachPrimitive(bbVolPrimitive); bbVolAttached = true; }
     forceRepaint();
   }
   function setBbVolVisible(visible) { bbVolVisible = visible !== false; if (bbVolEnabled) forceRepaint(); }
-  function setBbVolSignals(list) { // the saved ones, from C#
-    for (const s of list || []) bbVolSignals.set(s.time + '|' + s.dir, { time: s.time, dir: s.dir });
+  function setBbVolSignals(list) { // the saved ones, from C# (in the order they were written: the last of a candle wins)
+    for (const s of list || []) (s.kind === 'dot' ? bbVolDots : bbVolArrows).set(s.time, s.dir);
     if (bbVolEnabled) forceRepaint();
+  }
+  function fireBbVol(map, type, time, dir) {
+    if (map.get(time) === dir) return;
+    map.set(time, dir); // replaces the opposite one of this candle, if any
+    try { window.chrome.webview.postMessage({ type, time, dir }); } catch { }
+    forceRepaint();
   }
   function evaluateBbVol() {
     if (!bbVolEnabled || dailyMode || !lastBbBands || allCandles.length < 2) return;
     const c = allCandles[allCandles.length - 1], p = allCandles[allCandles.length - 2];
     const { cur, prev } = lastBbBands, price = c.close; // the forming candle's close is the live spot
-    if (!(cur.u > prev.u && cur.l < prev.l)) return; // both bands opening at the same time
-    const dir = (price >= cur.m && price <= cur.u && price > c.open && price > p.close) ? 'up'
-              : (price <= cur.m && price >= cur.l && price < c.open && price < p.close) ? 'down' : null;
-    if (!dir) return;
-    const key = c.time + '|' + dir;
-    if (bbVolSignals.has(key)) return; // fired already: it stays, and is not repeated
-    bbVolSignals.set(key, { time: c.time, dir });
-    try { window.chrome.webview.postMessage({ type: 'bbvol', time: c.time, dir }); } catch { }
-    forceRepaint();
+    if (cur.u > prev.u && cur.l < prev.l) { // both bands opening at the same time
+      const dir = (price >= cur.m && price <= cur.u && price > c.open && price > p.close) ? 'up'
+                : (price <= cur.m && price >= cur.l && price < c.open && price < p.close) ? 'down' : null;
+      if (dir) fireBbVol(bbVolArrows, 'bbvol', c.time, dir);
+    }
+    // the move up: the highest high over the band (this candle's, or the previous one's if it closed outside), and the spot back 30% of the way to the band
+    const upExtremes = [{ ex: c.high, band: cur.u }];
+    if (p.close > prev.u) upExtremes.push({ ex: p.high, band: prev.u });
+    const up = upExtremes.filter(e => e.ex > e.band).sort((a, b) => (b.ex - b.band) - (a.ex - a.band))[0];
+    if (up && price <= up.ex - BBVOL_RETRACE * (up.ex - up.band)) fireBbVol(bbVolDots, 'bbvoldot', c.time, 'up');
+    const dnExtremes = [{ ex: c.low, band: cur.l }];
+    if (p.close < prev.l) dnExtremes.push({ ex: p.low, band: prev.l });
+    const dn = dnExtremes.filter(e => e.ex < e.band).sort((a, b) => (b.band - b.ex) - (a.band - a.ex))[0];
+    if (dn && price >= dn.ex + BBVOL_RETRACE * (dn.band - dn.ex)) fireBbVol(bbVolDots, 'bbvoldot', c.time, 'down');
   }
   class BbVolPrimitive {
     constructor() { this._chart = null; }
@@ -5026,35 +5043,49 @@
           return {
             draw(target) {
               try {
-                if (!self._chart || !bbVolVisible || bbVolSignals.size === 0) return;
+                if (!self._chart || !bbVolVisible || (bbVolArrows.size === 0 && bbVolDots.size === 0)) return;
                 target.useBitmapCoordinateSpace(scope => {
                   const ctx = scope.context, hpr = scope.horizontalPixelRatio, vpr = scope.verticalPixelRatio;
                   const ts = self._chart.timeScale();
                   const spacing = ts.options().barSpacing || 8;
                   const r = Math.max(8, Math.min(15, spacing * 1.0)) * hpr;
-                  for (const s of bbVolSignals.values()) {
-                    const candle = allCandles.find(c => c.time === s.time);
-                    if (!candle) continue; // that candle is not on the chart any more
-                    const x = safeTimeToCoordinate(ts, s.time);
-                    const y = candleSeries.priceToCoordinate(s.dir === 'up' ? candle.low : candle.high);
-                    if (x == null || y == null) continue;
-                    const up = s.dir === 'up', gap = 6 * vpr;
-                    const cx = x * hpr, cy = y * vpr + (up ? gap + r : -gap - r);
-                    const color = up ? '25, 230, 180' : '255, 59, 77';
-                    ctx.save();
-                    // halo: two soft rings around the icon
+                  const halo = (cx, cy, color) => {
                     ctx.lineWidth = 2 * hpr; ctx.strokeStyle = `rgba(${color}, 0.22)`; ctx.beginPath(); ctx.arc(cx, cy, r + 4 * hpr, 0, Math.PI * 2); ctx.stroke();
                     ctx.lineWidth = 2 * hpr; ctx.strokeStyle = `rgba(${color}, 0.45)`; ctx.beginPath(); ctx.arc(cx, cy, r + 1.5 * hpr, 0, Math.PI * 2); ctx.stroke();
-                    // the disc and its ring
                     ctx.fillStyle = 'rgba(8, 16, 22, 0.88)'; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
                     ctx.lineWidth = 1.5 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.stroke();
-                    // inner circle and the arrow
-                    ctx.lineWidth = 1 * hpr; ctx.strokeStyle = `rgba(${color}, 0.8)`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2); ctx.stroke();
+                  };
+                  const spot = (time, above) => { // where an icon goes: over the candle's high or under its low
+                    const candle = allCandles.find(c => c.time === time);
+                    if (!candle) return null; // that candle is not on the chart any more
+                    const x = safeTimeToCoordinate(ts, time), y = candleSeries.priceToCoordinate(above ? candle.high : candle.low);
+                    return x == null || y == null ? null : { x: x * hpr, y: y * vpr };
+                  };
+                  const gap = 6 * vpr;
+                  for (const [time, dir] of bbVolArrows) { // up: under the candle; down: over it
+                    const up = dir === 'up', pt = spot(time, !up);
+                    if (!pt) continue;
+                    const cx = pt.x, cy = pt.y + (up ? gap + r : -gap - r), color = up ? '25, 230, 180' : '255, 59, 77';
+                    ctx.save();
+                    halo(cx, cy, color);
+                    ctx.lineWidth = 1 * hpr; ctx.strokeStyle = `rgba(${color}, 0.8)`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2); ctx.stroke(); // inner circle
                     const h = r * 0.34, d = up ? -1 : 1;
                     ctx.lineWidth = 1.6 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
                     ctx.beginPath(); ctx.moveTo(cx, cy - d * h); ctx.lineTo(cx, cy + d * h);                 // the shaft
                     ctx.moveTo(cx - h * 0.8, cy + d * (-h + h * 0.8)); ctx.lineTo(cx, cy - d * h); ctx.lineTo(cx + h * 0.8, cy + d * (-h + h * 0.8)); // the head
                     ctx.stroke();
+                    ctx.restore();
+                  }
+                  for (const [time, dir] of bbVolDots) { // a move up broke: over the candle; a move down: under it
+                    const up = dir === 'up', pt = spot(time, up);
+                    if (!pt) continue;
+                    let off = gap + r;
+                    // the arrow of the opposite direction sits on the same side of this candle: the dot goes beyond it
+                    if (bbVolArrows.get(time) === (up ? 'down' : 'up')) off += 2 * r + 8 * vpr;
+                    const cx = pt.x, cy = pt.y + (up ? -off : off), color = '154, 160, 166';
+                    ctx.save();
+                    halo(cx, cy, color);
+                    ctx.fillStyle = `rgb(${color})`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.28, 0, Math.PI * 2); ctx.fill();
                     ctx.restore();
                   }
                 });

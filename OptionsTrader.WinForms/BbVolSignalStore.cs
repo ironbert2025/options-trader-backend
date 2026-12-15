@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace OptionsTrader.WinForms;
 
 // "Saliendo de Bollinger con Volatilidad" (panel 2 of the Charts tab): the arrows the live candle fired, kept on disk so they come back when the
-// chart is reloaded or the app restarted. One line per arrow in C:\OptionsData\BbVol\{SYMBOL}_{yyyyMMdd}.jsonl ({"time":unix seconds,"dir":"up"|"down"}).
+// chart is reloaded or the app restarted. One line per arrow in C:\OptionsData\BbVol\{SYMBOL}_{yyyyMMdd}.jsonl ({"time":unix seconds,"dir":"up"|"down","kind":"arrow"|"dot"}; the last line of a candle and kind wins; a line without kind is an arrow).
 internal static class BbVolSignalStore
 {
     private static readonly string Folder = @"C:\OptionsData\BbVol";
@@ -13,7 +13,7 @@ internal static class BbVolSignalStore
         Path.Combine(Folder, $"{symbol.TrimStart('$')}_{day:yyyyMMdd}.jsonl");
 
     // The arrow's own day (Eastern, as the session counts it) decides its file.
-    public static void Append(string symbol, long time, string dir)
+    public static void Append(string symbol, long time, string dir, string kind = "arrow")
     {
         try
         {
@@ -21,7 +21,7 @@ internal static class BbVolSignalStore
             lock (Gate)
             {
                 Directory.CreateDirectory(Folder);
-                File.AppendAllText(PathFor(symbol, eastern.Date), JsonSerializer.Serialize(new { time, dir }) + Environment.NewLine);
+                File.AppendAllText(PathFor(symbol, eastern.Date), JsonSerializer.Serialize(new { time, dir, kind }) + Environment.NewLine);
             }
         }
         catch { /* best-effort: an arrow that is not saved is still on the chart */ }
@@ -44,7 +44,7 @@ internal static class BbVolSignalStore
                         try
                         {
                             using var doc = JsonDocument.Parse(line);
-                            list.Add(new { time = doc.RootElement.GetProperty("time").GetInt64(), dir = doc.RootElement.GetProperty("dir").GetString() });
+                            list.Add(new { time = doc.RootElement.GetProperty("time").GetInt64(), dir = doc.RootElement.GetProperty("dir").GetString(), kind = doc.RootElement.TryGetProperty("kind", out var k) ? k.GetString() : "arrow" });
                         }
                         catch { /* a damaged line is skipped */ }
                     }
