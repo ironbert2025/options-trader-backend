@@ -15,6 +15,9 @@ internal sealed class EtfTosImagesForm : Form
     private readonly Dictionary<string, MinuteCandleStore> _stores = Symbols.ToDictionary(s => s, _ => new MinuteCandleStore());
     private readonly Dictionary<string, List<CandleData>> _history = new();
 
+    // Panel 2's candle width (CSS px per candle) of the Charts tab that opened this window: every cell draws its candles that wide.
+    public Func<Task<double?>>? BarSpacing { get; set; }
+
     public EtfTosImagesForm(SchwabStreamerClient historyClient, ICandleFeed liveFeed)
     {
         Text = "ToS Imagen — SPY / QQQ / IWM / DIA";
@@ -35,7 +38,7 @@ internal sealed class EtfTosImagesForm : Form
         for (var i = 0; i < Symbols.Length; i++)
         {
             var symbol = Symbols[i];
-            var cell = new ToSImageForm(symbol, (start, end) => Minutes(symbol, start, end), () => Task.FromResult<double?>(null));
+            var cell = new ToSImageForm(symbol, (start, end) => Minutes(symbol, start, end), async () => BarSpacing is { } spacing ? await spacing() : null);
             cell.Embed();
             cell.AttachPLines(new PLineSet());
             cell.ZoneFired += row => _ = SendZoneSignalAsync(cell, symbol, row);

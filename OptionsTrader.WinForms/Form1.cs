@@ -4425,7 +4425,7 @@ public partial class Form1 : Form
     }
 
     // The "ETFs" button of a ToS Imagen window: the SPY / QQQ / IWM / DIA ToS Imagen window (one; a second click brings it up).
-    internal async void ShowEtfTosImages()
+    internal async void ShowEtfTosImages(Func<Task<double?>>? barSpacing = null)
     {
         try
         {
@@ -4435,10 +4435,12 @@ public partial class Form1 : Form
                 if (_etfTosImagesForm is not { IsDisposed: false }) // a second click while the connection was awaited
                 {
                     _etfTosImagesForm = new EtfTosImagesForm(_historyClient!, _liveFeed!);
+                    _etfTosImagesForm.BarSpacing = barSpacing;
                     _etfTosImagesForm.Show();
                     return;
                 }
             }
+            if (barSpacing != null) _etfTosImagesForm.BarSpacing = barSpacing; // the panel 2 that asked last
             if (_etfTosImagesForm.WindowState == FormWindowState.Minimized) _etfTosImagesForm.WindowState = FormWindowState.Maximized;
             _etfTosImagesForm.Activate();
         }
