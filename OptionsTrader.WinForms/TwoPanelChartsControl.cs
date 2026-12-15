@@ -122,6 +122,9 @@ public class TwoPanelChartsControl : UserControl
     }
 
     // The ToS Imagen window's picture as a file (for Telegram), or null when that window is not open or cannot be captured (minimized). Never throws.
+    // Settings > BB Vol: shows or hides the arrows of panel 2.
+    internal void ApplyBbVolVisibility(bool visible) { if (_rthPanel != null) _ = _rthPanel.SetBbVolVisibleAsync(visible); }
+
     internal async Task<string?> CaptureTosImageFileAsync()
     {
         try
@@ -1864,6 +1867,7 @@ public class TwoPanelChartsControl : UserControl
         }
         _hourlyPanel = hourlyPanel;
         _rthPanel    = rthPanel;
+        if (rthPanel != null) rthPanel.BbVolEnabled = true; // panel 2 of this tab: "Saliendo de Bollinger con Volatilidad"
 
         // Finviz analyst Target Price — panel 2 (15m RTH) only, individual stocks only
         // (FinvizTargetPriceService's own whitelist silently no-ops for everything else, e.g. the

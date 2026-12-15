@@ -4984,6 +4984,90 @@
     recalculateBollinger();
   }
 
+  // ---- "Saliendo de Bollinger con Volatilidad" (panel 2 of the Charts tab, see enableBbVol): evaluated on the FORMING candle only, on every live update.
+  // Up: the spot between the middle band and the upper one (touching it at most) AND both bands opening (upper up, lower down, against the previous
+  // candle) AND the spot above its candle's open and the previous close. Down: the same the other way. The moment the three hold the arrow is drawn
+  // and stays: when the candle closes and as long as the candle is on the chart. Saved by C# (type 'bbvol') so it comes back after a reload.
+  let bbVolEnabled = false, bbVolVisible = true, lastBbBands = null;
+  const bbVolSignals = new Map(); // `${time}|${dir}` -> { time, dir }
+  function enableBbVol(visible) {
+    bbVolEnabled = true; bbVolVisible = visible !== false;
+    if (!bbVolAttached) { candleSeries.attachPrimitive(bbVolPrimitive); bbVolAttached = true; }
+    forceRepaint();
+  }
+  function setBbVolVisible(visible) { bbVolVisible = visible !== false; if (bbVolEnabled) forceRepaint(); }
+  function setBbVolSignals(list) { // the saved ones, from C#
+    for (const s of list || []) bbVolSignals.set(s.time + '|' + s.dir, { time: s.time, dir: s.dir });
+    if (bbVolEnabled) forceRepaint();
+  }
+  function evaluateBbVol() {
+    if (!bbVolEnabled || dailyMode || !lastBbBands || allCandles.length < 2) return;
+    const c = allCandles[allCandles.length - 1], p = allCandles[allCandles.length - 2];
+    const { cur, prev } = lastBbBands, price = c.close; // the forming candle's close is the live spot
+    if (!(cur.u > prev.u && cur.l < prev.l)) return; // both bands opening at the same time
+    const dir = (price >= cur.m && price <= cur.u && price > c.open && price > p.close) ? 'up'
+              : (price <= cur.m && price >= cur.l && price < c.open && price < p.close) ? 'down' : null;
+    if (!dir) return;
+    const key = c.time + '|' + dir;
+    if (bbVolSignals.has(key)) return; // fired already: it stays, and is not repeated
+    bbVolSignals.set(key, { time: c.time, dir });
+    try { window.chrome.webview.postMessage({ type: 'bbvol', time: c.time, dir }); } catch { }
+    forceRepaint();
+  }
+  class BbVolPrimitive {
+    constructor() { this._chart = null; }
+    attached(param) { this._chart = param.chart; }
+    updateAllViews() {}
+    paneViews() {
+      const self = this;
+      return [{
+        zOrder() { return 'top'; },
+        renderer() {
+          return {
+            draw(target) {
+              try {
+                if (!self._chart || !bbVolVisible || bbVolSignals.size === 0) return;
+                target.useBitmapCoordinateSpace(scope => {
+                  const ctx = scope.context, hpr = scope.horizontalPixelRatio, vpr = scope.verticalPixelRatio;
+                  const ts = self._chart.timeScale();
+                  const spacing = ts.options().barSpacing || 8;
+                  const r = Math.max(8, Math.min(15, spacing * 1.0)) * hpr;
+                  for (const s of bbVolSignals.values()) {
+                    const candle = allCandles.find(c => c.time === s.time);
+                    if (!candle) continue; // that candle is not on the chart any more
+                    const x = safeTimeToCoordinate(ts, s.time);
+                    const y = candleSeries.priceToCoordinate(s.dir === 'up' ? candle.low : candle.high);
+                    if (x == null || y == null) continue;
+                    const up = s.dir === 'up', gap = 6 * vpr;
+                    const cx = x * hpr, cy = y * vpr + (up ? gap + r : -gap - r);
+                    const color = up ? '25, 230, 180' : '255, 59, 77';
+                    ctx.save();
+                    // halo: two soft rings around the icon
+                    ctx.lineWidth = 2 * hpr; ctx.strokeStyle = `rgba(${color}, 0.22)`; ctx.beginPath(); ctx.arc(cx, cy, r + 4 * hpr, 0, Math.PI * 2); ctx.stroke();
+                    ctx.lineWidth = 2 * hpr; ctx.strokeStyle = `rgba(${color}, 0.45)`; ctx.beginPath(); ctx.arc(cx, cy, r + 1.5 * hpr, 0, Math.PI * 2); ctx.stroke();
+                    // the disc and its ring
+                    ctx.fillStyle = 'rgba(8, 16, 22, 0.88)'; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+                    ctx.lineWidth = 1.5 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.stroke();
+                    // inner circle and the arrow
+                    ctx.lineWidth = 1 * hpr; ctx.strokeStyle = `rgba(${color}, 0.8)`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2); ctx.stroke();
+                    const h = r * 0.34, d = up ? -1 : 1;
+                    ctx.lineWidth = 1.6 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+                    ctx.beginPath(); ctx.moveTo(cx, cy - d * h); ctx.lineTo(cx, cy + d * h);                 // the shaft
+                    ctx.moveTo(cx - h * 0.8, cy + d * (-h + h * 0.8)); ctx.lineTo(cx, cy - d * h); ctx.lineTo(cx + h * 0.8, cy + d * (-h + h * 0.8)); // the head
+                    ctx.stroke();
+                    ctx.restore();
+                  }
+                });
+              } catch { /* never let a draw failure kill the pane's render loop */ }
+            }
+          };
+        }
+      }];
+    }
+  }
+  const bbVolPrimitive = new BbVolPrimitive();
+  let bbVolAttached = false;
+
   function recalculateBollinger() {
     if (!bollingerConfig || !bollingerSeries) return;
     const { period: p, mult } = bollingerConfig;
@@ -5017,6 +5101,10 @@
     bollingerSeries.lower.setData(lowerData);
     lastBollingerUpper = upperData[upperData.length - 1].value;
     lastBollingerLower = lowerData[lowerData.length - 1].value;
+    lastBbBands = upperData.length >= 2 ? {
+      cur:  { u: upperData[upperData.length - 1].value, m: midData[midData.length - 1].value, l: lowerData[lowerData.length - 1].value },
+      prev: { u: upperData[upperData.length - 2].value, l: lowerData[lowerData.length - 2].value }
+    } : null;
 
     if (bollingerFillEnabled) {
       if (!bollingerFillAttached) { candleSeries.attachPrimitive(bollingerFillPrimitive); bollingerFillAttached = true; }
@@ -5473,6 +5561,7 @@
     if (dailyMode) renderCandles(); else candleSeries.update(candle);
     recalculateSmas();
     recalculateBollinger();
+    evaluateBbVol();
     recalculateOvernightBands();
     recalculateDayDividers();
     // series.update()/setData() can auto-scroll the time scale to keep following the latest bar,
@@ -5490,6 +5579,7 @@
     if (dailyMode) renderCandles(); else candleSeries.update(candle);
     recalculateSmas();
     recalculateBollinger();
+    evaluateBbVol();
     recalculateOvernightBands();
     recalculateDayDividers();
     reapplyVisibleRangeIfLive();
@@ -5559,6 +5649,7 @@
     renderCandles();
     recalculateSmas();
     recalculateBollinger();
+    evaluateBbVol();
     recalculateOvernightBands();
     recalculateDayDividers();
     reapplyVisibleRangeIfLive();

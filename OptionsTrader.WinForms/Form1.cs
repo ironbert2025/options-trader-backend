@@ -1618,6 +1618,17 @@ public partial class Form1 : Form
             };
             FileSystemEventHandler onChange = (s, e) =>
             {
+                // Settings > BB Vol changed (also by another instance): panel 2's arrows show or hide.
+                if (e.Name != null && e.Name.Equals("bbvol.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(() =>
+                    {
+                        var visible = BbVolSettingsStore.Visible;
+                        if (_chkBbVol != null && _chkBbVol.Checked != visible) { _syncingBbVol = true; _chkBbVol.Checked = visible; _syncingBbVol = false; }
+                        _chartsTabForm?.ApplyBbVolVisibility(visible);
+                    });
+                    return;
+                }
                 // The Contracts selection changed (also by another instance): the box and the Conts column must show what will be sent.
                 if (e.Name != null && e.Name.StartsWith("contracts_", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1710,6 +1721,8 @@ public partial class Form1 : Form
     // Checked by default (every run starts with it on) and not remembered between runs. It never stops a poll with an open trade, never the 3:55 PM
     // auto-capture session, and not a poll the user started by hand after 11:00 (that one runs until the market closes).
     private CheckBox? _chkStopPollingAt11;
+    private CheckBox? _chkBbVol;
+    private bool _syncingBbVol;
     private bool _stopAt11Suppressed;
 
     private void BuildStopPollingAt11Checkbox()
@@ -1736,6 +1749,17 @@ public partial class Form1 : Form
         new ToolTip().SetToolTip(chkPdfTelegram, "Después de las 11:00 ET envía el PDF de hoy de cada símbolo de esta PC, una sola vez");
         chkPdfTelegram.CheckedChanged += (s, e) => PdfTelegramSettingsStore.Save(chkPdfTelegram.Checked);
         tabSettings.Controls.Add(chkPdfTelegram);
+
+        // "Saliendo de Bollinger con Volatilidad": shows the arrows of panel 2 of the Charts tab (on by default; the analysis and the saving go on either way)
+        _chkBbVol = new CheckBox { Text = "BB Vol (flechas panel 2)", AutoSize = true, Location = new Point(800, 478 + 72), Checked = BbVolSettingsStore.Visible };
+        new ToolTip().SetToolTip(_chkBbVol, "Saliendo de Bollinger con Volatilidad: flecha en la vela de 15 min cuando las 3 condiciones coinciden");
+        _chkBbVol.CheckedChanged += (s, e) =>
+        {
+            if (_syncingBbVol) return;
+            BbVolSettingsStore.Save(_chkBbVol.Checked);
+            _chartsTabForm?.ApplyBbVolVisibility(_chkBbVol.Checked);
+        };
+        tabSettings.Controls.Add(_chkBbVol);
     }
 
     // Settings tab: the 1-minute price-action note of the Charts tab (9:30-11:00 ET) — on/off (global, starts on) and delete today's.

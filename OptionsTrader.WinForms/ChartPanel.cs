@@ -236,6 +236,16 @@ public class ChartPanel : Panel
     internal DateTime LastTickUtc => _lastTickUtc == DateTime.MinValue ? DateTime.UtcNow : _lastTickUtc;
 
     // CSS px per candle at this chart's current zoom (the ToS Imagen window draws its candles with the same width); null while the page is not up.
+    // Panel 2 of the Charts tab only: the "Saliendo de Bollinger con Volatilidad" arrows (set before the page loads).
+    internal bool BbVolEnabled { get; set; }
+
+    // Settings > BB Vol: show or hide the arrows.
+    internal async Task SetBbVolVisibleAsync(bool visible)
+    {
+        try { if (_webView.CoreWebView2 != null) await _webView.CoreWebView2.ExecuteScriptAsync($"setBbVolVisible({(visible ? "true" : "false")});"); }
+        catch { /* the chart is going away */ }
+    }
+
     internal async Task<double?> GetBarSpacingAsync()
     {
         if (_webView.CoreWebView2 == null) return null;
@@ -1657,6 +1667,13 @@ public class ChartPanel : Panel
                     decimal? tmStrike = root.TryGetProperty("strike", out var tms) && tms.ValueKind == JsonValueKind.Number ? tms.GetDecimal() : null;
                     if (tmPair != null) _tradeSpotMarks.RemoveAll(m => m.PairId == tmPair);
                     OnTradeMarksDeletedEvent?.Invoke(tmPair, tmStrike);
+                    break;
+                }
+                case "bbvol":
+                {
+                    // An arrow of "Saliendo de Bollinger con Volatilidad" fired on the forming candle: kept so it comes back after a reload.
+                    if (_symbol != null && root.TryGetProperty("time", out var bbTime) && bbTime.TryGetInt64(out var bbT) && root.TryGetProperty("dir", out var bbDir))
+                        BbVolSignalStore.Append(_symbol, bbT, bbDir.GetString() ?? "up");
                     break;
                 }
                 case "entryspot_delete":
@@ -3608,6 +3625,11 @@ public class ChartPanel : Panel
                     await _webView.CoreWebView2.ExecuteScriptAsync("configureRthSlideWindow(65);");
                 }
                 await _webView.CoreWebView2.ExecuteScriptAsync("setHideAxisHours(true);"); // panel 2: only the date at 9:30 on the time axis (hover still shows the hour)
+                if (BbVolEnabled && !_quiet) // "Saliendo de Bollinger con Volatilidad": the arrows come back from the disk, the live candle fires new ones
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync($"enableBbVol({(BbVolSettingsStore.Visible ? "true" : "false")});");
+                    await _webView.CoreWebView2.ExecuteScriptAsync($"setBbVolSignals({BbVolSignalStore.LoadRecentJson(_symbol)});");
+                }
             }
 
             // Schwab's pricehistory only accepts period = 1,2,3,4,5,10 for periodType=day.
