@@ -47,6 +47,7 @@ internal sealed class EtfTosImagesForm : Form
             var host = new Panel { Dock = DockStyle.Fill, Margin = new Padding(2) };
             host.Controls.Add(cell);
             host.Controls.Add(title);
+            if (i == 0) host.Controls.Add(BuildToolbar(host, () => cells)); // over SPY's (hidden) own bar: the WebView2s do not move
             layout.Controls.Add(host, i % 2, i / 2);
             cells.Add(cell);
         }
@@ -78,6 +79,35 @@ internal sealed class EtfTosImagesForm : Form
             liveFeed.OnLevelOneTick -= OnTick;
             foreach (var cell in cells) cell.Close();
         };
+    }
+
+    // One bar for the four charts: each button presses the same button of every cell. The page's own bars are hidden (space kept).
+    private Control BuildToolbar(Control host, Func<List<ToSImageForm>> cells)
+    {
+        var bar = new FlowLayoutPanel
+        {
+            Location = new Point(0, 18), Size = new Size(host.Width, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            BackColor = Color.FromArgb(11, 13, 18), WrapContents = false, Padding = new Padding(4, 2, 0, 0)
+        };
+        void Add(string text, string id, bool confirm = false, string? tip = null)
+        {
+            var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Color.Gainsboro, BackColor = Color.FromArgb(30, 34, 45), Margin = new Padding(0, 0, 6, 0) };
+            b.FlatAppearance.BorderColor = Color.FromArgb(60, 66, 82);
+            if (tip != null) new ToolTip().SetToolTip(b, tip);
+            b.Click += async (s, e) =>
+            {
+                if (confirm && MessageBox.Show(this, $"{text}: se aplica a los 4 charts (SPY, QQQ, IWM, DIA). ¿Continuar?", "ETFs", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                foreach (var cell in cells()) await cell.PressAsync(id);
+            };
+            bar.Controls.Add(b);
+        }
+        Add("Zonas", "zones", tip: "Muestra / oculta las zonas en los 4 charts");
+        Add("Reset zonas", "zonesReset", confirm: true);
+        Add("P-Line", "pline", tip: "Arma la P-Line en los 4 charts; click donde va la línea");
+        Add("Flecha", "arrow", tip: "Arma la flecha en los 4 charts; click en el que la quieres");
+        Add("Borrar flechas", "arrowsClear", confirm: true);
+        bar.BringToFront();
+        return bar;
     }
 
     private static bool IsPremarket(DateTime utc)

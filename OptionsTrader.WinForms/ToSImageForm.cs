@@ -50,7 +50,13 @@ internal sealed class ToSImageForm : Form
         TopLevel = false;
         FormBorderStyle = FormBorderStyle.None;
         Dock = DockStyle.Fill;
+        _embedded = true;
     }
+
+    private bool _embedded;
+
+    // The ETFs window's shared toolbar presses this cell's own button (by its id in the page).
+    internal Task PressAsync(string buttonId) => RunAsync($"document.getElementById('{buttonId}')?.click();");
 
     // The toolbar's "ETFs" button: only where someone listens (set before the window is shown).
     internal event Action? EtfsRequested;
@@ -131,6 +137,7 @@ internal sealed class ToSImageForm : Form
                 _lastCandles = string.Empty;
                 PushPLines();
                 if (EtfsRequested != null) await RunAsync("showEtfsButton();");
+                if (_embedded) await RunAsync("document.getElementById('bar').style.visibility = 'hidden';"); // the space stays; the ETFs window has one bar for all
                 await RefreshAsync();
                 _timer.Start();
             };
