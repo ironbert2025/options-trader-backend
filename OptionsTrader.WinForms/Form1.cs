@@ -1714,7 +1714,7 @@ public partial class Form1 : Form
 
     private void BuildStopPollingAt11Checkbox()
     {
-        _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true, Checked = true };
+        _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true, Checked = false }; // off by default: after 11:00 AM with no open trade the poll sits at 1/min (still saving the CSVs) until the close
         tabSettings.Controls.Add(_chkStopPollingAt11);
 
         // right under it: the external images from this app's ToS Imagen window instead of the screen coordinates (on by default)
