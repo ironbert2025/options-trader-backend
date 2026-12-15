@@ -839,6 +839,8 @@ public class TwoPanelChartsControl : UserControl
         public required SimPriceActionRun Run { get; init; }
         public required int Number { get; init; }
         public decimal? StopLossPct { get; set; }            // typed in the trades grid
+        public decimal? TargetPct { get; set; }              // Settings' Target % at the Open (as a Demo trade); null once deleted
+        public decimal? TBid { get; set; }                   // the Bid that closes it: Round(Ask * (1 + Target%/100) + commission, 2)
         public DateTime OpenedLocal { get; } = DateTime.Now; // the Time shown in the trades grid
         public int Level { get; init; }                      // position from the ATM at the Open (statistics CSV)
         public bool Itm { get; init; }
@@ -1035,8 +1037,27 @@ public class TwoPanelChartsControl : UserControl
         ReevaluatePracticeTip(refreshContent: true); // the grid was just rebuilt: whatever is under the mouse now decides
         _refreshTradesGrid?.Invoke(); // its row in the trades grid
         ShowPracticeOnOneMinute();
-        if (p.StopLossPct is { } stop && p.CurrentPct is { } pct && pct <= -stop && !_practiceBusy && !Form1.ChainStale)
+        if (p.TBid is { } tBid && p.TargetPct is { } targetPct && p.CurrentBid is { } curBid && curBid >= tBid && !_practiceBusy && !Form1.ChainStale)
+            _ = ClosePracticeByTargetAsync(p, tBid, targetPct);
+        else if (p.StopLossPct is { } stop && p.CurrentPct is { } pct && pct <= -stop && !_practiceBusy && !Form1.ChainStale)
             _ = ClosePracticeByStopLossAsync(p, stop);
+    }
+
+    // The Bid reached the practice's T_Bid: it closes at the T_Bid (a limit, like a Demo trade), not at the Bid seen.
+    private async Task ClosePracticeByTargetAsync(PracticeState p, decimal tBid, decimal targetPct)
+    {
+        _practiceBusy = true;
+        try { await ClosePracticeAsync(p, tBid, pLine: null, target: targetPct); }
+        catch { /* a practice must never disturb the grid */ }
+        finally { _practiceBusy = false; }
+    }
+
+    // The Delete key on the T_Bid / PnL_Target cell of the open practice: it goes on without target (P-Line, StopLoss or its own Close).
+    private void RemovePracticeTarget()
+    {
+        if (_practice is not { } p) return;
+        p.TBid = p.TargetPct = null;
+        _refreshTradesGrid?.Invoke();
     }
 
     // The practice's panel on the 1-minute window, when it is open: live while the practice is; after the Close its final numbers stay until the next practice.
@@ -1083,8 +1104,8 @@ public class TwoPanelChartsControl : UserControl
         return new object?[]
         {
             p.OpenedLocal.ToString("HH:mm:ss"), p.Type, p.Strike.ToString("0.##"), p.EntryBid.ToString("F2"), p.Ask.ToString("F2"),
-            contracts.ToString(), p.Ask.ToString("F2"), bid.ToString("F2"), string.Empty, ((bid - p.Ask) * contracts * 100m).ToString("F2"),
-            p.CurrentPct?.ToString("F1"), string.Empty, closedAt?.ToString("HH:mm:ss") ?? string.Empty, closedAt == null ? "Close" : "Closed",
+            contracts.ToString(), p.Ask.ToString("F2"), bid.ToString("F2"), p.TBid?.ToString("F2") ?? string.Empty, ((bid - p.Ask) * contracts * 100m).ToString("F2"),
+            p.CurrentPct?.ToString("F1"), p.TargetPct?.ToString("F0") ?? string.Empty, closedAt?.ToString("HH:mm:ss") ?? string.Empty, closedAt == null ? "Close" : "Closed",
             p.MinPct?.ToString("F1"), p.MaxPct?.ToString("F1"), string.Empty, "Practice", p.StopLossPct?.ToString("0.##")
         };
     }
@@ -1289,6 +1310,11 @@ public class TwoPanelChartsControl : UserControl
                 decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
                 var (level, itm, quoteSpot) = StrikeLevel(type, strike);
                 _practice = new PracticeState { Level = level, Itm = itm, EntrySpot = _lastLiveSpotPrice ?? quoteSpot, Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
+                if (decimal.TryParse(TargetSettingsStore.Load(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var practiceTargetPct) && practiceTargetPct > 0m)
+                {
+                    _practice.TargetPct = practiceTargetPct;
+                    _practice.TBid = Math.Round(ask * (1 + practiceTargetPct / 100m) + Form1.TargetCommissionPerContract, 2); // as a Demo trade's T_Bid
+                }
                 var projection = PracticeProjectionTable(type, strike); // here, before any await: same chain snapshot as the clicked row and the pretend trades
                 foreach (var pt in _practice.Trades)
                 {
@@ -1328,7 +1354,7 @@ public class TwoPanelChartsControl : UserControl
     // The Close of a practice: from the click on the Bid, or (pLine != null) because the spot reached the P-Line — then the entry says so and is the
     // "P-Line reached" block: the result, the pretend trades table and the images of that moment.
     // markSpot: the spot for the white rayita (the P-Line close passes the spot of the very instant of the cross, not the one after the fetch).
-    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine, decimal? markSpot = null, decimal? stopLoss = null)
+    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine, decimal? markSpot = null, decimal? stopLoss = null, decimal? target = null)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
@@ -1357,6 +1383,7 @@ public class TwoPanelChartsControl : UserControl
         var diff = bid - p.Ask;
         var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;
         var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**")
+            : target is { } tg ? string.Create(inv, $"**Target {tg:0.##}% — Close {nowEt:HH:mm:ss} ET**")
             : stopLoss is { } sl ? string.Create(inv, $"**Stop Loss -{sl:0.##}% — Close {nowEt:HH:mm:ss} ET**")
             : $"**Close {nowEt:HH:mm:ss} ET**";
         SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
@@ -3501,7 +3528,8 @@ public class TwoPanelChartsControl : UserControl
             $"{r.Cells["colTradeTimeLive"].Value}|{r.Cells["colTradeTypeLive"].Value}|{r.Cells["colTradeStrikeLive"].Value}";
         bool IsRemovableTarget(DataGridViewRow r) =>
             string.IsNullOrEmpty(r.Cells["colTradeExitTimeLive"].Value?.ToString())
-            && string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Demo", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Demo", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Practice", StringComparison.OrdinalIgnoreCase))
             && !string.IsNullOrEmpty(r.Cells["colTradeTBidLive"].Value?.ToString());
         void ReapplyTargetCellSelection()
         {
@@ -3534,7 +3562,8 @@ public class TwoPanelChartsControl : UserControl
             {
                 if (RowKey(r) != pick.Key) continue;
                 targetCellPick = null;
-                _form1.RemoveTradeTarget(_symbol, r.Index);
+                if (string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Practice", StringComparison.OrdinalIgnoreCase)) RemovePracticeTarget();
+                else _form1.RemoveTradeTarget(_symbol, r.Index);
                 e.Handled = true;
                 return;
             }
