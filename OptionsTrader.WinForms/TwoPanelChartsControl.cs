@@ -121,6 +121,39 @@ public class TwoPanelChartsControl : UserControl
         catch (Exception ex) { LogTelegramPushFailure(ex.Message); }
     }
 
+    // The ToS Imagen window's picture as a file (for Telegram), or null when that window is not open or cannot be captured (minimized). Never throws.
+    internal async Task<string?> CaptureTosImageFileAsync()
+    {
+        try
+        {
+            if (_tosImage is not { IsDisposed: false } window) { LogTelegramPushFailure("ToS Imagen cerrada: se envía sin ella"); return null; }
+            if (await window.CaptureChartPngAsync() is not { } png) { LogTelegramPushFailure("ToS Imagen no se pudo capturar (¿minimizada?)"); return null; }
+            var folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{_symbol.TrimStart('$')}_Close_{DateTime.Now:yyyyMMdd_HHmmss_fff}_tos.png");
+            await File.WriteAllBytesAsync(path, png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    // The trades grid of this control (where the practices live) as a file for Telegram. Null when it cannot be drawn.
+    private string? SaveTradesGridPicture()
+    {
+        try
+        {
+            if (_dgvTrades is not { IsHandleCreated: true, Width: > 0, Height: > 0 } grid) return null;
+            var folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{_symbol.TrimStart('$')}_Close_{DateTime.Now:yyyyMMdd_HHmmss_fff}_trades.png");
+            using var bmp = new Bitmap(grid.Width, grid.Height);
+            grid.DrawToBitmap(bmp, new Rectangle(Point.Empty, grid.Size));
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            return path;
+        }
+        catch { return null; }
+    }
+
     internal Label PollingTimeLabel { get; } = new()
     {
         Dock = DockStyle.Fill,
@@ -1391,6 +1424,18 @@ public class TwoPanelChartsControl : UserControl
                 $"\n\nDuration: {duration:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
             closes: true, chart, grid, external, belowExternalPath: oneMinute);
         _refreshOptionsGrid?.Invoke(); // the practice's strike is no longer pinned in the grid
+        if (Form1.IsTelegramEnabledFor(_symbol)) // Telegram: the charts, the trades grid and the ToS Imagen, one message after the other — marked as a practice
+        {
+            var cause = pLine is { } plv ? string.Create(inv, $"P-Line {plv:0.##}") : stopLoss is { } slv ? string.Create(inv, $"StopLoss -{slv:0.##}%")
+                : target is { } tgv ? string.Create(inv, $"Target {tgv:0.##}%") : "Manual";
+            var caption = string.Create(inv, $"PRACTICE {_symbol} {p.Type} {p.Strike:0.##} — Closed ({cause})\nEntry: {p.Ask:F2}  Exit: {bid:F2}\nPnL: {pct:+0.0;-0.0;0.0}%\nDuration: {duration:hh\\:mm\\:ss}");
+            await Task.Delay(300); // the trades grid mirror repaints with the closed practice row
+            var images = new List<(string Path, string Label)>();
+            if (chart != null) images.Add((chart, "Charts 1h / 15m"));
+            if (SaveTradesGridPicture() is { } gridPath) images.Add((gridPath, "Grid de trades"));
+            if (await CaptureTosImageFileAsync() is { } tosPath) images.Add((tosPath, "ToS Imagen"));
+            _ = Form1.SendClosePhotosAsync(_symbol, caption, images);
+        }
     }
 
     // The spot reached a P-Line while a practice is open: the practice closes right there. First a fresh chain request (or waiting for the one in

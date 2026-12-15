@@ -5332,6 +5332,7 @@ public partial class Form1 : Form
         // Refuerzo group: only the combined result row pushes to Telegram — the 2 source legs
         // close in the same instant with the same chart and would just triple the messages.
         var isReinforcementSourceLeg = tag is { ReinforcementGroupId: not null, IsReinforcementResult: false };
+        var sendClosePush = false;
         if (isReinforcementSourceLeg)
         {
             // no push — covered by the group's result row
@@ -5341,7 +5342,7 @@ public partial class Form1 : Form
                 // Refuerzo result: close photo only — it already shows the result trade's open line.
                 tag!.IsReinforcementResult ? null : tag.EntryImagePath, closeChartPath);
         else
-            _ = SendTradeCloseTelegramPushAsync(symbol, tradeId, type, strike, closeType, entryPrice, exitBid, pnlVal, pnlPctVal, duration, closeChartPath);
+            sendClosePush = true; // after the trades-grid picture below: it goes with the charts and the ToS Imagen
 
         // Screenshot TradeLog (Trades + Logger section of the form) — scroll the just-closed row
         // into view first, per explicit request, so it's actually visible in the capture even if
@@ -5356,6 +5357,8 @@ public partial class Form1 : Form
         }
         await Task.Delay(100); // let UI settle
         var tradeLogPath = CaptureTradeLogScreenshot(symbol, type);
+        if (sendClosePush)
+            _ = SendTradeCloseTelegramPushAsync(symbol, tradeId, type, strike, closeType, entryPrice, exitBid, pnlVal, pnlPctVal, duration, closeChartPath, tradeLogPath);
 
         // RTH_PriceAction note: the Close of this trade, labeled with the moment it closed, with the TradeLog screenshot
         // (taken just above) under the charts. A Refuerzo group closes 3 rows together — only the combined result row
@@ -5500,15 +5503,11 @@ public partial class Form1 : Form
     private async Task SendTradeCloseTelegramPushAsync(
         string symbol, int tradeId, string optionType, string strike, string closeType,
         decimal entryPrice, decimal exitPrice, decimal pnl, decimal pnlPercent, TimeSpan duration,
-        string? imagePath)
+        string? imagePath, string? tradeLogPath)
     {
         try
         {
-            if (imagePath == null) return; // no Live Chart open for this symbol — nothing to attach
             if (!IsTelegramEnabledFor(symbol)) return; // the symbol's Telegram checkbox is off: no pushes at all
-
-            var (botToken, chatId) = TelegramSettingsStore.Load();
-            if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
 
             var pnlSign = pnl >= 0 ? "+" : string.Empty;
             var caption =
@@ -5517,14 +5516,37 @@ public partial class Form1 : Form
                 $"PnL: {pnlSign}{pnl:F2} ({pnlSign}{pnlPercent:F1}%)\n" +
                 $"Duration: {duration:hh\\:mm\\:ss}";
 
-            var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, imagePath, caption);
-            if (ok && messageId.HasValue)
-                TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "TradeClose", DateTime.Now));
+            // One message after the other: the charts (panels 1 + 2), the trades grid and the ToS Imagen of the symbol (when its window is open).
+            var images = new List<(string Path, string Label)>();
+            if (imagePath != null) images.Add((imagePath, "Charts 1h / 15m"));
+            if (tradeLogPath != null) images.Add((tradeLogPath, "Grid de trades"));
+            if (_chartsTabForm != null && _chartsTabForm.Symbol == symbol && await _chartsTabForm.CaptureTosImageFileAsync() is { } tosPath)
+                images.Add((tosPath, "ToS Imagen"));
+            await SendClosePhotosAsync(symbol, caption, images);
         }
         catch
         {
             // Best-effort — never let a Telegram/network failure affect the already-closed trade.
         }
+    }
+
+    // The photos of a closed trade or practice, one message after the other (the caption of the result, then the label of each picture).
+    // The symbol's Telegram checkbox gates it. Never throws.
+    internal static async Task SendClosePhotosAsync(string symbol, string caption, List<(string Path, string Label)> images)
+    {
+        try
+        {
+            if (images.Count == 0 || !IsTelegramEnabledFor(symbol)) return;
+            var (botToken, chatId) = TelegramSettingsStore.Load();
+            if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
+            foreach (var (path, label) in images)
+            {
+                var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path, $"{caption}\n{label}");
+                if (ok && messageId.HasValue)
+                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "TradeClose", DateTime.Now));
+            }
+        }
+        catch { /* best-effort: a Telegram / network failure never touches the closed trade */ }
     }
 
     // Same-day (0DTE) Simulation trade that expired unattended (never manually closed) — per
