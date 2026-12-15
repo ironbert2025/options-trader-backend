@@ -42,6 +42,7 @@
   let onlyB = false;       // the quick flow after the prices: only B (A is optional)
   let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
   let hoverX = null;
+  let hoverBar = null; // the session candle (its slot index) under the mouse: its time is written on the bottom bar
   const msg = document.getElementById('msg'), ask = document.getElementById('ask'), priceBox = document.getElementById('price');
   let img = null, pixels = null, cal = null, data = null, empty = 'Cargando…';
   let picking = null;      // while calibrating: the points taken so far
@@ -199,7 +200,7 @@
     const RY = p => (rTop - p) * rk;
     const slot = slotBase * (rth.free ? rth.xz : 1), x0 = left + (rth.free ? rth.xo : 0);
     const BX = i => x0 + i * slot + slot / 2;
-    rlay = { left, right, rTop, rk, slot, slotBase };
+    rlay = { left, right, rTop, rk, slot, slotBase, x0 };
 
     g.save(); g.beginPath(); g.rect(left - (rth.free ? 0 : 4), 0, W - left + 4, H); g.clip();
     g.fillStyle = '#000'; g.fillRect(left, 0, W - left, H);
@@ -243,6 +244,14 @@
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
       g.fillText(label, BX(i) - slot / 2, labelsY);
     g.restore();
+    if (hoverBar != null && bars.some(b => b.i === hoverBar)) { // the hovered candle's time (Eastern, 9:30 + 15 min per slot), over the fixed labels
+      const mins = 9 * 60 + 30 + hoverBar * 15, text = Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0');
+      g.font = 'bold 12px Segoe UI'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+      const w = g.measureText(text).width + 8, cx = Math.min(Math.max(BX(hoverBar), w / 2), W - w / 2);
+      g.fillStyle = '#000'; g.fillRect(cx - w / 2, labelsY - 13, w, 17);
+      g.fillStyle = '#ffeb3b'; g.fillText(text, cx, labelsY);
+      g.textAlign = 'left';
+    }
     if (data) {
       g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
       g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${data.source ? ' · ' + (data.source === 'csv' ? 'CSV' : 'websocket') : ''}${bars.length ? '' : ' · sin velas RTH'}${rth.free ? ' · libre (doble clic: alinear)' : ''}`, left + 4, 18);
@@ -596,8 +605,15 @@
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
+  c.onmouseleave = () => { if (hoverBar != null) { hoverBar = null; draw(); } };
   c.onmousemove = e => {
     c.style.cursor = rlay && !picking && !marking && !arrowing && e.clientX >= rlay.right && e.clientX < rlay.right + AXIS ? 'ns-resize' : '';
+    if (rlay && data && !picking && !marking) { // over a session candle (its width, from its low to its high): the time on the bottom bar
+      const y = e.clientY - c.getBoundingClientRect().top, i = Math.floor((e.clientX - rlay.x0) / rlay.slot);
+      const bar = e.clientX >= rlay.left && e.clientX < rlay.right ? data.candles.find(b => b.i === i) : null;
+      const over = bar && y >= (rlay.rTop - bar.h) * rlay.rk - 2 && y <= (rlay.rTop - bar.l) * rlay.rk + 2 ? i : null;
+      if (over !== hoverBar) { hoverBar = over; draw(); }
+    }
     if (marking && view) { hoverX = imageX(e); draw(); }
     else if (arrowing && arrowing.x != null) { hoverPt = { x: e.clientX, y: e.clientY - c.getBoundingClientRect().top }; draw(); }
   };
