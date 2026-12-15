@@ -483,6 +483,24 @@ internal sealed class CandleDetailForm : Form
     private const int ClientWidth = 380;
     private const double FirstCandleXPx = 0.2 * (OldClientWidth - PriceAxisWidthPx);
 
+    // The title bar is turquoise (white text) so this window is told apart at a glance on the monitors. Windows 11 paints it whether
+    // the window is active or not; on an older Windows the call is ignored and the bar stays as it is.
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            var caption = 0x00A9B800; // COLORREF 0x00BBGGRR of #00B8A9
+            var text = 0x00FFFFFF;
+            DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int)); // DWMWA_CAPTION_COLOR
+            DwmSetWindowAttribute(Handle, 36, ref text, sizeof(int));    // DWMWA_TEXT_COLOR
+        }
+        catch { /* no dwmapi: keep the normal title bar */ }
+    }
+
     // panelHeight: the height of the 15m panel it came from, so both charts have the same vertical size.
     public CandleDetailForm(string symbol, int panelHeight)
     {
