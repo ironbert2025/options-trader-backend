@@ -4994,8 +4994,8 @@
   // Everything is saved by C# (messages 'bbvol' / 'bbvoldot': the last one of a candle wins) so it comes back after a reload.
   const BBVOL_RETRACE = 0.30;
   let bbVolEnabled = false, bbVolVisible = true, lastBbBands = null;
-  const bbVolArrows = new Map(); // candle time -> 'up' | 'down'
-  const bbVolDots = new Map();   // candle time -> 'up' | 'down' (the direction of the move that broke)
+  const bbVolArrows = new Map(); // candle time -> { dir: 'up' | 'down', ts: unix seconds of the instant it fired }
+  const bbVolDots = new Map();   // candle time -> { dir (the direction of the move that broke), ts }
   function enableBbVol(visible) {
     bbVolEnabled = true; bbVolVisible = visible !== false;
     if (!bbVolAttached) { candleSeries.attachPrimitive(bbVolPrimitive); bbVolAttached = true; }
@@ -5003,15 +5003,19 @@
   }
   function setBbVolVisible(visible) { bbVolVisible = visible !== false; if (bbVolEnabled) forceRepaint(); }
   function setBbVolSignals(list) { // the saved ones, from C# (in the order they were written: the last of a candle wins)
-    for (const s of list || []) (s.kind === 'dot' ? bbVolDots : bbVolArrows).set(s.time, s.dir);
+    for (const s of list || []) (s.kind === 'dot' ? bbVolDots : bbVolArrows).set(s.time, { dir: s.dir, ts: s.ts ?? null });
     if (bbVolEnabled) forceRepaint();
   }
   function fireBbVol(map, type, time, dir) {
-    if (map.get(time) === dir) return;
-    map.set(time, dir); // replaces the opposite one of this candle, if any
-    try { window.chrome.webview.postMessage({ type, time, dir }); } catch { }
+    if (map.get(time)?.dir === dir) return;
+    const ts = Math.floor(Date.now() / 1000); // the instant it fired
+    map.set(time, { dir, ts }); // replaces the opposite one of this candle, if any
+    try { window.chrome.webview.postMessage({ type, time, dir, ts }); } catch { }
     forceRepaint();
   }
+  // hh:mm:ss in New York time (the chart's own clock: 9:30 is the open), no leading zero on the hour
+  const bbVolClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  function bbVolTime(ts) { return ts == null ? '' : bbVolClock.format(new Date(ts * 1000)).replace(/^0/, ''); }
   function evaluateBbVol() {
     if (!bbVolEnabled || dailyMode || !lastBbBands || allCandles.length < 2) return;
     const c = allCandles[allCandles.length - 1], p = allCandles[allCandles.length - 2];
@@ -5062,8 +5066,15 @@
                     return x == null || y == null ? null : { x: x * hpr, y: y * vpr };
                   };
                   const gap = 6 * vpr;
-                  for (const [time, dir] of bbVolArrows) { // up: under the candle; down: over it
-                    const up = dir === 'up', pt = spot(time, !up);
+                  ctx.font = `600 ${Math.round(10.5 * hpr)}px Segoe UI, sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+                  const label = (ts, cx, cy, belowCenter, color) => { // the instant, to the left of the icon: below its middle or above it
+                    const text = bbVolTime(ts);
+                    if (!text) return;
+                    ctx.fillStyle = `rgb(${color})`;
+                    ctx.fillText(text, cx - r - 7 * hpr, cy + (belowCenter ? 1 : -1) * r * 0.62);
+                  };
+                  for (const [time, sig] of bbVolArrows) { // up: under the candle; down: over it
+                    const up = sig.dir === 'up', pt = spot(time, !up);
                     if (!pt) continue;
                     const cx = pt.x, cy = pt.y + (up ? gap + r : -gap - r), color = up ? '25, 230, 180' : '255, 59, 77';
                     ctx.save();
@@ -5075,18 +5086,20 @@
                     ctx.moveTo(cx - h * 0.8, cy + d * (-h + h * 0.8)); ctx.lineTo(cx, cy - d * h); ctx.lineTo(cx + h * 0.8, cy + d * (-h + h * 0.8)); // the head
                     ctx.stroke();
                     ctx.restore();
+                    label(sig.ts, cx, cy, up, color); // up: below-left of the arrow; down: above-left
                   }
-                  for (const [time, dir] of bbVolDots) { // a move up broke: over the candle; a move down: under it
-                    const up = dir === 'up', pt = spot(time, up);
+                  for (const [time, sig] of bbVolDots) { // a move up broke: over the candle; a move down: under it
+                    const up = sig.dir === 'up', pt = spot(time, up);
                     if (!pt) continue;
                     let off = gap + r;
                     // the arrow of the opposite direction sits on the same side of this candle: the dot goes beyond it
-                    if (bbVolArrows.get(time) === (up ? 'down' : 'up')) off += 2 * r + 8 * vpr;
+                    if (bbVolArrows.get(time)?.dir === (up ? 'down' : 'up')) off += 2 * r + 8 * vpr;
                     const cx = pt.x, cy = pt.y + (up ? -off : off), color = '154, 160, 166';
                     ctx.save();
                     halo(cx, cy, color);
                     ctx.fillStyle = `rgb(${color})`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.28, 0, Math.PI * 2); ctx.fill();
                     ctx.restore();
+                    label(sig.ts, cx, cy, !up, color); // a move up (dot over the candle): above-left of the dot; down: below-left
                   }
                 });
               } catch { /* never let a draw failure kill the pane's render loop */ }

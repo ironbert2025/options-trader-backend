@@ -1673,14 +1673,14 @@ public class ChartPanel : Panel
                 {
                     // An arrow of "Saliendo de Bollinger con Volatilidad" fired on the forming candle: kept so it comes back after a reload.
                     if (_symbol != null && root.TryGetProperty("time", out var bbTime) && bbTime.TryGetInt64(out var bbT) && root.TryGetProperty("dir", out var bbDir))
-                        BbVolSignalStore.Append(_symbol, bbT, bbDir.GetString() ?? "up");
+                        BbVolSignalStore.Append(_symbol, bbT, bbDir.GetString() ?? "up", "arrow", root.TryGetProperty("ts", out var bbTs) && bbTs.TryGetInt64(out var bbTsV) ? bbTsV : null);
                     break;
                 }
                 case "bbvoldot":
                 {
                     // The movement broke (30% retrace from the extreme back to the band): the gray dot, kept the same way.
                     if (_symbol != null && root.TryGetProperty("time", out var bdTime) && bdTime.TryGetInt64(out var bdT) && root.TryGetProperty("dir", out var bdDir))
-                        BbVolSignalStore.Append(_symbol, bdT, bdDir.GetString() ?? "up", "dot");
+                        BbVolSignalStore.Append(_symbol, bdT, bdDir.GetString() ?? "up", "dot", root.TryGetProperty("ts", out var bdTs) && bdTs.TryGetInt64(out var bdTsV) ? bdTsV : null);
                     break;
                 }
                 case "entryspot_delete":
