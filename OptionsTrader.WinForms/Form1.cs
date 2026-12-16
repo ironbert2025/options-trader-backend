@@ -5590,20 +5590,32 @@ public partial class Form1 : Form
             if (images.Count == 0 || !IsTelegramEnabledFor(symbol)) return;
             var (botToken, chatId) = TelegramSettingsStore.Load();
             if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
-            foreach (var (path, label) in images)
-            {
-                var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path, $"{caption}\n{label}");
-                if (ok && messageId.HasValue)
-                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "TradeClose", DateTime.Now));
-            }
+            await SendDescriptionAndPhotosAsync(botToken, chatId, symbol, "TradeClose", caption, images.Select(i => i.Path));
         }
         catch { /* best-effort: a Telegram / network failure never touches the closed trade */ }
     }
 
+    // The description once, as its own text message, and then each picture with no caption. Every message id is kept so
+    // "Eliminar pushes de Telegram" removes them all.
+    private static async Task SendDescriptionAndPhotosAsync(string botToken, string chatId, string symbol, string kind, string description, IEnumerable<string> paths)
+    {
+        void Keep(bool ok, long? messageId)
+        {
+            if (ok && messageId.HasValue) TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, kind, DateTime.Now));
+        }
+        var (sent, _, textId) = await TelegramNotifier.SendAsync(botToken, chatId, description, symbol);
+        Keep(sent, textId);
+        foreach (var path in paths)
+        {
+            var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path);
+            Keep(ok, messageId);
+        }
+    }
+
     // Same-day (0DTE) Simulation trade that expired unattended (never manually closed) — per
     // explicit request, pushes BOTH the entry and close chart snapshots (Telegram has no
-    // multi-photo caption API, so this sends two separate photo messages, entry first) with a
-    // caption that's explicit about this being a Simulation-only expiration, not a real/demo trade.
+    // multi-photo caption API, so this sends the description and then two photo messages, entry first), with a
+    // description that's explicit about this being a Simulation-only expiration, not a real/demo trade.
     private async Task SendSimulationExpiredTelegramPushAsync(
         string symbol, string optionType, string strike, decimal entryPrice, decimal exitPrice,
         decimal pnl, decimal pnlPercent, string? entryImagePath, string? closeImagePath)
@@ -5622,18 +5634,8 @@ public partial class Form1 : Form
                 $"Entry: {entryPrice:F2}  Exit: {exitPrice:F2}\n" +
                 $"PnL: {pnlSign}{pnl:F2} ({pnlSign}{pnlPercent:F1}%)";
 
-            if (entryImagePath != null)
-            {
-                var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, entryImagePath, caption);
-                if (ok && messageId.HasValue)
-                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "SimulationExpired", DateTime.Now));
-            }
-            if (closeImagePath != null)
-            {
-                var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, closeImagePath, caption);
-                if (ok && messageId.HasValue)
-                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "SimulationExpired", DateTime.Now));
-            }
+            await SendDescriptionAndPhotosAsync(botToken, chatId, symbol, "SimulationExpired", caption,
+                new[] { entryImagePath, closeImagePath }.OfType<string>());
         }
         catch
         {
