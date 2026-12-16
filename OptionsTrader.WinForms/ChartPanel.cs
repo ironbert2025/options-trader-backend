@@ -2498,6 +2498,7 @@ public class ChartPanel : Panel
             if (watch.Period == 20 && watch.WatchingUp && justClosed.High >= currentSma)
                 s_sma20TechoTouched = true;
 
+/*
             var isGreen = justClosed.Close > justClosed.Open;
             var isRed   = justClosed.Close < justClosed.Open;
 
@@ -2543,6 +2544,7 @@ public class ChartPanel : Panel
             // per explicit request to only send the combined image.
             EventLogStore.Append(_symbol, "Hora", $"PisoTecho{evento}", pisoTecho, caption, justClosed.Close, $"SMA{watch.Period}={currentSma.Value:F2}");
             OnPisoTechoResolvedEvent?.Invoke(evento, pisoTecho, AppendVolatilityArmSuffix(evento, pisoTecho, caption));
+*/
         }
 
         EvaluateFirstReboundLabel();
@@ -4118,7 +4120,7 @@ public class ChartPanel : Panel
         }
         else if (_mode == ChartPanelMode.Hourly15)
         {
-            EvaluatePisoTechoGapLive(candle.Close);
+            // EvaluatePisoTechoGapLive(candle.Close);
             EvaluateBollingerWideningLabel(candle.Close);
             EvaluateSmaCrossWatches(candle.Close);
         }
@@ -4287,7 +4289,7 @@ public class ChartPanel : Panel
         }
         else if (_mode == ChartPanelMode.Hourly15)
         {
-            EvaluatePisoTechoGapLive(price);
+            // EvaluatePisoTechoGapLive(price);
             EvaluateBollingerWideningLabel(price);
             EvaluateSmaCrossWatches(price);
         }
