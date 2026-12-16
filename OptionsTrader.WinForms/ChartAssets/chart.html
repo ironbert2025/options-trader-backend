@@ -4985,12 +4985,12 @@
   }
 
   // ---- "Saliendo de Bollinger con Volatilidad" (panel 2 of the Charts tab, see enableBbVol): evaluated on the FORMING candle only, on every live update.
-  // ARROW. Up: the spot over the middle band (inside the bands or already beyond the upper one) AND both bands opening (upper up, lower down, against the previous
+  // ARROW. Up: the spot between the middle band and the upper one (touching it at most) AND both bands opening (upper up, lower down, against the previous
   // candle) AND the spot above its candle's open and the previous close. Down: the same the other way. The moment the three hold the arrow is drawn
   // and stays (when the candle closes and while the candle is on the chart) — until the opposite one fires on that same candle: a candle has ONE direction.
   // DOT (the movement breaks). The price went out of the band (the wick counts: the candle's high over the upper band, its low under the lower one — or
   // the previous candle did and closed outside) and has retraced 30% of the way from that extreme back to the band: a gray dot above the candle for a
-  // move up, below it for a move down. Also one per candle, the opposite replaces it. A dot only comes after a live arrow of its direction (see bbVolWalk).
+  // move up, below it for a move down. Also one per candle, the opposite replaces it. Arrows and dots are independent of each other.
   // Everything is saved by C# (messages 'bbvol' / 'bbvoldot': the last one of a candle wins) so it comes back after a reload.
   const BBVOL_RETRACE = 0.30;
   let bbVolEnabled = false, bbVolVisible = true, lastBbBands = null;
@@ -5016,22 +5016,6 @@
   // hh:mm:ss in New York time (the chart's own clock: 9:30 is the open), no leading zero on the hour
   const bbVolClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
   function bbVolTime(ts) { return ts == null ? '' : bbVolClock.format(new Date(ts * 1000)).replace(/^0/, ''); }
-  // The signals in the order they happened. A dot only counts after an arrow of its direction that is still "alive": the latest arrow
-  // of that session, with no dot since it (one arrow gives one dot at most). Returns that live arrow and the candles whose dot counts.
-  function bbVolWalk() {
-    const events = [];
-    for (const [time, sig] of bbVolArrows) events.push({ time, sig, isDot: false });
-    for (const [time, sig] of bbVolDots) events.push({ time, sig, isDot: true });
-    events.sort((a, b) => a.time - b.time || (a.sig.ts ?? 0) - (b.sig.ts ?? 0) || a.isDot - b.isDot);
-    let live = null;
-    const dots = new Set();
-    for (const e of events) {
-      if (live && Math.floor(live.time / 86400) !== Math.floor(e.time / 86400)) live = null;
-      if (!e.isDot) live = e;
-      else if (live && live.sig.dir === e.sig.dir) { dots.add(e.time); live = null; }
-    }
-    return { live, dots };
-  }
   // The Simulator has no live updates (it reloads the whole chart at every step), so the replayed ticks are fed here: the same
   // rules run on candles built from them, with the simulated clock. null on the live charts.
   let bbVolSim = null; // { candles, bands, now }
@@ -5066,30 +5050,20 @@
     const c = list[list.length - 1], p = list[list.length - 2];
     const { cur, prev } = bands, price = c.close; // the forming candle's close is the live spot
     if (cur.u > prev.u && cur.l < prev.l) { // both bands opening at the same time
-      // past the middle band on the side of the move, inside the bands or already beyond them
-      const dir = (price >= cur.m && price > c.open && price > p.close) ? 'up'
-                : (price <= cur.m && price < c.open && price < p.close) ? 'down' : null;
-      if (dir && bbVolArrows.get(c.time)?.dir !== dir) {
-        fireBbVol(bbVolArrows, 'bbvol', c.time, dir);
-        bbVolArrows.get(c.time).ex = price; // the extreme since the arrow: the retrace has to happen after it
-      }
+      // between the middle band and the one on the side of the move, touching it at most
+      const dir = (price >= cur.m && price <= cur.u && price > c.open && price > p.close) ? 'up'
+                : (price <= cur.m && price >= cur.l && price < c.open && price < p.close) ? 'down' : null;
+      if (dir) fireBbVol(bbVolArrows, 'bbvol', c.time, dir);
     }
-    // the move broke: only for the live arrow, the extreme over / under the band and the spot back 30% of the way to the band
-    const { live, dots } = bbVolWalk();
-    if (!live || Math.floor(live.time / 86400) !== Math.floor(c.time / 86400)) return;
-    const up = live.sig.dir === 'up';
-    const best = up ? Math.max : Math.min;
-    const onThisCandle = live.time === c.time;
-    if (onThisCandle && live.sig.ex != null) live.sig.ex = best(live.sig.ex, price);
-    const extremes = [{ ex: onThisCandle ? (live.sig.ex ?? (up ? c.high : c.low)) : (up ? c.high : c.low), band: up ? cur.u : cur.l }];
-    if (!onThisCandle && (up ? p.close > prev.u : p.close < prev.l)) extremes.push({ ex: up ? p.high : p.low, band: up ? prev.u : prev.l });
-    const reach = e => up ? e.ex - e.band : e.band - e.ex;
-    const out = extremes.filter(e => reach(e) > 0).sort((a, b) => reach(b) - reach(a))[0];
-    if (!out) return;
-    const broke = up ? price <= out.ex - BBVOL_RETRACE * reach(out) : price >= out.ex + BBVOL_RETRACE * reach(out);
-    if (!broke) return;
-    if (bbVolDots.has(c.time) && !dots.has(c.time)) bbVolDots.delete(c.time); // a saved one that does not count
-    fireBbVol(bbVolDots, 'bbvoldot', c.time, live.sig.dir);
+    // the move up: the highest high over the band (this candle's, or the previous one's if it closed outside), and the spot back 30% of the way to the band
+    const upExtremes = [{ ex: c.high, band: cur.u }];
+    if (p.close > prev.u) upExtremes.push({ ex: p.high, band: prev.u });
+    const up = upExtremes.filter(e => e.ex > e.band).sort((a, b) => (b.ex - b.band) - (a.ex - a.band))[0];
+    if (up && price <= up.ex - BBVOL_RETRACE * (up.ex - up.band)) fireBbVol(bbVolDots, 'bbvoldot', c.time, 'up');
+    const dnExtremes = [{ ex: c.low, band: cur.l }];
+    if (p.close < prev.l) dnExtremes.push({ ex: p.low, band: prev.l });
+    const dn = dnExtremes.filter(e => e.ex < e.band).sort((a, b) => (b.band - b.ex) - (a.band - a.ex))[0];
+    if (dn && price >= dn.ex + BBVOL_RETRACE * (dn.band - dn.ex)) fireBbVol(bbVolDots, 'bbvoldot', c.time, 'down');
   }
   class BbVolPrimitive {
     constructor() { this._chart = null; }
@@ -5142,9 +5116,7 @@
                     ctx.restore();
                     label('a' + time, sig.ts, cx, cy, r, up, color); // up: below-left of the arrow; down: above-left
                   }
-                  const counted = bbVolWalk().dots;
                   for (const [time, sig] of bbVolDots) { // a move up broke: over the candle; a move down: under it
-                    if (!counted.has(time)) continue; // no arrow before it
                     const up = sig.dir === 'up', pt = spot(time, up);
                     if (!pt) continue;
                     let off = gap + dotR;
