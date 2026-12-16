@@ -24,8 +24,9 @@ internal sealed class EtfTosImagesForm : Form
     {
         Text = "ToS Imagen — SPY / QQQ / IWM / DIA";
         BackColor = Color.Black;
-        WindowState = FormWindowState.Maximized;
-        ClientSize = new Size(1400, 800);
+        // a normal window just big enough for the four charts (inside the screen); WindowPlacement then keeps what the user chooses
+        var screen = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+        ClientSize = new Size(Math.Min(1120, screen.Width - 20), Math.Min(830, screen.Height - 40));
         StartPosition = FormStartPosition.CenterScreen;
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };

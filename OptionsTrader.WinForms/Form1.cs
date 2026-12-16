@@ -4510,13 +4510,13 @@ public partial class Form1 : Form
                 {
                     _etfTosImagesForm = new EtfTosImagesForm(_historyClient!, _liveFeed!);
                     _etfTosImagesForm.BarSpacing = barSpacing;
-                    WindowPlacement.Remember(_etfTosImagesForm, "etf_tos");
+                    WindowPlacement.Remember(_etfTosImagesForm, "etf_tos_window"); // a new key: the maximized one saved before is not taken
                     _etfTosImagesForm.Show();
                     return;
                 }
             }
             if (barSpacing != null) _etfTosImagesForm.BarSpacing = barSpacing; // the panel 2 that asked last
-            if (_etfTosImagesForm.WindowState == FormWindowState.Minimized) _etfTosImagesForm.WindowState = FormWindowState.Maximized;
+            if (_etfTosImagesForm.WindowState == FormWindowState.Minimized) _etfTosImagesForm.WindowState = FormWindowState.Normal;
             _etfTosImagesForm.Activate();
         }
         catch (Exception ex)
