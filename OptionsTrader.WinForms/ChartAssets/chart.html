@@ -5008,9 +5008,9 @@
   }
   function fireBbVol(map, type, time, dir) {
     if (map.get(time)?.dir === dir) return;
-    const ts = Math.floor(Date.now() / 1000); // the instant it fired
+    const ts = bbVolSim ? bbVolSim.now : Math.floor(Date.now() / 1000); // the instant it fired (the Simulator: its own clock)
     map.set(time, { dir, ts }); // replaces the opposite one of this candle, if any
-    try { window.chrome.webview.postMessage({ type, time, dir, ts }); } catch { }
+    if (!bbVolSim) try { window.chrome.webview.postMessage({ type, time, dir, ts }); } catch { } // a simulation saves nothing
     forceRepaint();
   }
   // hh:mm:ss in New York time (the chart's own clock: 9:30 is the open), no leading zero on the hour
@@ -5032,10 +5032,39 @@
     }
     return { live, dots };
   }
+  // The Simulator has no live updates (it reloads the whole chart at every step), so the replayed ticks are fed here: the same
+  // rules run on candles built from them, with the simulated clock. null on the live charts.
+  let bbVolSim = null; // { candles, bands, now }
+  function bbVolSimReset(prior) { // the candles before the simulated day; drops every mark
+    bbVolSim = { candles: (prior || []).map(c => Object.assign({}, c)), bands: null, now: 0 };
+    bbVolArrows.clear(); bbVolDots.clear();
+    forceRepaint();
+  }
+  function bbVolSimFeed(ticks) { // [candle time, price, unix seconds], in order
+    if (!bbVolSim) return;
+    const list = bbVolSim.candles, period = 20, mult = 2;
+    const bandsAt = end => {
+      let sum = 0; for (let i = end - period; i < end; i++) sum += list[i].close;
+      const m = sum / period;
+      let v = 0; for (let i = end - period; i < end; i++) v += (list[i].close - m) ** 2;
+      const s = Math.sqrt(v / period);
+      return { u: m + mult * s, m, l: m - mult * s };
+    };
+    for (const [time, price, ts] of ticks) {
+      let c = list[list.length - 1];
+      if (!c || c.time !== time) list.push(c = { time, open: price, high: price, low: price, close: price });
+      else { c.high = Math.max(c.high, price); c.low = Math.min(c.low, price); c.close = price; }
+      if (list.length <= period) continue;
+      bbVolSim.bands = { cur: bandsAt(list.length), prev: bandsAt(list.length - 1) };
+      bbVolSim.now = ts;
+      evaluateBbVol();
+    }
+  }
   function evaluateBbVol() {
-    if (!bbVolEnabled || dailyMode || !lastBbBands || allCandles.length < 2) return;
-    const c = allCandles[allCandles.length - 1], p = allCandles[allCandles.length - 2];
-    const { cur, prev } = lastBbBands, price = c.close; // the forming candle's close is the live spot
+    const list = bbVolSim ? bbVolSim.candles : allCandles, bands = bbVolSim ? bbVolSim.bands : lastBbBands;
+    if (!bbVolEnabled || dailyMode || !bands || list.length < 2) return;
+    const c = list[list.length - 1], p = list[list.length - 2];
+    const { cur, prev } = bands, price = c.close; // the forming candle's close is the live spot
     if (cur.u > prev.u && cur.l < prev.l) { // both bands opening at the same time
       // past the middle band on the side of the move, inside the bands or already beyond them
       const dir = (price >= cur.m && price > c.open && price > p.close) ? 'up'

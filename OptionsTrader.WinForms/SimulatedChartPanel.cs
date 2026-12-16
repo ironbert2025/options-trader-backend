@@ -427,6 +427,57 @@ public class SimulatedChartPanel : Panel
         await _webView.CoreWebView2.ExecuteScriptAsync($"removePisoTechoRefLine({period});");
     }
 
+    // ---- "Saliendo de Bollinger con Volatilidad" on the 15m RTH panel, like the live Charts tab. The replayed day's ticks are fed
+    // up to the simulation clock: a jump forward goes through everything in between, a jump back starts over. Nothing is saved.
+    private IReadOnlyList<CandleData>? _bbVolTicks;
+    private DateOnly _bbVolDay;
+    private int _bbVolNext;            // the first tick not fed yet
+    private DateTime _bbVolUpTo;
+    private bool? _bbVolShown;
+
+    public async Task FeedBbVolAsync(IReadOnlyList<CandleData> ticks, DateOnly day, DateTime uptoUtc)
+    {
+        if (_mode != ChartPanelMode.Fifteen_RTH) return;
+        if (_readyTcs != null) await _readyTcs.Task;
+        if (_webView.CoreWebView2 == null) return;
+
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var script = new System.Text.StringBuilder();
+        var visible = BbVolSettingsStore.Visible;
+        if (!ReferenceEquals(ticks, _bbVolTicks) || day != _bbVolDay || uptoUtc < _bbVolUpTo)
+        {
+            var before = ticks.Where(t => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(t.Time, EasternZone)) < day).ToList();
+            var prior = CandleAggregation.AggregateToInterval(CandleAggregation.FilterSession(before, rthOnly: true), 15, rthOnly: true);
+            _bbVolNext = before.Count;
+            _bbVolTicks = ticks;
+            _bbVolDay = day;
+            _bbVolShown = visible;
+            script.Append($"enableBbVol({(visible ? "true" : "false")}); bbVolSimReset({ToChartJson(prior)});");
+        }
+        else if (_bbVolShown != visible)
+        {
+            _bbVolShown = visible;
+            script.Append($"setBbVolVisible({(visible ? "true" : "false")});");
+        }
+        _bbVolUpTo = uptoUtc;
+
+        var feed = new System.Text.StringBuilder();
+        for (; _bbVolNext < ticks.Count && ticks[_bbVolNext].Time <= uptoUtc; _bbVolNext++)
+        {
+            var t = ticks[_bbVolNext];
+            var eastern = TimeZoneInfo.ConvertTimeFromUtc(t.Time, EasternZone);
+            var minutes = (eastern.TimeOfDay - new TimeSpan(9, 30, 0)).TotalMinutes;
+            if (minutes < 0 || minutes >= 390) continue; // regular session only, like the panel
+            var bucket = ToFakeUtcEpochSeconds(CandleAggregation.FifteenMinRthBucketStartUtc(t.Time));
+            var ts = new DateTimeOffset(DateTime.SpecifyKind(t.Time, DateTimeKind.Utc)).ToUnixTimeSeconds();
+            // a 1-minute candle (days without ticks) gives its four prices; a tick gives one
+            foreach (var price in t.High == t.Low ? new[] { t.Close } : new[] { t.Open, t.High, t.Low, t.Close })
+                feed.Append(string.Create(inv, $"[{bucket},{price},{ts}],"));
+        }
+        if (feed.Length > 0) script.Append($"bbVolSimFeed([{feed}]);");
+        if (script.Length > 0) await _webView.CoreWebView2.ExecuteScriptAsync(script.ToString());
+    }
+
     private async Task RunScriptAsync(string jsFunction, List<CandleData> candles)
     {
         if (_webView.CoreWebView2 == null) return;

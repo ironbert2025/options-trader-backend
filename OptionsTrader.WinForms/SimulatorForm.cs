@@ -2514,6 +2514,7 @@ public class SimulatorForm : Form
         _ = _hourlyChart.CargarHastaPasoAsync(
             CandleAggregation.AggregateToHourlyRthBuckets(hourlyUpToNow), visibleDays: 7, _simDate);
         _ = _rthChart.CargarHastaPasoAsync(rthCandles, visibleDays: 3, _simDate);
+        _ = _rthChart.FeedBbVolAsync(_intradayCandles, _simDate, uptoUtc); // "Saliendo de Bollinger con Volatilidad", on the simulated clock
         _ = _fullChart.CargarHastaPasoAsync(CandleAggregation.AggregateToInterval(
             intradayUpToNow, 15, rthOnly: false), visibleDays: 3, _simDate);
 
