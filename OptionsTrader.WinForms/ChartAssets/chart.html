@@ -4998,7 +4998,7 @@
   const bbVolDots = new Map();   // candle time -> { dir (the direction of the move that broke), ts }
   function enableBbVol(visible) {
     bbVolEnabled = true; bbVolVisible = visible !== false;
-    if (!bbVolAttached) { candleSeries.attachPrimitive(bbVolPrimitive); bbVolAttached = true; }
+    if (!bbVolAttached) { candleSeries.attachPrimitive(bbVolPrimitive); chart.subscribeCrosshairMove(p => bbVolPointer(p.point)); bbVolAttached = true; }
     forceRepaint();
   }
   function setBbVolVisible(visible) { bbVolVisible = visible !== false; if (bbVolEnabled) forceRepaint(); }
@@ -5108,11 +5108,10 @@
                   const ctx = scope.context, hpr = scope.horizontalPixelRatio, vpr = scope.verticalPixelRatio;
                   const ts = self._chart.timeScale();
                   const spacing = ts.options().barSpacing || 8;
-                  const r = Math.max(8, Math.min(15, spacing * 1.0)) * hpr;
-                  const halo = (cx, cy, color) => {
-                    ctx.lineWidth = 2 * hpr; ctx.strokeStyle = `rgba(${color}, 0.22)`; ctx.beginPath(); ctx.arc(cx, cy, r + 4 * hpr, 0, Math.PI * 2); ctx.stroke();
-                    ctx.lineWidth = 2 * hpr; ctx.strokeStyle = `rgba(${color}, 0.45)`; ctx.beginPath(); ctx.arc(cx, cy, r + 1.5 * hpr, 0, Math.PI * 2); ctx.stroke();
-                    ctx.fillStyle = 'rgba(8, 16, 22, 0.88)'; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+                  const r = Math.max(7, Math.min(9, spacing)) * hpr, dotR = r * 2 / 3; // the gray dot is the smaller one
+                  const hits = []; // where each icon ended up (CSS px), to show its time under the mouse
+                  const disc = (cx, cy, radius, color) => {
+                    ctx.fillStyle = 'rgba(8, 16, 22, 0.88)'; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
                     ctx.lineWidth = 1.5 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.stroke();
                   };
                   const spot = (time, above) => { // where an icon goes: over the candle's high or under its low
@@ -5123,42 +5122,42 @@
                   };
                   const gap = 6 * vpr;
                   ctx.font = `600 ${Math.round(10.5 * hpr)}px Segoe UI, sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-                  const label = (ts, cx, cy, belowCenter, color) => { // the instant, to the left of the icon: below its middle or above it
-                    const text = bbVolTime(ts);
-                    if (!text) return;
+                  const label = (key, ts, cx, cy, radius, belowCenter, color) => { // the instant, only for the icon under the mouse
+                    hits.push({ key, x: cx / hpr, y: cy / vpr, r: radius / hpr });
+                    if (key !== bbVolHover) return;
                     ctx.fillStyle = `rgb(${color})`;
-                    ctx.fillText(text, cx - r - 7 * hpr, cy + (belowCenter ? 1 : -1) * r * 0.62);
+                    ctx.fillText(bbVolTime(ts), cx - radius - 4 * hpr, cy + (belowCenter ? 1 : -1) * radius * 0.62);
                   };
                   for (const [time, sig] of bbVolArrows) { // up: under the candle; down: over it
                     const up = sig.dir === 'up', pt = spot(time, !up);
                     if (!pt) continue;
                     const cx = pt.x, cy = pt.y + (up ? gap + r : -gap - r), color = up ? '25, 230, 180' : '255, 59, 77';
                     ctx.save();
-                    halo(cx, cy, color);
-                    ctx.lineWidth = 1 * hpr; ctx.strokeStyle = `rgba(${color}, 0.8)`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2); ctx.stroke(); // inner circle
-                    const h = r * 0.34, d = up ? -1 : 1;
+                    disc(cx, cy, r, color);
+                    const h = r * 0.52, d = up ? -1 : 1;
                     ctx.lineWidth = 1.6 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
                     ctx.beginPath(); ctx.moveTo(cx, cy - d * h); ctx.lineTo(cx, cy + d * h);                 // the shaft
                     ctx.moveTo(cx - h * 0.8, cy + d * (h - h * 0.8)); ctx.lineTo(cx, cy + d * h); ctx.lineTo(cx + h * 0.8, cy + d * (h - h * 0.8)); // the head (tip up for 'up')
                     ctx.stroke();
                     ctx.restore();
-                    label(sig.ts, cx, cy, up, color); // up: below-left of the arrow; down: above-left
+                    label('a' + time, sig.ts, cx, cy, r, up, color); // up: below-left of the arrow; down: above-left
                   }
                   const counted = bbVolWalk().dots;
                   for (const [time, sig] of bbVolDots) { // a move up broke: over the candle; a move down: under it
                     if (!counted.has(time)) continue; // no arrow before it
                     const up = sig.dir === 'up', pt = spot(time, up);
                     if (!pt) continue;
-                    let off = gap + r;
+                    let off = gap + dotR;
                     // the arrow of the opposite direction sits on the same side of this candle: the dot goes beyond it
-                    if (bbVolArrows.get(time)?.dir === (up ? 'down' : 'up')) off += 2 * r + 8 * vpr;
+                    if (bbVolArrows.get(time)?.dir === (up ? 'down' : 'up')) off += 2 * r + 4 * vpr;
                     const cx = pt.x, cy = pt.y + (up ? -off : off), color = '154, 160, 166';
                     ctx.save();
-                    halo(cx, cy, color);
-                    ctx.fillStyle = `rgb(${color})`; ctx.beginPath(); ctx.arc(cx, cy, r * 0.28, 0, Math.PI * 2); ctx.fill();
+                    disc(cx, cy, dotR, color);
+                    ctx.fillStyle = `rgb(${color})`; ctx.beginPath(); ctx.arc(cx, cy, dotR * 0.3, 0, Math.PI * 2); ctx.fill();
                     ctx.restore();
-                    label(sig.ts, cx, cy, !up, color); // a move up (dot over the candle): above-left of the dot; down: below-left
+                    label('d' + time, sig.ts, cx, cy, dotR, !up, color); // a move up (dot over the candle): above-left of the dot; down: below-left
                   }
+                  bbVolHits = hits;
                 });
               } catch { /* never let a draw failure kill the pane's render loop */ }
             }
@@ -5169,6 +5168,12 @@
   }
   const bbVolPrimitive = new BbVolPrimitive();
   let bbVolAttached = false;
+  let bbVolHits = [], bbVolHover = null; // the icons drawn and the one under the mouse ('a' or 'd' + candle time)
+  function bbVolPointer(point) {
+    const hit = point && bbVolVisible ? bbVolHits.find(h => Math.hypot(point.x - h.x, point.y - h.y) <= h.r + 2) : null;
+    const key = hit ? hit.key : null;
+    if (key !== bbVolHover) { bbVolHover = key; forceRepaint(); }
+  }
 
   function recalculateBollinger() {
     if (!bollingerConfig || !bollingerSeries) return;
