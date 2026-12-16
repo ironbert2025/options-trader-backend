@@ -15,6 +15,8 @@ internal sealed class EtfTosImagesForm : Form
     private readonly Dictionary<string, MinuteCandleStore> _stores = Symbols.ToDictionary(s => s, _ => new MinuteCandleStore());
     private readonly Dictionary<string, List<CandleData>> _history = new();
 
+    private Control? _toolbar;
+
     // Panel 2's candle width (CSS px per candle) of the Charts tab that opened this window: every cell draws its candles that wide.
     public Func<Task<double?>>? BarSpacing { get; set; }
 
@@ -47,7 +49,7 @@ internal sealed class EtfTosImagesForm : Form
             var host = new Panel { Dock = DockStyle.Fill, Margin = new Padding(2) };
             host.Controls.Add(cell);
             host.Controls.Add(title);
-            if (i == 0) host.Controls.Add(BuildToolbar(host, () => cells)); // over SPY's (hidden) own bar: the WebView2s do not move
+            if (i == 0) host.Controls.Add(_toolbar = BuildToolbar(host, () => cells)); // over SPY's (hidden) own bar: the WebView2s do not move
             layout.Controls.Add(host, i % 2, i / 2);
             cells.Add(cell);
         }
@@ -70,6 +72,7 @@ internal sealed class EtfTosImagesForm : Form
         Shown += async (s, e) =>
         {
             foreach (var cell in cells) cell.Show();
+            _toolbar?.BringToFront(); // only now: showing a cell puts it on top of its siblings
             foreach (var symbol in Symbols) await LoadHistoryAsync(historyClient, symbol);
         };
         // embedded forms get no closing events of their own
@@ -106,7 +109,6 @@ internal sealed class EtfTosImagesForm : Form
         Add("P-Line", "pline", tip: "Arma la P-Line en los 4 charts; click donde va la línea");
         Add("Flecha", "arrow", tip: "Arma la flecha en los 4 charts; click en el que la quieres");
         Add("Borrar flechas", "arrowsClear", confirm: true);
-        bar.BringToFront();
         return bar;
     }
 
