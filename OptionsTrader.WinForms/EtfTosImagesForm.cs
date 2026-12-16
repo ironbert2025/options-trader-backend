@@ -108,7 +108,6 @@ internal sealed class EtfTosImagesForm : Form
         Add("Reset zonas", "zonesReset", confirm: true);
         Add("P-Line", "pline", tip: "Arma la P-Line en los 4 charts; click donde va la línea");
         Add("Flecha", "arrow", tip: "Arma la flecha en los 4 charts; click en el que la quieres");
-        Add("Borrar flechas", "arrowsClear", confirm: true);
         return bar;
     }
 
