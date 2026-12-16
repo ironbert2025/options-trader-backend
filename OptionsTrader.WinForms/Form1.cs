@@ -416,6 +416,29 @@ public partial class Form1 : Form
             await AutoStartPollingAndOpenChartsAsync();
 
         await OpenTosImageOnStartupAsync();
+        await OpenDesktopWindowsOnStartupAsync();
+    }
+
+    // On the desktop, the main instance (the first ticker of the list, AAPL) also opens Block Mov and the ETFs ToS Imagen.
+    private const string DesktopMachineName = "AR_Desktop";
+
+    private async Task OpenDesktopWindowsOnStartupAsync()
+    {
+        try
+        {
+            if (IsDisposed || !string.Equals(Environment.MachineName, DesktopMachineName, StringComparison.OrdinalIgnoreCase) || !IsPrimaryTickerInstance()) return;
+            var creds = SchwabCredentialsStore.Load();
+            if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
+            await EnsureLiveFeedReadyAsync(); // fails here (logged) rather than with a message box from the buttons below
+            BtnFourEtfCharts_Click(this, EventArgs.Empty);
+            ShowEtfTosImages(_chartsTabForm is TwoPanelChartsControl { RthPanel: { } rth } ? rth.GetBarSpacingAsync : null);
+            Activate(); // the main form stays in front
+        }
+        catch (Exception ex)
+        {
+            _liveFeedReadyTask = null;
+            LogLine($"{DateTime.Now:HH:mm:ss} [Startup] No se pudieron abrir Block Mov / ETFs: {ex.Message}", Color.Orange);
+        }
     }
 
     // ToS Imagen opens along with the instance. It draws with the Charts tab's candles, so that tab is shown (which connects it) and the
@@ -4487,6 +4510,7 @@ public partial class Form1 : Form
                 {
                     _etfTosImagesForm = new EtfTosImagesForm(_historyClient!, _liveFeed!);
                     _etfTosImagesForm.BarSpacing = barSpacing;
+                    WindowPlacement.Remember(_etfTosImagesForm, "etf_tos");
                     _etfTosImagesForm.Show();
                     return;
                 }
@@ -4537,6 +4561,7 @@ public partial class Form1 : Form
         });
         form.FormClosed += (s, e2) => _fourEtfChartsForm = null;
         _fourEtfChartsForm = form;
+        WindowPlacement.Remember(form, "block_mov");
         form.Show();
     }
 
