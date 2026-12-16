@@ -54,6 +54,7 @@ internal sealed class ToSImageForm : Form
     }
 
     private bool _embedded;
+    private readonly Guid _arrowId = Guid.NewGuid(); // to skip its own "Flecha" orders
 
     // The ETFs window's shared toolbar presses this cell's own button (by its id in the page).
     internal Task PressAsync(string buttonId) => RunAsync($"document.getElementById('{buttonId}')?.click();");
@@ -92,6 +93,13 @@ internal sealed class ToSImageForm : Form
         {
             Live.Add(this);
             FormClosed += (s, e) => Live.Remove(this);
+            var arrowWatch = ArrowModeSync.Watch(_arrowId, on =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                try { BeginInvoke(() => _ = RunAsync($"setArrowMode({(on ? "true" : "false")});")); }
+                catch (InvalidOperationException) { /* closing */ }
+            });
+            FormClosed += (s, e) => arrowWatch?.Dispose();
         }
         _folder = Path.Combine(RootFolder, symbol.TrimStart('$').ToUpperInvariant()); // $SPX -> SPX
         _positionKey = $"tosimage_{symbol.TrimStart('$')}";
@@ -193,6 +201,7 @@ internal sealed class ToSImageForm : Form
                 if (TopLevel && WindowState == FormWindowState.Normal) ClientSize = new Size(Math.Max(280, root.GetProperty("width").GetInt32()), ClientSize.Height);
                 return;
             }
+            if (type == "arrowmode") { if (_replay == null) ArrowModeSync.Send(_arrowId, root.GetProperty("on").GetBoolean()); return; }
             if (type == "etfs") { BeginInvoke(() => EtfsRequested?.Invoke()); return; } // not inside the WebView2 event
             if (type == "zones") { JournalZones(root); return; }
             if (type == "pline_add") { _pLines?.Add(Math.Round(root.GetProperty("price").GetDecimal(), 2), root.GetProperty("direction").GetString() ?? "above"); return; }

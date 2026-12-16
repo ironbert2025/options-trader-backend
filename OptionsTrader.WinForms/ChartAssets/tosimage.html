@@ -623,7 +623,19 @@
   // Arrow mode stays on for several arrows and turns itself off 10 s after the button or the last click
   let arrowTimer = null;
   const armArrowTimer = () => { clearTimeout(arrowTimer); arrowTimer = setTimeout(() => { if (arrowing) { cancel(); draw(); } }, 10000); };
-  arrowBtn.onclick = () => { if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); armArrowTimer(); } draw(); }; // arrows are drawn linked
+  arrowBtn.onclick = () => { if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); armArrowTimer(); } draw(); shareArrowMode(!!arrowing); }; // arrows are drawn linked
+  // "Flecha" is shared by every ToS Imagen window of this PC: the program passes the order on (setArrowMode), and each click
+  // while drawing re-sends it so the 10 s run from the last click in any of them.
+  const shareArrowMode = on => chrome.webview.postMessage({ type: 'arrowmode', on });
+  function setArrowMode(on) {
+    if (!on) { if (!arrowing) return; cancel(); }
+    else {
+      if (picking || marking || !(cal && cal.bx != null)) return; // nowhere to draw in this window
+      if (!arrowing) { cancel(); arrowing = {}; relink(); }
+      armArrowTimer();
+    }
+    draw();
+  }
 
   // ---- zoom and scroll of the session's side only ----
   const inSession = e => rlay && !picking && !marking && !arrowing && e.clientX >= rlay.left && e.clientX < rlay.right + AXIS;
@@ -772,11 +784,11 @@
     if (zonesEditable() && showZones && rlay && e.clientX >= rlay.left && e.clientX < rlay.right) selectZoneAt(e); // a click on a line selects its zone; elsewhere it deselects
     if (arrowing && layout) {
       const pt = toArrowPt(e);
-      if (arrowing.x == null) { arrowing = pt; armArrowTimer(); draw(); return; }
+      if (arrowing.x == null) { arrowing = pt; armArrowTimer(); draw(); shareArrowMode(true); return; }
       const bars = data ? data.candles : [];
       const arrow = { x1: arrowing.x, p1: arrowing.p, x2: pt.x, p2: pt.p, day: data ? data.day : '', fromI: bars.length ? bars[bars.length - 1].i : 0 };
       cal = Object.assign({}, cal, { arrows: (cal.arrows || []).concat([arrow]) });
-      arrowing = {}; hoverPt = null; armArrowTimer(); keep(); draw(); return; // ready for the next one
+      arrowing = {}; hoverPt = null; armArrowTimer(); keep(); draw(); shareArrowMode(true); return; // ready for the next one
     }
     if (marking && view) {
       const mx = imageX(e);
@@ -828,7 +840,7 @@
   }
   document.getElementById('ok').onclick = accept;
   priceBox.onkeydown = e => { if (e.key === 'Enter') accept(); };
-  addEventListener('keydown', e => { if (e.key === 'Escape') { cancel(); draw(); } });
+  addEventListener('keydown', e => { if (e.key === 'Escape') { const was = !!arrowing; cancel(); draw(); if (was) shareArrowMode(false); } });
   addEventListener('resize', () => { ask.style.display = 'none'; pending = null; draw(); });
   draw();
 </script>

@@ -100,7 +100,8 @@ internal sealed class EtfTosImagesForm : Form
             b.Click += async (s, e) =>
             {
                 if (confirm && MessageBox.Show(this, $"{text}: se aplica a los 4 charts (SPY, QQQ, IWM, DIA). ¿Continuar?", "ETFs", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                foreach (var cell in cells()) await cell.PressAsync(id);
+                // "Flecha" reaches the other charts by itself (ArrowModeSync): pressing it on each would toggle them back
+                foreach (var cell in id == "arrow" ? cells().Take(1) : cells()) await cell.PressAsync(id);
             };
             bar.Controls.Add(b);
         }
