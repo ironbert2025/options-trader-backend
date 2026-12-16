@@ -2773,12 +2773,28 @@ public class TwoPanelChartsControl : UserControl
             Width   = 50,
             Margin  = new Padding(2, 3, 3, 3)
         };
+        // While a trade of the Charts tab has the poll at its fast rhythm, the box shows that value on turquoise; then the saved one
+        // on white again. Showing it never saves it; what is typed meanwhile is saved as the normal value.
+        var showingRhythm = false;
+        void ShowPollRhythm()
+        {
+            var fast = _form1.FastPollSecondsFor(_symbol);
+            showingRhythm = true;
+            numPollingInterval.Value = Math.Clamp(fast ?? Form1.GetPollingIntervalFor(_symbol), 1, 60);
+            numPollingInterval.BackColor = fast == null ? Color.White : Color.FromArgb(0, 184, 169);
+            showingRhythm = false;
+        }
         numPollingInterval.ValueChanged += (s, e) =>
         {
+            if (showingRhythm) return;
             var seconds = (int)numPollingInterval.Value;
             Form1.SetPollingIntervalFor(_symbol, seconds);
             _form1.ApplyLivePollingInterval(_symbol, seconds);
+            if (_form1.FastPollSecondsFor(_symbol) != null) BeginInvoke(ShowPollRhythm);
         };
+        _form1.FastPollChanged += ShowPollRhythm;
+        Disposed += (s, e) => _form1.FastPollChanged -= ShowPollRhythm;
+        ShowPollRhythm();
 
         // "Reset Stk" + ΔSpot — ported from the Simulator, placed next to Poll(s) per explicit
         // request. See ToggleResetStk/LogProjectedStkEstimate above for the full behavior.

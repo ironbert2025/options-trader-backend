@@ -1223,6 +1223,31 @@ public partial class Form1 : Form
     // it stops the poll. Returns true when it did, so the tick does not fetch once more.
     private bool UpdatePollingCadence(bool allowStop = false)
     {
+        var stopped = ApplyPollingCadence(allowStop);
+        NotifyFastPoll();
+        return stopped;
+    }
+
+    // The Charts windows show the fast rhythm in their "Poll(s)" box while it is on: the seconds in effect for that symbol, or null.
+    internal event Action? FastPollChanged;
+    private string _fastPollShown = string.Empty;
+
+    internal int? FastPollSecondsFor(string symbol) =>
+        _pollingTimer != null && !_autoCaptureSession && _selectedTicker?.Symbol == symbol && HasOpenChartsTrade()
+            ? Math.Min(Math.Max(1, GetPollingIntervalFor(symbol)), ChartsTradePollSeconds)
+            : null;
+
+    private void NotifyFastPoll()
+    {
+        var symbol = _selectedTicker?.Symbol ?? string.Empty;
+        var state = FastPollSecondsFor(symbol) is { } s ? $"{symbol}:{s}" : string.Empty;
+        if (state == _fastPollShown) return;
+        _fastPollShown = state;
+        FastPollChanged?.Invoke();
+    }
+
+    private bool ApplyPollingCadence(bool allowStop)
+    {
         if (_pollingTimer == null || _autoCaptureSession) return false;
         var chartsTrade = HasOpenChartsTrade();
         var hasOpenTrade = chartsTrade || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
@@ -2186,6 +2211,7 @@ public partial class Form1 : Form
             await FetchAndUpdateQuotesAsync();
         };
         _pollingTimer.Start();
+        NotifyFastPoll();
     }
 
     private void StopPolling()
@@ -2196,6 +2222,7 @@ public partial class Form1 : Form
         _pollingTimer?.Stop();
         _pollingTimer?.Dispose();
         _pollingTimer = null;
+        NotifyFastPoll();
         _marketOpenTimer?.Stop();
         _marketOpenTimer?.Dispose();
         _marketOpenTimer = null;
