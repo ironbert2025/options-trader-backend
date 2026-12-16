@@ -5108,7 +5108,7 @@
                   const ctx = scope.context, hpr = scope.horizontalPixelRatio, vpr = scope.verticalPixelRatio;
                   const ts = self._chart.timeScale();
                   const spacing = ts.options().barSpacing || 8;
-                  const r = Math.max(7, Math.min(9, spacing)) * hpr, dotR = r * 2 / 3; // the gray dot is the smaller one
+                  const r = Math.max(7, Math.min(9, spacing)) * 2 / 3 * hpr, dotR = r; // arrows and gray dot: the same size
                   const hits = []; // where each icon ended up (CSS px), to show its time under the mouse
                   const disc = (cx, cy, radius, color) => {
                     ctx.fillStyle = 'rgba(8, 16, 22, 0.88)'; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
@@ -5134,7 +5134,7 @@
                     const cx = pt.x, cy = pt.y + (up ? gap + r : -gap - r), color = up ? '25, 230, 180' : '255, 59, 77';
                     ctx.save();
                     disc(cx, cy, r, color);
-                    const h = r * 0.52, d = up ? -1 : 1;
+                    const h = r * 0.6, d = up ? -1 : 1;
                     ctx.lineWidth = 1.6 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
                     ctx.beginPath(); ctx.moveTo(cx, cy - d * h); ctx.lineTo(cx, cy + d * h);                 // the shaft
                     ctx.moveTo(cx - h * 0.8, cy + d * (h - h * 0.8)); ctx.lineTo(cx, cy + d * h); ctx.lineTo(cx + h * 0.8, cy + d * (h - h * 0.8)); // the head (tip up for 'up')
