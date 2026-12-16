@@ -75,14 +75,46 @@ internal sealed class EtfTosImagesForm : Form
             foreach (var cell in cells) cell.Show();
             _toolbar?.BringToFront(); // only now: showing a cell puts it on top of its siblings
             foreach (var symbol in Symbols) await LoadHistoryAsync(historyClient, symbol);
+            _noteTimer.Tick += async (_, _) => await SaveDayNoteAsync(cells);
+            _noteTimer.Start();
         };
         // embedded forms get no closing events of their own
         FormClosing += (s, e) =>
         {
+            _noteTimer.Dispose();
             liveFeed.OnNewCandle -= OnBar;
             liveFeed.OnLevelOneTick -= OnTick;
             foreach (var cell in cells) cell.Close();
         };
+    }
+
+    private readonly System.Windows.Forms.Timer _noteTimer = new() { Interval = 30_000 };
+    private bool _savingNote;
+
+    // After 4:00 PM Eastern, once per day (also if the window is opened later that evening): the day's price action note. A chart
+    // that cannot be captured is waited for until 4:10, then the note is written with what there is.
+    private async Task SaveDayNoteAsync(IReadOnlyList<ToSImageForm> cells)
+    {
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Eastern);
+        if (_savingNote || now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || now.TimeOfDay < new TimeSpan(16, 0, 20)) return;
+        _savingNote = true;
+        try
+        {
+            if (File.Exists(EtfPriceActionNote.PathFor(now.Date))) return;
+            var open = TimeZoneInfo.ConvertTimeToUtc(now.Date + new TimeSpan(9, 30, 0), Eastern);
+            var close = TimeZoneInfo.ConvertTimeToUtc(now.Date + new TimeSpan(16, 0, 0), Eastern);
+            var entries = new List<EtfPriceActionNote.Entry>();
+            for (var i = 0; i < Symbols.Length; i++)
+            {
+                var bars = Minutes(Symbols[i], open, close).Where(b => b.Time >= open && b.Time < close).OrderBy(b => b.Time).ToList();
+                if (bars.Count == 0) return; // no session today (holiday) or no data yet
+                entries.Add(new(Symbols[i], await cells[i].CaptureChartPngAsync(), (bars[0].Open, bars.Max(b => b.High), bars.Min(b => b.Low), bars[^1].Close)));
+            }
+            if (entries.Any(x => x.Png == null) && now.TimeOfDay < new TimeSpan(16, 10, 0)) return;
+            EtfPriceActionNote.Write(now.Date, entries);
+        }
+        catch (Exception ex) { if (!IsDisposed) Text = $"ToS Imagen ETFs — no se guardó la nota del día: {ex.Message}"; }
+        finally { _savingNote = false; }
     }
 
     // One bar for the four charts: each button presses the same button of every cell. The page's own bars are hidden (space kept).
