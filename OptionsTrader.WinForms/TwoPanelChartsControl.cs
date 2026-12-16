@@ -2437,8 +2437,8 @@ public class TwoPanelChartsControl : UserControl
                     var arrow = direction == "above" ? "▲" : "▼";
                     var message = $"{_symbol}: precio cruzó {price:F2} {arrow}";
                     AppendLog($"{DateTime.Now:HH:mm:ss}  [P-Line] {message}{Environment.NewLine}");
-                    if (!SuppressOwnTelegramPushes)
-                        _ = SendPLineCrossedTelegramPushAsync(message);
+                    // if (!SuppressOwnTelegramPushes)
+                    //     _ = SendPLineCrossedTelegramPushAsync(message);
                     _ = ClosePracticeByPLineAsync(price); // an open practice closes when the spot reaches the P-Line
                     _ = _form1.ClosePLineTradesAsync(_symbol, price, _lastLiveSpotPrice); // so do the open demo / simulation trades (first event wins: target or P-Line)
                 });
