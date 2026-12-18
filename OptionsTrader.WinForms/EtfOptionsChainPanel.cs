@@ -628,7 +628,7 @@ internal sealed class EtfOptionsChainPanel : UserControl
         Column("tbid", "T_Bid", 40);
         Column("pnl", "PnL", 55);
         Column("pct", "PnL_%", 55);
-        Column("target", "PnL_Target", 65);
+        Column("target", "PnL_Tgt", 55);
         Column("exit", "ExitTime", 60);
         Column("close", "Close", 55, new DataGridViewButtonColumn());
         Column("min", "Min PnL%", 36);

@@ -370,7 +370,7 @@ partial class Form1
         //
         // colTradePnLTarget
         // 
-        colTradePnLTarget.HeaderText = "PnL_Target";
+        colTradePnLTarget.HeaderText = "PnL_Tgt";
         colTradePnLTarget.Name = "colTradePnLTarget";
         colTradePnLTarget.ReadOnly = true;
         // 
