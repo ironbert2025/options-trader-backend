@@ -4126,7 +4126,7 @@ public partial class Form1 : Form
         // Obsidian daily note) without the line ever having been drawn on it.
         if (decimal.TryParse(strike, out var strikeVal) && _liveChartForms.TryGetValue(symbol, out var chartFormForStrike) && !chartFormForStrike.IsDisposed)
         {
-            await chartFormForStrike.MarkStrikeOnOvernightChartAsync(strikeVal);
+            await chartFormForStrike.MarkStrikeOnOvernightChartAsync(strikeVal, isSimulation ? "#ffa500" : null); // simulation: orange; Demo / Real: green
             await chartFormForStrike.MarkEntrySpotOnOvernightChartAsync(entrySpot, entrySpotColor, isCall: rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase), pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
             await Task.Delay(100); // let the WebView2 repaint before capturing it
         }
@@ -4138,7 +4138,7 @@ public partial class Form1 : Form
         {
             await _chartsTabForm.ClearClosedTradeMarksOnRthChartAsync(); // before the new marks: panel 2 loses the closed trades' ones
             if (decimal.TryParse(strike, out var strikeValForChartsTab))
-                await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab);
+                await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab, color: isSimulation ? "#ffa500" : null);
             await _chartsTabForm.MarkEntrySpotOnRthChartAsync(entrySpot, entrySpotColor, isCall: rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase), pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
             // RTH_PriceAction note: the Open of this trade (a Refuerzo's combined row is not a new open — its 2nd leg already was).
             if (entryLabel != "Trade Refuerzo")
@@ -4490,7 +4490,7 @@ public partial class Form1 : Form
             if (row.Tag is not TradeRowTag tag) continue;
             if (!decimal.TryParse(row.Cells["colTradeStrike"].Value?.ToString(), out var strike)) continue;
 
-            await chartsControl.MarkStrikeOnRthChartAsync(strike);
+            await chartsControl.MarkStrikeOnRthChartAsync(strike, color: string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Simulation", StringComparison.OrdinalIgnoreCase) ? "#ffa500" : null);
             if (tag.EntrySpotPrice > 0)
                 await chartsControl.MarkEntrySpotOnRthChartAsync(tag.EntrySpotPrice, tag.EntrySpotColor,
                     isCall: string.Equals(row.Cells["colTradeType"].Value?.ToString(), "CALL", StringComparison.OrdinalIgnoreCase),

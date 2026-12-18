@@ -311,11 +311,11 @@ public class SimulatedChartPanel : Panel
     }
 
     // dashed: the half-length dashed line of a strike simulated along with the clicked one.
-    public async Task MarkStrikeAsync(decimal strike, bool dashed = false)
+    public async Task MarkStrikeAsync(decimal strike, bool dashed = false, string? color = null)
     {
         if (_webView.CoreWebView2 == null) return;
         var priceStr = strike.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr}, null, {(dashed ? "true" : "false")});");
+        await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr}, null, {(dashed ? "true" : "false")}, {(color == null ? "null" : $"'{color}'")});");
     }
 
     // White line at the underlying spot price the moment a demo trade was opened — panel 3 only,

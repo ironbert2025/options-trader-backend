@@ -2800,7 +2800,7 @@ public class SimulatorForm : Form
         _forcedStrikes.Add((rowType, strike));
 
         // Green "Stk=xxx" line — panel 2 (15m RTH) only, per explicit request (moved off panel 3).
-        _ = _rthChart.MarkStrikeAsync(strike);
+        _ = _rthChart.MarkStrikeAsync(strike, color: "#ffa500"); // orange, like a practice's Ask cell: simulation lines are not green
 
         // White (or yellow, per that trade's assigned color) spot-price line at the moment of
         // entry — panels 2 and 3, bounded to that one candle, mirroring the live app
@@ -2821,7 +2821,7 @@ public class SimulatorForm : Form
         {
             var range = OpenSimRangeTrades(step, rowType, strike);
             // the other simulated strikes: half-length dashed green lines on panel 2 (the clicked one keeps its solid line)
-            foreach (var extra in range) _ = _rthChart.MarkStrikeAsync(extra.StrikePrice, dashed: true);
+            foreach (var extra in range) _ = _rthChart.MarkStrikeAsync(extra.StrikePrice, dashed: true, color: "#ffa500");
             var mainTrade = _openSimTrades.Last(t => t.Row == gridRow);
             _ = StartSimPracticeNoteAsync(step, mainTrade, range, ask);
         }

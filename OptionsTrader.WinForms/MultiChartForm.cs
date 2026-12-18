@@ -632,10 +632,10 @@ public class MultiChartForm : Form
 
     // Green "Stk=xxx" line — panels 2 (15m RTH) and 3 (15m RTH+Overnight). Fired when a trade
     // (demo or real) opens. Originally panel 3 only; panel 2 added per explicit request.
-    public async Task MarkStrikeOnOvernightChartAsync(decimal strike)
+    public async Task MarkStrikeOnOvernightChartAsync(decimal strike, string? color = null)
     {
-        if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike);
-        if (_overnightPanel != null) await _overnightPanel.MarkStrikeAsync(strike);
+        if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike, color: color);
+        if (_overnightPanel != null) await _overnightPanel.MarkStrikeAsync(strike, color: color);
     }
 
     // "R" on the Stk line at a Refuerzo — same two panels MarkStrikeOnOvernightChartAsync draws it on.
