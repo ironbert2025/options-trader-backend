@@ -2614,7 +2614,16 @@ public class SimulatorForm : Form
         _dgvTrades.Columns.Add("colSimPnlMin", "Min PnL%");
         _dgvTrades.Columns.Add("colSimPnlMax", "Max PnL%");
         _dgvTrades.Columns.Add("colSimMoneyness", "OTM/ITM");
+        _dgvTrades.Columns.Add("colSimComm", "Comm");
         _dgvTrades.CellContentClick += DgvTrades_CellContentClick;
+    }
+
+    // Comm: the trade's broker cost, contracts x 1.30 rounded to 2 decimals, in red; informative only (PnL is not reduced by it).
+    private static void SetSimCommission(DataGridViewRow row, int contracts)
+    {
+        var cell = row.Cells["colSimComm"];
+        cell.Value = Math.Round(contracts * Form1.BrokerCommissionPerContract, 2).ToString("F2");
+        cell.Style.ForeColor = Color.Red;
     }
 
     // Same rule as Form1's private static IsRowTradeBlocked: bid == 0, OR 0 contracts — the
@@ -2786,6 +2795,7 @@ public class SimulatorForm : Form
             ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", pnlTargetCell)];
 
         gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+        SetSimCommission(gridRow, contracts);
         ApplySimEntryPnl(gridRow, bid, ask, contracts, EasternTime(step.Time).ToString("HH:mm:ss"));
 
         var entrySpotColor = NextEntrySpotColor();
@@ -3024,6 +3034,7 @@ public class SimulatorForm : Form
             else at = _dgvTrades.Rows.Add(values);
             var gridRow = _dgvTrades.Rows[at];
             gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+            SetSimCommission(gridRow, contracts);
             ApplySimEntryPnl(gridRow, q.Bid, q.Ask, contracts, EasternTime(step.Time).ToString("HH:mm:ss"));
             var extraTrade = new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
                 main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true);
