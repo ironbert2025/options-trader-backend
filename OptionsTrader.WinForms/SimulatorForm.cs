@@ -757,13 +757,19 @@ public class SimulatorForm : Form
                 if (ticksPerSecond != null) _ticksPerSecond = ticksPerSecond.Value;
                 if (_isPlaying)
                 {
-                    ApplyPlayTimerInterval();
-                    if (_realTimeMode && !wasRealTime) StartTickPlayClock();
+                    if (_realTimeMode && !wasRealTime && _intradayCandles.Count > 0)
+                    {
+                        _playTimer.Stop(); // Real Time has ONE clock (the tick clock): it drives the candles and the chain together
+                        StartTickPlayClock();
+                    }
                     else if (!_realTimeMode && wasRealTime)
                     {
                         _tickPlayTimer.Stop();
-                        if (_currentIndex >= 0) RenderChartsUpToTime(_steps[_currentIndex].Time); // re-sync off wherever the tick clock left the charts
+                        ApplyPlayTimerInterval();
+                        _playTimer.Start();
+                        if (_lastChartClockUtc != DateTime.MinValue) SyncTo(_lastChartClockUtc, forceGrid: true); // chain and candles on the same hour
                     }
+                    else ApplyPlayTimerInterval();
                 }
             };
             _grpSpeed.Controls.Add(rb);
@@ -794,9 +800,8 @@ public class SimulatorForm : Form
         if (_currentIndex < 0 || _currentIndex >= _steps.Count - 1) return; // nothing left to play
         _isPlaying = true;
         _btnPlayPause.Text = "Pause";
-        ApplyPlayTimerInterval();
-        _playTimer.Start();
-        if (_realTimeMode) StartTickPlayClock();
+        if (_realTimeMode && _intradayCandles.Count > 0) StartTickPlayClock(); // one clock: candles and chain move together
+        else { ApplyPlayTimerInterval(); _playTimer.Start(); }
         UpdateStepButtons();
     }
 
@@ -822,9 +827,11 @@ public class SimulatorForm : Form
     private void StartTickPlayClock()
     {
         if (_currentIndex < 0) return;
-        _tickPlayIndex = FindClosestIntradayCandleIndex(_steps[_currentIndex].Time);
+        // Resumes from the master clock (where the last stop / +1 Min / candle step / go-to-time left it).
+        var clock = _lastChartClockUtc != DateTime.MinValue ? _lastChartClockUtc : _steps[_currentIndex].Time;
+        _tickPlayIndex = Math.Max(0, LastIntradayIndexAtOrBefore(clock));
         _realTimeWallClockStart = DateTime.UtcNow;
-        _realTimeDataStart = _tickPlayIndex >= 0 ? _intradayCandles[_tickPlayIndex].Time : _steps[_currentIndex].Time;
+        _realTimeDataStart = clock;
         ApplyTickPlayTimerInterval();
         _tickPlayTimer.Start();
     }
@@ -868,7 +875,7 @@ public class SimulatorForm : Form
     // back up instead of compounding drift.
     private void TickPlayTimer_Tick(object? sender, EventArgs e)
     {
-        if (_tickPlayIndex >= _intradayCandles.Count - 1) { _tickPlayTimer.Stop(); return; }
+        if (_tickPlayIndex >= _intradayCandles.Count - 1) { _tickPlayTimer.Stop(); PausePlay(); return; }
 
         var targetDataTime = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
         var newIndex = _tickPlayIndex;
@@ -879,8 +886,28 @@ public class SimulatorForm : Form
         if (newIndex == _tickPlayIndex) newIndex++;
         _tickPlayIndex = newIndex;
 
-        RenderChartsUpToTime(_intradayCandles[_tickPlayIndex].Time);
+        SyncTo(_intradayCandles[_tickPlayIndex].Time); // candles up to this tick; the chain moves when a new step is reached
         ApplyTickPlayTimerInterval();
+        if (_tickPlayIndex >= _intradayCandles.Count - 1) PausePlay(); // end of the data
+    }
+
+    // THE master clock: every control (Play, +1 Min, ◀/▶, ◀/▶ Vela, hour/minute buttons) ends here, so the candles
+    // and the options chain are always on the same hour. Candles are drawn up to clockUtc; the chain is the last
+    // step at or before it (or stepIdx when the caller already knows it). Steps jumped over going forward still go
+    // through RefreshOpenSimTradesPnL (PnL, Min/Max, auto-close at target), exactly as if each had been clicked.
+    // forceGrid: redraw the chain even if the step did not change (manual moves); Play ticks only redraw it on a new step.
+    private void SyncTo(DateTime clockUtc, int? stepIdx = null, bool forceGrid = false)
+    {
+        if (_steps.Count == 0) return;
+        var idx = stepIdx ?? _steps.FindLastIndex(s => s.Time <= clockUtc);
+        if (idx < 0) { idx = 0; if (_steps[0].Time > clockUtc) clockUtc = _steps[0].Time; }
+        _tickPlayIndex = _intradayCandles.Count > 0 ? Math.Max(0, LastIntradayIndexAtOrBefore(clockUtc)) : -1;
+        var prev = _currentIndex;
+        if (prev >= 0)
+            for (int i = prev + 1; i < idx; i++) RefreshOpenSimTradesPnL(_steps[i]);
+        _currentIndex = idx;
+        RenderChartsUpToTime(clockUtc); // before the grid: it arms the wick-trigger state the grid reads
+        if (idx != prev || forceGrid) RenderGridForStep();
     }
 
     private void PlayTimer_Tick(object? sender, EventArgs e)
@@ -912,7 +939,7 @@ public class SimulatorForm : Form
             };
             rb.CheckedChanged += (s, e) =>
             {
-                if (rb.Checked) { _selectedCounts = rb.Text; ApplyRadioStyle(_grpCounts); RenderCurrentStep(); }
+                if (rb.Checked) { _selectedCounts = rb.Text; ApplyRadioStyle(_grpCounts); RenderGridForStep(); }
             };
             _grpCounts.Controls.Add(rb);
         }
@@ -926,7 +953,7 @@ public class SimulatorForm : Form
         };
         rbInRange.CheckedChanged += (s, e) =>
         {
-            if (rbInRange.Checked) { _selectedCounts = rbInRange.Text; ApplyRadioStyle(_grpCounts); RenderCurrentStep(); }
+            if (rbInRange.Checked) { _selectedCounts = rbInRange.Text; ApplyRadioStyle(_grpCounts); RenderGridForStep(); }
         };
         _grpCounts.Controls.Add(rbInRange);
         ApplyRadioStyle(_grpCounts);
@@ -943,7 +970,7 @@ public class SimulatorForm : Form
             };
             rb.CheckedChanged += (s, e) =>
             {
-                if (rb.Checked) { _selectedContracts = rb.Text; ApplyRadioStyle(_grpContracts); RenderCurrentStep(); }
+                if (rb.Checked) { _selectedContracts = rb.Text; ApplyRadioStyle(_grpContracts); RenderGridForStep(); }
             };
             _grpContracts.Controls.Add(rb);
         }
@@ -1731,8 +1758,7 @@ public class SimulatorForm : Form
                 $"{EasternTime(_steps[closestIndex].Time):HH:mm:ss} ({closestDiff.TotalMinutes:F0} min de diferencia).");
         }
 
-        _currentIndex = closestIndex;
-        RenderCurrentStep();
+        SyncTo(targetUtc, forceGrid: true); // candles at the requested hour; the chain at the last step at or before it
     }
 
     private void LoadSymbols()
@@ -2174,8 +2200,7 @@ public class SimulatorForm : Form
         if (_steps.Count == 0) return;
         var next = _currentIndex + direction;
         if (next < 0 || next >= _steps.Count) return;
-        _currentIndex = next;
-        RenderCurrentStep();
+        SyncTo(_steps[next].Time, next, forceGrid: true);
     }
 
     // Advances roughly 1 real minute of steps in one click — before ~11am the poll cycle is every
@@ -2189,25 +2214,22 @@ public class SimulatorForm : Form
     {
         if (_steps.Count == 0 || _currentIndex < 0) return;
 
-        var targetTime = _steps[_currentIndex].Time.AddMinutes(1);
-        var targetIndex = _currentIndex;
-        while (targetIndex + 1 < _steps.Count && _steps[targetIndex + 1].Time <= targetTime)
-            targetIndex++;
+        var clock = _lastChartClockUtc != DateTime.MinValue && _lastChartClockUtc >= _steps[_currentIndex].Time ? _lastChartClockUtc : _steps[_currentIndex].Time;
+        var targetTime = clock.AddMinutes(1);
+        var targetIndex = _steps.FindLastIndex(s => s.Time <= targetTime);
 
         // Granularity dropped below 1/min at this point in the day (e.g. after ~11am) — the very
         // next step is already more than a minute out. Still advance one step, same as ▶, instead
         // of doing nothing.
-        if (targetIndex == _currentIndex)
+        if (targetIndex <= _currentIndex)
         {
             if (_currentIndex + 1 >= _steps.Count) return;
             targetIndex = _currentIndex + 1;
+            targetTime = _steps[targetIndex].Time;
 
             // This isn't just "granularity below 1/min" — it's a genuine RECORDING GAP (the app
-            // wasn't polling/running for a real stretch of the session, e.g. crashed or was
-            // closed), so the next available step can be hours later instead of ~1 minute. Without
-            // this, one "+1 Min" click silently jumps the whole gap with no indication anything
-            // unusual happened — looked exactly like a bug report ("clicked +1 Min and the whole
-            // day filled in"). Log it so it reads as a known data limitation instead.
+            // wasn't polling/running for a real stretch of the session), so the next available step can be hours later.
+            // Log it so it reads as a known data limitation instead of a bug.
             var gap = _steps[targetIndex].Time - _steps[_currentIndex].Time;
             if (gap > TimeSpan.FromMinutes(5))
             {
@@ -2217,11 +2239,7 @@ public class SimulatorForm : Form
             }
         }
 
-        for (int i = _currentIndex + 1; i < targetIndex; i++)
-            RefreshOpenSimTradesPnL(_steps[i]);
-
-        _currentIndex = targetIndex;
-        RenderCurrentStep();
+        SyncTo(targetTime, targetIndex, forceGrid: true); // skipped steps still run through RefreshOpenSimTradesPnL
     }
 
     private void UpdateStepButtons()
@@ -2415,7 +2433,7 @@ public class SimulatorForm : Form
         {
             // Not seeded yet (e.g. right after Cargar, before any Real Time Play) — start from
             // wherever the options-step clock currently is, same seeding StartTickPlayClock uses.
-            var uptoUtc = _currentIndex >= 0 ? _steps[_currentIndex].Time : _intradayCandles[0].Time;
+            var uptoUtc = _lastChartClockUtc != DateTime.MinValue ? _lastChartClockUtc : (_currentIndex >= 0 ? _steps[_currentIndex].Time : _intradayCandles[0].Time);
             _tickPlayIndex = FindClosestIntradayCandleIndex(uptoUtc);
             if (_tickPlayIndex < 0) _tickPlayIndex = 0;
         }
@@ -2424,12 +2442,8 @@ public class SimulatorForm : Form
         if (next < 0 || next >= _intradayCandles.Count) return;
         _tickPlayIndex = next;
 
-        var tickTime = _intradayCandles[_tickPlayIndex].Time;
-        RenderChartsUpToTime(tickTime);
-
-        var targetStepIndex = _steps.FindLastIndex(s => s.Time <= tickTime);
-        _currentIndex = targetStepIndex >= 0 ? targetStepIndex : 0;
-        RenderGridForStep();
+        SyncTo(_intradayCandles[next].Time, forceGrid: true);
+        _tickPlayIndex = next; // SyncTo looks the index up by time; keep the exact tick even with repeated timestamps
     }
 
     // Double click on a panel-2 candle: the window shows that candle's 1-minute candles up to the replay
