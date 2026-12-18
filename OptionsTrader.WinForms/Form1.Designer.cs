@@ -363,7 +363,7 @@ partial class Form1
         // 
         // colTradePnLPercent
         //
-        colTradePnLPercent.HeaderText = "PnL_Percent";
+        colTradePnLPercent.HeaderText = "PnL_%";
         colTradePnLPercent.Name = "colTradePnLPercent";
         colTradePnLPercent.ReadOnly = true;
         colTradePnLPercent.DefaultCellStyle.Font = new Font(dgvTrades.Font, FontStyle.Bold);
