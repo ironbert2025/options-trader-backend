@@ -861,9 +861,15 @@ public class SimulatorForm : Form
     // _intradayCandles (the raw underlying ticks) instead of _steps.
     private void ApplyTickPlayTimerInterval()
     {
-        if (_tickPlayIndex < 0 || _tickPlayIndex >= _intradayCandles.Count - 1) { _tickPlayTimer.Stop(); return; }
-        var gapMs = (int)(_intradayCandles[_tickPlayIndex + 1].Time - _intradayCandles[_tickPlayIndex].Time).TotalMilliseconds;
-        _tickPlayTimer.Interval = Math.Max(1, gapMs);
+        // The wait is until whichever comes first, the next tick or the next options step — never the raw gap, because the recorded
+        // underlying ticks can have a hole of many minutes (app closed) while the options steps keep going. Clamped so the clock keeps
+        // being checked; TickPlayTimer_Tick catches up against the wall clock anyway.
+        var target = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
+        var nextTick = _tickPlayIndex >= 0 && _tickPlayIndex + 1 < _intradayCandles.Count ? _intradayCandles[_tickPlayIndex + 1].Time : DateTime.MaxValue;
+        var nextStep = _currentIndex >= 0 && _currentIndex + 1 < _steps.Count ? _steps[_currentIndex + 1].Time : DateTime.MaxValue;
+        var next = nextTick < nextStep ? nextTick : nextStep;
+        var ms = next == DateTime.MaxValue ? 500 : (int)Math.Clamp((next - target).TotalMilliseconds, 20, 500);
+        _tickPlayTimer.Interval = ms;
     }
 
     // A WinForms Timer's own imprecision plus any UI-thread work between ticks (repainting the
@@ -875,20 +881,17 @@ public class SimulatorForm : Form
     // back up instead of compounding drift.
     private void TickPlayTimer_Tick(object? sender, EventArgs e)
     {
-        if (_tickPlayIndex >= _intradayCandles.Count - 1) { _tickPlayTimer.Stop(); PausePlay(); return; }
+        var target = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
+        var endOfData = DateTime.MinValue;
+        if (_intradayCandles.Count > 0) endOfData = _intradayCandles[^1].Time;
+        if (_steps.Count > 0 && _steps[^1].Time > endOfData) endOfData = _steps[^1].Time;
+        if (target > endOfData) { PausePlay(); return; }
 
-        var targetDataTime = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
-        var newIndex = _tickPlayIndex;
-        while (newIndex + 1 < _intradayCandles.Count && _intradayCandles[newIndex + 1].Time <= targetDataTime)
-            newIndex++;
-        // Guarantee forward progress even if the wall clock hasn't caught up to the next tick yet
-        // (e.g. this fired slightly early) — still show something moving rather than sit idle.
-        if (newIndex == _tickPlayIndex) newIndex++;
-        _tickPlayIndex = newIndex;
-
-        SyncTo(_intradayCandles[_tickPlayIndex].Time); // candles up to this tick; the chain moves when a new step is reached
+        var newTick = Math.Max(0, LastIntradayIndexAtOrBefore(target));
+        var newStep = Math.Max(0, _steps.FindLastIndex(s => s.Time <= target));
+        if (newTick != _tickPlayIndex || newStep != _currentIndex)
+            SyncTo(target); // candles up to the real clock; the chain moves when a new step is reached
         ApplyTickPlayTimerInterval();
-        if (_tickPlayIndex >= _intradayCandles.Count - 1) PausePlay(); // end of the data
     }
 
     // THE master clock: every control (Play, +1 Min, ◀/▶, ◀/▶ Vela, hour/minute buttons) ends here, so the candles
