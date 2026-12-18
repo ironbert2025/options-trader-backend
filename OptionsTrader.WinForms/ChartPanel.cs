@@ -1111,11 +1111,12 @@ public class ChartPanel : Panel
 
     // Full-width green line + "Stk=xxx" label at the given price — fired when a trade (demo or
     // real) opens, on all 3 panels. Accumulates across trades, never auto-removed.
-    public async Task MarkStrikeAsync(decimal strike)
+    public async Task MarkStrikeAsync(decimal strike, bool dashed = false, string? color = null)
     {
         if (_webView.CoreWebView2 == null) return;
         var priceStr = strike.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr});");
+        if (!dashed && color == null) await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr});");
+        else await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr}, null, {(dashed ? "true" : "false")}, {(color == null ? "null" : $"'{color}'")});");
     }
 
     // Fires (pairId, strike) when a trade's open/close spot rayitas were deleted on THIS panel — the
@@ -1142,11 +1143,11 @@ public class ChartPanel : Panel
 
     // Removes a Stk line at the given price — called on the 2 SIBLING panels when OnStrikeDeletedEvent
     // fires from wherever the user actually clicked + pressed Delete (see MultiChartForm).
-    public async Task RemoveStrikeLineAsync(decimal strike)
+    public async Task RemoveStrikeLineAsync(decimal strike, string? color = null)
     {
         if (_webView.CoreWebView2 == null) return;
         var priceStr = strike.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await _webView.CoreWebView2.ExecuteScriptAsync($"removeStrikeLine({priceStr});");
+        await _webView.CoreWebView2.ExecuteScriptAsync(color == null ? $"removeStrikeLine({priceStr});" : $"removeStrikeLine({priceStr}, '{color}');");
     }
 
     // Removes an H-Line at the given price — called on the 2 SIBLING panels when

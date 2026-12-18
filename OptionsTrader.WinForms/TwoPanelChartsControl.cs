@@ -584,10 +584,14 @@ public class TwoPanelChartsControl : UserControl
 
     // Green "Stk=xxx" line at trade open — panel 2 (15m RTH) only, same pattern as
     // MarkEntrySpotOnRthChartAsync above.
-    public async Task MarkStrikeOnRthChartAsync(decimal strike)
+    public async Task MarkStrikeOnRthChartAsync(decimal strike, bool dashed = false, string? color = null)
     {
-        if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike);
+        if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike, dashed, color);
     }
+
+    // A practice's lines: orange, the colour its Ask cell takes. The clicked strike solid, the others of its range dashed (half length).
+    private const string PracticeLineColor = "#ffa500";
+
 
     // "ΔS=value" label at trade close — panel 2 (15m RTH) only, same pattern as
     // MarkEntrySpotOnRthChartAsync above.
@@ -1359,6 +1363,7 @@ public class TwoPanelChartsControl : UserControl
                     _practiceMarks.Add(mark);
                 }
                 _strikeGraphs?.RefreshMarks();
+                foreach (var pt in _practice.Trades) await MarkStrikeOnRthChartAsync(pt.Strike, dashed: !pt.IsClicked, PracticeLineColor); // panel 2, before the screenshots
                 ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
                 _form1.SetPracticeOpen(this, true); // the poll goes fast while it is open
                 NoteTradeForOneMinute(isOpen: true, _practice.OpenedLocal, $"Practice {type}", strike.ToString("0.##"));
@@ -1415,6 +1420,7 @@ public class TwoPanelChartsControl : UserControl
         _openCandleDetail?.Invoke()?.SetPracticePanel(panel);
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
+        if (_rthPanel != null) foreach (var pt in p.Trades) await _rthPanel.RemoveStrikeLineAsync(pt.Strike, PracticeLineColor); // the cell is no longer orange: neither are the lines
         var oneMinute = await CaptureOneMinuteWindowAsync(); // goes under the external (ToS) picture
         var diff = bid - p.Ask;
         var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;

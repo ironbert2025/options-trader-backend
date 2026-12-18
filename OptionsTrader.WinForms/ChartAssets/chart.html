@@ -3766,7 +3766,8 @@
                   const xRaw = safeTimeToCoordinate(ts, l.time);
                   const x = xRaw == null ? 0 : xRaw;
                   if (y == null) return;
-                  ctx.strokeStyle = '#00c853'; // green
+                  const lineColor = l.color || '#00c853'; // green unless the line has its own colour (a practice: orange)
+                  ctx.strokeStyle = lineColor;
                   ctx.lineWidth = 2 * scope.horizontalPixelRatio;
                   // dashed (a simulator strike between the ATM and the clicked one): half the length of a solid one, fixed to the right edge
                   const xStart = x * scope.horizontalPixelRatio;
@@ -3781,7 +3782,7 @@
 
                   // Label sits where the line itself starts (its anchor candle), not at the right
                   // edge, per explicit request — stays there as the line extends rightward.
-                  ctx.fillStyle = '#00c853';
+                  ctx.fillStyle = lineColor;
                   ctx.font = `${l.dashed ? '' : 'bold '}${12 * scope.verticalPixelRatio}px sans-serif`;
                   ctx.textBaseline = 'bottom';
                   ctx.textAlign = 'left';
@@ -3791,7 +3792,7 @@
                     const labelW = ctx.measureText(l.label).width;
                     ctx.fillStyle = '#ffeb3b';
                     ctx.fillText('R', x0 + 4 * scope.horizontalPixelRatio + labelW + 8 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
-                    ctx.fillStyle = '#00c853';
+                    ctx.fillStyle = lineColor;
                   }
 
                   if (l.selected) {
@@ -3821,7 +3822,7 @@
   // of the left edge — same "current candle to the right edge" convention as the H-Line tool.
   // label is optional — defaults to "Stk={price}"; TimeframeViewerForm's "5 OTM strikes on
   // rebote" feature passes a custom "Stk={price}   Ask={ask}" label instead.
-  function markStrike(price, label, dashed) {
+  function markStrike(price, label, dashed, color) {
     if (!strikeLinesAttached) { candleSeries.attachPrimitive(strikeLinesPrimitive); strikeLinesAttached = true; }
     if (allCandles.length === 0) return;
     // A trade-open call (no custom label) at a strike that already has its line — a Refuerzo's 2nd
@@ -3837,7 +3838,7 @@
       }
     }
     const anchorTime = allCandles[allCandles.length - 1].time;
-    strikeLinesPrimitive._lines.push({ time: anchorTime, price, label: label || `Stk=${price}`, selected: false, dashed: !!dashed });
+    strikeLinesPrimitive._lines.push({ time: anchorTime, price, label: label || `Stk=${price}`, selected: false, dashed: !!dashed, color: color || null });
     forceRepaint();
   }
 
@@ -3851,7 +3852,12 @@
   // Called by C# to remove a Stk line pushed here as the ECHO of a deletion that happened on a
   // SIBLING panel (see the 'strike_delete' postMessage in the keydown handler below) — no
   // postMessage sent back out from here, so the 3 panels don't ping-pong the same delete forever.
-  function removeStrikeLine(price) {
+  function removeStrikeLine(price, color) {
+    if (color) { // only that colour's line (a practice's orange one): a Demo trade's green line at the same strike stays
+      strikeLinesPrimitive._lines = strikeLinesPrimitive._lines.filter(l => !(l.price === price && l.color === color));
+      forceRepaint();
+      return;
+    }
     strikeLinesPrimitive._lines = strikeLinesPrimitive._lines.filter(l => l.price !== price);
     // Same cross-removal as the local Delete-key path — matters on this panel if it's the one
     // (15m RTH+Overnight) that actually has a ΔS label for this strike; a no-op elsewhere.
