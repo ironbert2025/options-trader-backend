@@ -395,7 +395,7 @@ public class SimulatorForm : Form
                 if (csvDay != _simDate && _symbol == symbol) { csvDay = _simDate; csv = SimulationDataLoader.LoadPollingSpotCandles(symbol, csvDay); }
                 return Replayed(csv, start, end);
             },
-            () => _rthChart.TradeSpotMarks);
+            () => _rthChart.TradeSpotMarks, _rthChart.GetStrikeLinesAsync);
         _tosImage.AttachPLines(_rthChart.PLines);
         _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
@@ -2617,8 +2617,8 @@ public class SimulatorForm : Form
         _dgvTrades.Columns.Add(new DataGridViewButtonColumn { Name = "colSimStrike", HeaderText = "StrikePrice" });
         _dgvTrades.Columns.Add("colSimBid", "Bid");
         _dgvTrades.Columns.Add("colSimAsk", "Ask");
-        _dgvTrades.Columns.Add("colSimContracts", "Contracts");
-        _dgvTrades.Columns.Add("colSimEntryPrice", "EntryPrice");
+        _dgvTrades.Columns.Add("colSimContracts", "Conts");
+        _dgvTrades.Columns.Add("colSimEntryPrice", "Entry");
         _dgvTrades.Columns.Add("colSimCBid", "C_Bid");
         _dgvTrades.Columns.Add("colSimTBid", "T_Bid");
         _dgvTrades.Columns.Add("colSimPnl", "PnL");
@@ -2630,6 +2630,12 @@ public class SimulatorForm : Form
         _dgvTrades.Columns.Add(closeCol);
         _dgvTrades.Columns.Add("colSimPnlMin", "Min PnL%");
         _dgvTrades.Columns.Add("colSimPnlMax", "Max PnL%");
+        // Same fixed widths as the Charts tab trades grid; the other columns share the rest
+        foreach (var (name, width) in new[] { ("colSimType", 36), ("colSimBid", 46), ("colSimAsk", 46), ("colSimCBid", 40), ("colSimTBid", 40), ("colSimPnlMin", 36), ("colSimPnlMax", 36) })
+        {
+            _dgvTrades.Columns[name].AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+            _dgvTrades.Columns[name].Width = width;
+        }
         _dgvTrades.Columns.Add("colSimMoneyness", "OTM/ITM");
         _dgvTrades.Columns.Add("colSimComm", "Comm");
         _dgvTrades.CellContentClick += DgvTrades_CellContentClick;
@@ -2896,13 +2902,29 @@ public class SimulatorForm : Form
                 }
             }
             catch { imagePath = null; }
+            var tosPath = await CaptureSimTosImageAsync(run, $"{et:HHmmss}_open{number}_tos"); // the ToS Imagen window, when it is open
             var exp = _simExp is { } expDate ? $" · Exp {expDate:yyyy-MM-dd}" : string.Empty;
             SimPriceActionMarkdownWriter.AppendPractice(run,
                 string.Create(inv, $"### {_symbol} ({main.OptionType} {main.StrikePrice:0.##}, {et:HH:mm:ss}) — Práctica #{number}{exp}"),
                 string.Create(inv, $"**Open {et:HH:mm:ss} ET** · Ask {ask:0.00} · Spot {CurrentTickSpot(step):0.00}"),
-                closes: false, imagePath, null, null, table);
+                closes: false, imagePath, null, tosPath, table);
         }
         catch { /* the note must never disturb the simulation */ }
+    }
+
+    // The Simulator's own ToS Imagen window as a picture in the note's image folder (right column, like the external screen of a Demo / Real note).
+    // Null when that window is closed, minimized or not loaded; never throws.
+    private async Task<string?> CaptureSimTosImageAsync(SimPriceActionRun run, string baseName)
+    {
+        try
+        {
+            if (_tosImage is not { IsDisposed: false } window || await window.CaptureChartPngAsync() is not { } png) return null;
+            Directory.CreateDirectory(run.ImageFolder);
+            var path = Path.Combine(run.ImageFolder, baseName + ".png");
+            await File.WriteAllBytesAsync(path, png);
+            return path;
+        }
+        catch { return null; }
     }
 
     private SimPractice? SimPracticeOf(DataGridViewRow row) => _simPractices.Values.FirstOrDefault(p => p.Members.Any(m => m.Row == row));
@@ -2961,7 +2983,7 @@ public class SimulatorForm : Form
         try
         {
             await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of the close
-            using var img = await WithOneMinuteImageAsync(await CaptureCombinedPanels12Async()); // the close only: the 1-minute window goes to the right
+            using var img = await CaptureCombinedPanels12Async();
             if (img != null)
             {
                 Directory.CreateDirectory(p.Run.ImageFolder);
@@ -2970,7 +2992,24 @@ public class SimulatorForm : Form
             }
         }
         catch { chartPath = null; }
-        try { SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, chartPath, gridPath, null); }
+        var tosPath = await CaptureSimTosImageAsync(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_tos"); // with the Ask / PnL% written over its lines
+        // The 1-minute candle window: its own picture in the RIGHT column, under the ToS Imagen (same as a Charts-tab practice close).
+        string? oneMinutePath = null;
+        try
+        {
+            if (_candleDetail != null && !_candleDetail.IsDisposed)
+            {
+                using var oneMin = await _candleDetail.CaptureImageAsync();
+                if (oneMin != null)
+                {
+                    Directory.CreateDirectory(p.Run.ImageFolder);
+                    oneMinutePath = Path.Combine(p.Run.ImageFolder, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_1min.png");
+                    oneMin.Save(oneMinutePath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+        catch { oneMinutePath = null; }
+        try { SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, chartPath, gridPath, tosPath, belowExternalPath: oneMinutePath); }
         catch { /* best effort */ }
     }
 
@@ -3137,6 +3176,7 @@ public class SimulatorForm : Form
         foreach (DataGridViewCell cell in row.Cells) cell.Style.BackColor = Color.Gainsboro;
         row.ReadOnly = true;
         _openSimTrades.Remove(trade);
+        _ = _rthChart.SetStrikeResultAsync(trade.StrikePrice, trade.EntryPrice, pnlPct); // entry Ask and PnL% over its Stk line
 
         // Spot-price line at the moment of close — same color assigned to this trade at open,
         // same marker as the entry one, panels 2 and 3. isClose: true adds the "C" label (above

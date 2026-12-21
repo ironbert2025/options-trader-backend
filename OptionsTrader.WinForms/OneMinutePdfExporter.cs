@@ -306,6 +306,20 @@ internal static class OneMinutePdfExporter
                 entries.Add(cur);
                 isOpen.Add(open);
             }
+            else if (ln.StartsWith("<table class=\"om\">")) // entry with the options tables: chart | tables | ThinkOrSwim, already HTML (see AppendOneMinute)
+            {
+                if (cur == null) continue;
+                const string open = "<table class=\"om\"><tr><td valign=\"top\">", close = "</td></tr></table>";
+                var inner = ln.Trim();
+                inner = inner.StartsWith(open) && inner.EndsWith(close) ? inner[open.Length..^close.Length] : inner;
+                cur.Append("<div class=\"row\">");
+                foreach (var c in inner.Split("</td><td valign=\"top\">")) cur.Append("<div class=\"cell\">").Append(c).Append("</div>");
+                cur.Append("</div>");
+            }
+            else if (ln.StartsWith("<div class=\"om-extra\">")) // trade caption + trades grid of that entry, under the row
+            {
+                if (cur != null) cur.Append(ln.Trim().Replace("om-extra", "extra"));
+            }
             else if (ln.StartsWith("|"))
             {
                 if (cur == null) continue;

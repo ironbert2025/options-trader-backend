@@ -3787,9 +3787,16 @@
                   ctx.textBaseline = 'bottom';
                   ctx.textAlign = 'left';
                   ctx.fillText(l.label, x0 + 4 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                  const labelW = ctx.measureText(l.label).width;
+                  if (l.result) {
+                    // at the close of the trade: its entry Ask and its PnL%, just past the label (and the "R"), green / red
+                    const rs = `Ask ${l.result.ask.toFixed(2)} \u00b7 ${l.result.pct > 0 ? '+' : ''}${l.result.pct.toFixed(1)}%`;
+                    ctx.fillStyle = l.result.pct >= 0 ? '#00e676' : '#ff5252';
+                    ctx.fillText(rs, x0 + 4 * scope.horizontalPixelRatio + labelW + (l.reinforced ? 28 : 12) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                    ctx.fillStyle = lineColor;
+                  }
                   if (l.reinforced) {
                     // "R" = a Refuerzo happened at this strike — just past the Stk= label, same baseline.
-                    const labelW = ctx.measureText(l.label).width;
                     ctx.fillStyle = '#ffeb3b';
                     ctx.fillText('R', x0 + 4 * scope.horizontalPixelRatio + labelW + 8 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
                     ctx.fillStyle = lineColor;
@@ -3852,6 +3859,12 @@
   // Called by C# to remove a Stk line pushed here as the ECHO of a deletion that happened on a
   // SIBLING panel (see the 'strike_delete' postMessage in the keydown handler below) — no
   // postMessage sent back out from here, so the 3 panels don't ping-pong the same delete forever.
+  // At the close of a trade: its entry Ask and PnL% on the line of that strike (drawn just past its label).
+  function setStrikeResult(price, ask, pct) {
+    strikeLinesPrimitive._lines.forEach(l => { if (l.price === price) l.result = { ask, pct }; });
+    forceRepaint();
+  }
+
   function removeStrikeLine(price, color) {
     if (color) { // only that colour's line (a practice's orange one): a Demo trade's green line at the same strike stays
       strikeLinesPrimitive._lines = strikeLinesPrimitive._lines.filter(l => !(l.price === price && l.color === color));

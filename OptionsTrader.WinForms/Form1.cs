@@ -4138,7 +4138,14 @@ public partial class Form1 : Form
         {
             await _chartsTabForm.ClearClosedTradeMarksOnRthChartAsync(); // before the new marks: panel 2 loses the closed trades' ones
             if (decimal.TryParse(strike, out var strikeValForChartsTab))
-                await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab, color: isSimulation ? "#ffa500" : null);
+            {
+                var lineColor = isSimulation ? "#ffa500" : null; // simulation: orange; Demo / Real: green
+                await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab, color: lineColor);
+                // the other strikes of its range (pretend trades): dashed, visual information that stays after the close; the real trade is the solid line
+                if (entryLabel != "Trade Refuerzo" && rangeTrades != null)
+                    foreach (var rt in rangeTrades.Where(x => !x.IsClicked))
+                        await _chartsTabForm.MarkStrikeOnRthChartAsync(rt.Strike, dashed: true, color: lineColor);
+            }
             await _chartsTabForm.MarkEntrySpotOnRthChartAsync(entrySpot, entrySpotColor, isCall: rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase), pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
             // RTH_PriceAction note: the Open of this trade (a Refuerzo's combined row is not a new open — its 2nd leg already was).
             if (entryLabel != "Trade Refuerzo")
@@ -5367,6 +5374,17 @@ public partial class Form1 : Form
 
         // White (or yellow, per that trade's assigned color — see NextEntrySpotColor) spot-price
         // line at close — same marker drawn on entry, mirrors the Simulator.
+        // Entry Ask and PnL% over the Stk line of the trade and of each strike of its range (a Refuerzo's two source legs do not write them)
+        if (_chartsTabForm != null && _chartsTabForm.Symbol == symbol && tag != null && !(tag.ReinforcementGroupId != null && !tag.IsReinforcementResult)
+            && decimal.TryParse(strike, out var resultStrike))
+        {
+            var results = new List<(decimal Strike, decimal Ask, decimal? Pct)>();
+            foreach (var rt in (tag.RangeTrades ?? new List<PretendTrade>()).Where(x => !x.IsClicked && x.Ask > 0m && x.CurrentBid != null))
+                results.Add((rt.Strike, rt.Ask, Math.Round((rt.CurrentBid!.Value - rt.Ask) / rt.Ask * 100m, 1)));
+            results.Add((resultStrike, entryPrice, pnlPctVal));
+            await _chartsTabForm.MarkStrikeResultsOnRthChartAsync(results);
+        }
+
         var closeSpotColor = tag?.EntrySpotColor ?? "#ffffff";
         var closeIsCall = type.Equals("CALL", StringComparison.OrdinalIgnoreCase);
         if (closeSpot > 0 && _liveChartForms.TryGetValue(symbol, out var chartFormCloseSpot) && !chartFormCloseSpot.IsDisposed)

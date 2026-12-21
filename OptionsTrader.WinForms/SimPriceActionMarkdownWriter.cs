@@ -219,8 +219,25 @@ internal static class SimPriceActionMarkdownWriter
     // When a trade opened/closed since the previous entry, the trades grid as it is at THIS minute (live PnL) goes below the
     // options grid, with a caption line per event ("Open 10:41:12 · PUT 185").
     public static void AppendOneMinute(SimPriceActionRun run, string label, string? chartPath, string? optionsPath, string? externalPath, string? noteWhenNoImage,
-        string? tradesPath = null, string? tradeCaption = null)
+        string? tradesPath = null, string? tradeCaption = null, string? optionsHtml = null)
     {
+        // optionsHtml: the options grid as hand-made HTML tables (Calls above, Puts below). The entry is then ONE HTML table of three cells side
+        // by side — chart | tables | ThinkOrSwim — on a single line (OneMinutePdfExporter reads the note line by line and looks for this exact
+        // opening), and the trade caption + trades grid, when there are, go in a div right under it.
+        if (!string.IsNullOrEmpty(optionsHtml) && chartPath != null)
+        {
+            static string Img(string path) => $"<img src=\"{new Uri(path).AbsoluteUri}\">";
+            var row = $"<table class=\"om\"><tr><td valign=\"top\">{Img(chartPath)}</td><td valign=\"top\">{optionsHtml}</td>" +
+                      (externalPath != null ? $"<td valign=\"top\">{Img(externalPath)}</td>" : string.Empty) + "</tr></table>";
+            var extra = string.Empty;
+            if (tradesPath != null)
+            {
+                var caption = string.IsNullOrEmpty(tradeCaption) ? string.Empty : System.Text.RegularExpressions.Regex.Replace(tradeCaption, "_([^_]+)_", "<i>$1</i>") + "<br>";
+                extra = $"<div class=\"om-extra\">{caption}{Img(tradesPath)}</div>\n\n";
+            }
+            Append(run, $"**{label}**\n\n{row}\n\n{extra}");
+            return;
+        }
         var parts = new List<string>();
         if (chartPath != null) parts.Add(ImageMarkdown(chartPath));
         if (optionsPath != null) parts.Add(ImageMarkdown(optionsPath));

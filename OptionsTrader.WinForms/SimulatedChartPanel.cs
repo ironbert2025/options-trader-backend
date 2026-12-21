@@ -340,6 +340,29 @@ public class SimulatedChartPanel : Panel
         if (eventSeconds.HasValue) OnEntrySpotMarked?.Invoke(price, eventSeconds.Value, isClose);
     }
 
+
+    // The Stk lines this panel is drawing right now (price, anchor chart-seconds, solid / dashed, colour), read from the page itself so the
+    // ToS Imagen window shows exactly what is on screen here (deletes, Reset Stk and practice removals included).
+    // At a trade's close: its entry Ask and PnL% written over the line of its strike.
+    public async Task SetStrikeResultAsync(decimal strike, decimal ask, decimal? pct)
+    {
+        if (_webView.CoreWebView2 == null || pct == null) return;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        await _webView.CoreWebView2.ExecuteScriptAsync($"setStrikeResult({strike.ToString(inv)}, {ask.ToString(inv)}, {pct.Value.ToString(inv)});");
+    }
+
+    internal async Task<IReadOnlyList<StrikeLineMark>> GetStrikeLinesAsync()
+    {
+        try
+        {
+            if (_webView.CoreWebView2 == null) return Array.Empty<StrikeLineMark>();
+            var json = await _webView.CoreWebView2.ExecuteScriptAsync("JSON.stringify(strikeLinesPrimitive._lines.map(l => ({ time: l.time, price: l.price, label: l.label, dashed: !!l.dashed, color: l.color || null, reinforced: !!l.reinforced, result: l.result || null })))");
+            var raw = JsonSerializer.Deserialize<string>(json);
+            return raw == null ? Array.Empty<StrikeLineMark>() : JsonSerializer.Deserialize<List<StrikeLineMark>>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+        }
+        catch { return Array.Empty<StrikeLineMark>(); }
+    }
+
     // the trade rayitas marked on this chart (for the ToS Imagen window); dropped with their trade
     private readonly List<TradeSpotMark> _tradeSpotMarks = new();
     internal IReadOnlyList<TradeSpotMark> TradeSpotMarks => _tradeSpotMarks.ToList();

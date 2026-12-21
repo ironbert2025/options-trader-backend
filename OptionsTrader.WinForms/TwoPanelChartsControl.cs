@@ -39,7 +39,7 @@ public class TwoPanelChartsControl : UserControl
             open.Activate();
             return;
         }
-        var window = new ToSImageForm(_symbol, panel.GetMinuteCandles, panel.GetBarSpacingAsync, tradeMarks: () => panel.TradeSpotMarks);
+        var window = new ToSImageForm(_symbol, panel.GetMinuteCandles, panel.GetBarSpacingAsync, tradeMarks: () => panel.TradeSpotMarks, strikeLines: panel.GetStrikeLinesAsync);
         _tosImage = window;
         window.AttachPLines(panel.PLines);
         window.ZoneFired += row => _ = SendZoneSignalAsync(window, row);
@@ -589,6 +589,13 @@ public class TwoPanelChartsControl : UserControl
         if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike, dashed, color);
     }
 
+    // At a trade's close: entry Ask and PnL% over the Stk line of each strike (the clicked one and, as visual information, its range).
+    public async Task MarkStrikeResultsOnRthChartAsync(IEnumerable<(decimal Strike, decimal Ask, decimal? Pct)> results)
+    {
+        if (_rthPanel == null) return;
+        foreach (var r in results) await _rthPanel.SetStrikeResultAsync(r.Strike, r.Ask, r.Pct);
+    }
+
     // A practice's lines: orange, the colour its Ask cell takes. The clicked strike solid, the others of its range dashed (half length).
     private const string PracticeLineColor = "#ffa500";
 
@@ -641,7 +648,76 @@ public class TwoPanelChartsControl : UserControl
     internal static bool OneMinEnabled { get; set; } = true; // Settings tab checkbox; not persisted: every launch starts checked
     private SimPriceActionRun? _omRun;
     private DateOnly _omRunDay;
-    private TabControl? _tabOptions; // the Hoy / Próxima options grid, photographed in the 1-minute note
+    private TabControl? _tabOptions; // the Hoy / Próxima options grid, written as HTML tables in the 1-minute note
+    private readonly Dictionary<DataGridView, DataGridViewCellFormattingEventHandler> _optionsFormatters = new(); // each options grid's own cell styling
+
+    // The options grid of the selected tab (Hoy / Próxima) as two HTML tables, Calls above and Puts below, one line (the note is
+    // read line by line). Same rows, text and colors as the grid: every cell's style comes from the grid's own CellFormatting
+    // handler; the Strike button is drawn like its CellPainting. Null when there is nothing to show.
+    private string? BuildOptionsHtml()
+    {
+        try
+        {
+            if (_tabOptions?.SelectedTab?.Controls.OfType<DataGridView>().FirstOrDefault() is not { } grid || !_optionsFormatters.TryGetValue(grid, out var format)) return null;
+            if (grid.Rows.Count == 0) return null;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string Hex(Color c) => $"#{c.R:x2}{c.G:x2}{c.B:x2}";
+            var expiration = grid == _dgvOptions ? _todayExpiration : _nextExpiration;
+            var tabName = _tabOptions.SelectedTab.Text;
+            var cols = new[] { "colStrikeLive", "colBidLive", "colAskLive", "colSprdLive", "colContsLive", "colLevelLive", "colRangeLive" };
+            const string headStyle = "background:#f0f0f0;border:1px solid #bbb;padding:1px 3px;text-align:center";
+            const string cellBorder = "border:1px solid #ddd;padding:1px 3px;text-align:center";
+
+            string Table(string title, string type)
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append("<table style=\"border-collapse:collapse;font-size:12px;margin-bottom:3px\"><tr><th colspan=\"7\" style=\"background:#e6f4ff;text-align:left;padding:1px 4px\">")
+                  .Append(System.Net.WebUtility.HtmlEncode(title)).Append("</th></tr><tr>");
+                foreach (var name in cols) sb.Append("<th style=\"").Append(headStyle).Append("\">").Append(System.Net.WebUtility.HtmlEncode(grid.Columns[name]!.HeaderText)).Append("</th>");
+                sb.Append("</tr>");
+                var any = false;
+                for (var r = 0; r < grid.Rows.Count; r++)
+                {
+                    var row = grid.Rows[r];
+                    if (!string.Equals(row.Tag as string, type, StringComparison.Ordinal)) continue;
+                    any = true;
+                    sb.Append("<tr>");
+                    foreach (var name in cols)
+                    {
+                        var cell = row.Cells[name];
+                        var text = System.Net.WebUtility.HtmlEncode(cell.Value?.ToString() ?? string.Empty);
+                        if (name == "colStrikeLive")
+                        {
+                            // the button, same rule as the CellPainting: green Call / red Put, light gray when blocked
+                            var disabled = !decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid) || bid == 0m
+                                || !int.TryParse(row.Cells["colContsLive"].Value?.ToString(), out var conts) || conts == 0 || Form1.ChainStale;
+                            var btn = disabled ? Color.LightGray : (type == "PUT" ? Color.Red : Color.DarkGreen);
+                            sb.Append("<td style=\"padding:2px;text-align:center\"><span style=\"display:block;background:").Append(Hex(btn)).Append(";color:")
+                              .Append(disabled ? "#808080" : "#ffffff").Append(";font-weight:bold;padding:1px 0;border:1px solid ").Append(Hex(ControlPaint.Dark(btn, 0.2f))).Append("\">").Append(text).Append("</span></td>");
+                            continue;
+                        }
+                        var style = cell.InheritedStyle.Clone();
+                        format(grid, new DataGridViewCellFormattingEventArgs(cell.ColumnIndex, r, cell.Value, typeof(string), style));
+                        var css = string.Create(inv, $"{cellBorder};background:{Hex(style.BackColor)};color:{Hex(style.ForeColor)}");
+                        if (style.Font is { } f)
+                        {
+                            if (f.Bold) css += ";font-weight:bold";
+                            if (f.Size > grid.Font.Size + 0.5f) css += ";font-size:1.2em";
+                        }
+                        sb.Append("<td style=\"").Append(css).Append("\">").Append(text).Append("</td>");
+                    }
+                    sb.Append("</tr>");
+                }
+                sb.Append("</table>");
+                return any ? sb.ToString() : string.Empty;
+            }
+
+            var title = string.Create(inv, $"{tabName}{(expiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty)}");
+            var html = Table($"{title} · CALLS", "CALL") + Table("PUTS", "PUT");
+            return html.Length == 0 ? null : html;
+        }
+        catch { return null; } // best effort: the note then has no options table
+    }
     // Practice / Demo / Real positions opened or closed since the last 1-minute entry (their caption goes on that entry).
     private readonly List<(bool IsOpen, DateTime LocalTime, string Type, string Strike)> _omPendingTrades = new();
 
@@ -751,7 +827,7 @@ public class TwoPanelChartsControl : UserControl
                 _omRunGeneration = generation;
             }
             var run = _omRun;
-            string? imagePath = null, externalPath = null, optionsPath = null, tradesPath = null, tradeCaption = null, note = null;
+            string? imagePath = null, externalPath = null, optionsPath = null, optionsHtml = null, tradesPath = null, tradeCaption = null, note = null;
             try
             {
                 await Task.Delay(PriceActionPaintDelay);
@@ -773,9 +849,10 @@ public class TwoPanelChartsControl : UserControl
                             img.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
                         }
                         // The options grid exactly as on screen (the selected Hoy / Próxima tab); best-effort, never blocks the rest.
+                        optionsHtml = BuildOptionsHtml(); // hand-made tables (Calls above, Puts below); the picture is only the fallback
                         try
                         {
-                            if (_tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+                            if (optionsHtml == null && _tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
                             {
                                 using var bmp = new Bitmap(tabs.Width, tabs.Height);
                                 tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
@@ -807,7 +884,7 @@ public class TwoPanelChartsControl : UserControl
             }
             catch { imagePath = null; }
             if (generation != _omGeneration) return; // deleted meanwhile
-            SimPriceActionMarkdownWriter.AppendOneMinute(run, label, imagePath, optionsPath, externalPath, note, tradesPath, tradeCaption);
+            SimPriceActionMarkdownWriter.AppendOneMinute(run, label, imagePath, optionsPath, externalPath, note, tradesPath, tradeCaption, optionsHtml);
         }
         finally { _omWorking = false; }
     }
@@ -1418,6 +1495,9 @@ public class TwoPanelChartsControl : UserControl
         _refreshTradesGrid?.Invoke();
         var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
         _openCandleDetail?.Invoke()?.SetPracticePanel(panel);
+        if (_rthPanel != null)
+            foreach (var pt in p.Trades) // entry Ask and PnL% over each line, before the pictures
+                await _rthPanel.SetStrikeResultAsync(pt.Strike, pt.Ask, pt.CurrentBid is { } cb && pt.Ask > 0m ? Math.Round((cb - pt.Ask) / pt.Ask * 100m, 1) : null);
         await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
         var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
         if (_rthPanel != null) foreach (var pt in p.Trades) await _rthPanel.RemoveStrikeLineAsync(pt.Strike, PracticeLineColor); // the cell is no longer orange: neither are the lines
@@ -3067,7 +3147,7 @@ public class TwoPanelChartsControl : UserControl
 
             // Same per-cell styling as Form1's own dgvQuotes (DgvQuotes_CellFormatting): Sprd bold
             // red, Ask bold dark green, Bid background green when that row's Sprd <= 2.
-            grid.CellFormatting += (s, e) =>
+            DataGridViewCellFormattingEventHandler formatCell = (s, e) =>
             {
                 if (e.RowIndex < 0) return;
                 var row = grid.Rows[e.RowIndex];
@@ -3149,6 +3229,8 @@ public class TwoPanelChartsControl : UserControl
                     e.CellStyle.BackColor = inRange ? Color.LightGreen : grid.DefaultCellStyle.BackColor;
                 }
             };
+            grid.CellFormatting += formatCell;
+            _optionsFormatters[grid] = formatCell; // the 1-minute note's HTML tables read the very same styling (BuildOptionsHtml)
 
             // Strike button: dark green for Call rows, red for Put rows, light gray when blocked —
             // identical to DgvQuotes_CellPainting's colStrikePrice button on Form1's own grid (same

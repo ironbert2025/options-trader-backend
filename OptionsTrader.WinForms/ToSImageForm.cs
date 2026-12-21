@@ -25,6 +25,7 @@ internal sealed class ToSImageForm : Form
     private readonly Func<Task<double?>> _barSpacing; // panel 2's candle width, followed as its zoom changes
     private double _spacing = 12;
     private readonly Func<DateTime, DateTime, List<CandleData>>? _csvMinutes; // the Simulator's other source: the polling CSV
+    private readonly Func<Task<IReadOnlyList<StrikeLineMark>>>? _strikeLines;  // panel 2's Stk lines
     private readonly Func<IReadOnlyList<TradeSpotMark>>? _tradeMarks;         // panel 2's trade rayitas
     private bool _useCsv;             // websocket by default
     private readonly Func<(DateOnly Day, DateTime ClockUtc)>? _replay; // the Simulator's day and clock; null = live
@@ -72,6 +73,7 @@ internal sealed class ToSImageForm : Form
     {
         if (InvokeRequired) return await (Task<byte[]?>)Invoke(CaptureChartPngAsync);
         if (IsDisposed || !_ready || WindowState == FormWindowState.Minimized || _web.CoreWebView2 == null) return null;
+        _lastCandles = string.Empty; await RefreshAsync(); await Task.Delay(120); // the lines / marks of this very moment are on the picture
         var json = await _web.CoreWebView2.ExecuteScriptAsync("document.getElementById('c').toDataURL('image/png')");
         var url = JsonSerializer.Deserialize<string>(json);
         var comma = url?.IndexOf(',') ?? -1;
@@ -80,9 +82,11 @@ internal sealed class ToSImageForm : Form
 
     public ToSImageForm(string symbol, Func<DateTime, DateTime, List<CandleData>> minuteCandles,
         Func<Task<double?>> barSpacing, Func<(DateOnly Day, DateTime ClockUtc)>? replay = null,
-        Func<DateTime, DateTime, List<CandleData>>? csvMinutes = null, Func<IReadOnlyList<TradeSpotMark>>? tradeMarks = null)
+        Func<DateTime, DateTime, List<CandleData>>? csvMinutes = null, Func<IReadOnlyList<TradeSpotMark>>? tradeMarks = null,
+        Func<Task<IReadOnlyList<StrikeLineMark>>>? strikeLines = null)
     {
         _tradeMarks = tradeMarks;
+        _strikeLines = strikeLines;
         _csvMinutes = csvMinutes;
         _symbol = symbol;
         _minutes = minuteCandles;
@@ -355,6 +359,7 @@ internal sealed class ToSImageForm : Form
             candles,
             premarket,
             marks = TradeMarks(day),
+            strikes = await StrikeLines(day),
             source = _csvMinutes == null ? null : _useCsv ? "csv" : "websocket" // null: no choice (live)
         });
         if (json == _lastCandles) return;
@@ -387,6 +392,21 @@ internal sealed class ToSImageForm : Form
             var minutes = (wall.TimeOfDay - new TimeSpan(9, 30, 0)).TotalMinutes;
             if (DateOnly.FromDateTime(wall) != day || minutes < 0 || minutes >= 390) continue;
             result.Add(new { i = (int)(minutes / 15), p = m.Price, color = m.Color, close = m.IsClose, call = m.IsCall });
+        }
+        return result.ToArray();
+    }
+
+    // Panel 2's Stk lines (solid = the clicked strike, dashed = the others of its range) that were opened on that day's session, by 15m candle.
+    private async Task<object[]> StrikeLines(DateOnly day)
+    {
+        if (_strikeLines == null) return Array.Empty<object>();
+        var result = new List<object>();
+        foreach (var l in await _strikeLines())
+        {
+            var wall = DateTimeOffset.FromUnixTimeSeconds(l.Time).UtcDateTime;
+            var minutes = (wall.TimeOfDay - new TimeSpan(9, 30, 0)).TotalMinutes;
+            if (DateOnly.FromDateTime(wall) != day) continue;
+            result.Add(new { i = (int)Math.Clamp(Math.Floor(minutes / 15), 0, 25), p = l.Price, label = l.Label, dashed = l.Dashed, color = l.Color, r = l.Reinforced, result = l.Result == null ? null : new { ask = l.Result.Ask, pct = l.Result.Pct } });
         }
         return result.ToArray();
     }

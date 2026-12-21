@@ -240,6 +240,20 @@
         g.fillText('C', x + slot * 1.5 + 2, m.call ? y - 3 : y + 11);
       }
     }
+    // the Stk lines of panel 2 (a trade opened): from the candle it opened on to the right edge; solid = the clicked strike, dashed = the others (half length)
+    for (const l of (data && data.strikes) || []) {
+      const y = Math.round(RY(l.p)) + .5, xs = BX(l.i) - slot / 2, color = l.color || '#00c853';
+      const x0 = l.dashed ? xs + (right - xs) / 2 : xs;
+      g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 2; g.setLineDash(l.dashed ? [8, 5] : []);
+      g.beginPath(); g.moveTo(x0, y); g.lineTo(right, y); g.stroke(); g.setLineDash([]); g.lineWidth = 1;
+      g.font = (l.dashed ? '' : 'bold ') + '12px Segoe UI'; g.textAlign = 'left'; g.textBaseline = 'bottom';
+      const text = l.label || ('Stk=' + l.p); g.fillText(text, x0 + 4, y - 2);
+      if (l.r) { g.fillStyle = '#ffeb3b'; g.fillText('R', x0 + 12 + g.measureText(text).width, y - 2); }
+      if (l.result) { // at the close of the trade: its entry Ask and PnL%
+        g.fillStyle = l.result.pct >= 0 ? '#00e676' : '#ff5252';
+        g.fillText('Ask ' + l.result.ask.toFixed(2) + ' \u00b7 ' + (l.result.pct > 0 ? '+' : '') + l.result.pct.toFixed(1) + '%', x0 + (l.r ? 28 : 12) + g.measureText(text).width, y - 2);
+      }
+    }
     g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
     const labelsY = rth.free ? H - 4 : Math.min(H, img.height * s) - 4;
     for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
