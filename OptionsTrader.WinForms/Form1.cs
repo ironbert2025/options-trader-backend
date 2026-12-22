@@ -4517,6 +4517,8 @@ public partial class Form1 : Form
                 {
                     _etfTosImagesForm = new EtfTosImagesForm(_historyClient!, _liveFeed!);
                     _etfTosImagesForm.BarSpacing = barSpacing;
+                    // the price action note adds the Block Mov charts under the four ETFs, when that window is open
+                    _etfTosImagesForm.BlockImage = async () => _fourEtfChartsForm is { IsDisposed: false } block ? await block.CaptureChartsPngAsync() : null;
                     WindowPlacement.Remember(_etfTosImagesForm, "etf_tos_window"); // a new key: the maximized one saved before is not taken
                     _etfTosImagesForm.Show();
                     return;

@@ -13,6 +13,34 @@ public class FourEtfChartsForm : Form
     // instead of being fixed here.
     public static readonly string[] Symbols = { "$SPX", "SPY", "QQQ", "IWM", "DIA" };
 
+    private readonly List<ChartPanel> _charts = new();
+
+    // The five charts side by side as one PNG (the ETFs price action note); null when the window is minimized or nothing can be captured.
+    public async Task<byte[]?> CaptureChartsPngAsync()
+    {
+        if (IsDisposed || !Visible || WindowState == FormWindowState.Minimized) return null;
+        var images = new List<Bitmap>();
+        try
+        {
+            foreach (var chart in _charts)
+                if (await chart.CaptureImageAsync() is { } image) images.Add(image);
+            if (images.Count == 0) return null;
+            const int gap = 4;
+            using var all = new Bitmap(images.Sum(i => i.Width) + gap * (images.Count - 1), images.Max(i => i.Height));
+            using (var g = Graphics.FromImage(all))
+            {
+                g.Clear(Color.Black);
+                var x = 0;
+                foreach (var image in images) { g.DrawImage(image, x, 0, image.Width, image.Height); x += image.Width + gap; }
+            }
+            using var stream = new MemoryStream();
+            all.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+            return stream.ToArray();
+        }
+        catch { return null; }
+        finally { foreach (var image in images) image.Dispose(); }
+    }
+
     public FourEtfChartsForm(SchwabStreamerClient historyClient, ICandleFeed liveFeed, Func<string, Task<IEnumerable<OptionQuoteDto>>> chain)
     {
         Text          = "15m Charts — SPX / SPY / QQQ / IWM / DIA";
@@ -45,6 +73,7 @@ public class FourEtfChartsForm : Form
         }
 
         Controls.Add(layout);
+        _charts.AddRange(Symbols.Select(s => charts[s]));
         // the live options chain, under the charts (only the instance that owns the Schwab connection can subscribe)
         var options = new EtfOptionsChainPanel(liveFeed as SchwabStreamerClient, chain, (symbol, spot, isClose, isCall, pairId) =>
             charts.TryGetValue(symbol, out var chart)

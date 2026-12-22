@@ -1,10 +1,9 @@
-using System.Globalization;
 using System.Text;
 
 namespace OptionsTrader.WinForms;
 
-// The day's note of the four ETFs: each chart as it stands after the close, with the session's open / high / low / close, in that
-// day's folder of the vault ({date}_{PC}_ETFs_PriceAction.md). Written once per day.
+// The day's note of the four ETFs ({date}_{PC}_ETFs_PriceAction.md, in that day's folder of the vault): one entry per 15-minute candle,
+// 9:30 to 16:00 — the time, the four ToS Imagen charts 2 x 2 and, under them, the five charts of Block Mov.
 internal static class EtfPriceActionNote
 {
     private const string VaultFolder = @"C:\ObsidianVault\RobertVault\0010-Options\12-DailyTrades";
@@ -12,37 +11,49 @@ internal static class EtfPriceActionNote
 
     private static readonly string[] Layout = { "SPY", "QQQ", "IWM", "DIA" };
 
-    public sealed record Entry(string Symbol, byte[]? Png, (decimal Open, decimal High, decimal Low, decimal Close)? Session);
+    public sealed record Entry(string Symbol, byte[]? Png);
 
     public static string PathFor(DateTime day) =>
         Path.Combine(VaultFolder, day.ToString("yyyy_MM_dd"), $"{day:yyyy_MM_dd}_{Environment.MachineName}_ETFs_PriceAction.md");
 
-    public static void Write(DateTime day, IReadOnlyList<Entry> entries)
+    private static string ImageFolder(DateTime day) => Path.Combine(ImageRoot, day.ToString("yyyyMMdd"));
+
+    // One writer per candle: false when this entry was already taken (restart, or a second instance with the ETFs window open).
+    public static bool TryClaim(DateTime boundary)
     {
-        var path = PathFor(day);
-        var images = Path.Combine(ImageRoot, day.ToString("yyyyMMdd"));
+        try
+        {
+            Directory.CreateDirectory(ImageFolder(boundary));
+            using var claim = new FileStream(Path.Combine(ImageFolder(boundary), $"{boundary:HHmm}.done"), FileMode.CreateNew);
+            return true;
+        }
+        catch (IOException) { return false; }
+    }
+
+    public static void Append(DateTime boundary, IReadOnlyList<Entry> entries, byte[]? blockPng)
+    {
+        var path = PathFor(boundary);
+        var images = ImageFolder(boundary);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         Directory.CreateDirectory(images);
-        var text = new StringBuilder();
-        text.AppendLine($"# ETFs — Price Action — {day:yyyy-MM-dd}").AppendLine();
-        // two by two, in the order given: SPY and QQQ above, IWM and DIA below
-        foreach (var pair in entries.OrderBy(e => Array.IndexOf(Layout, e.Symbol)).Chunk(2))
+
+        string Image(string name, byte[] png)
         {
-            string Row(Func<Entry, string> cell) => "| " + string.Join(" | ", pair.Select(cell)) + " |";
-            text.AppendLine(Row(e => e.Symbol));
-            text.AppendLine(Row(_ => "---"));
-            text.AppendLine(Row(e =>
-            {
-                if (e.Png == null) return "_(sin imagen)_";
-                var file = Path.Combine(images, $"{e.Symbol}.png");
-                File.WriteAllBytes(file, e.Png);
-                return $"![{e.Symbol}]({new Uri(file).AbsoluteUri})";
-            }));
-            text.AppendLine(Row(e => e.Session is { } s
-                ? string.Create(CultureInfo.InvariantCulture, $"Apertura {s.Open:F2} · Máximo {s.High:F2} · Mínimo {s.Low:F2} · Cierre {s.Close:F2}")
-                : ""));
-            text.AppendLine().AppendLine($"**Notas {string.Join(" / ", pair.Select(e => e.Symbol))}:**").AppendLine().AppendLine("---").AppendLine();
+            var file = Path.Combine(images, $"{boundary:HHmm}_{name}.png");
+            File.WriteAllBytes(file, png);
+            return $"![]({new Uri(file).AbsoluteUri})";
         }
-        File.WriteAllText(path, text.ToString());
+
+        var text = new StringBuilder();
+        if (!File.Exists(path)) text.AppendLine($"# ETFs — Price Action — {boundary:yyyy-MM-dd}").AppendLine();
+        text.AppendLine($"**{boundary:HH:mm:ss}{(boundary.TimeOfDay == new TimeSpan(9, 30, 0) ? " — Open" : string.Empty)}**").AppendLine();
+        // two by two, in the order given: SPY and QQQ above, IWM and DIA below (a Markdown table needs its header row: left empty)
+        text.AppendLine("| | |").AppendLine("|---|---|");
+        foreach (var pair in entries.OrderBy(e => Array.IndexOf(Layout, e.Symbol)).Chunk(2))
+            text.AppendLine("| " + string.Join(" | ", pair.Select(e => e.Png == null ? "_(sin imagen)_" : Image(e.Symbol, e.Png))) + " |");
+        text.AppendLine();
+        text.AppendLine(blockPng == null ? "_(sin imagen de Mov en Bloque)_" : Image("bloque", blockPng)).AppendLine();
+        text.AppendLine("---").AppendLine();
+        File.AppendAllText(path, text.ToString());
     }
 }
