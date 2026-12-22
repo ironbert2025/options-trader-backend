@@ -45,6 +45,7 @@ internal sealed class EtfTosImagesForm : Form
             cell.Embed();
             cell.AttachPLines(new PLineSet());
             cell.ZoneFired += row => _ = SendZoneSignalAsync(cell, symbol, row);
+            cell.ZoneClicked += () => _zoneClicked?.Invoke();
             var title = new Label { Dock = DockStyle.Top, Height = 18, ForeColor = Color.Gold, Text = cell.Text, TextAlign = ContentAlignment.MiddleLeft };
             cell.TextChanged += (s, e) => title.Text = cell.Text;
             var host = new Panel { Dock = DockStyle.Fill, Margin = new Padding(2) };
@@ -121,6 +122,9 @@ internal sealed class EtfTosImagesForm : Form
         finally { _savingNote = false; }
     }
 
+    private Action? _zoneClicked;
+    private Func<Task>? _disarmZones;
+
     // One bar for the four charts: each button presses the same button of every cell. The page's own bars are hidden (space kept).
     private Control BuildToolbar(Control host, Func<List<ToSImageForm>> cells)
     {
@@ -137,11 +141,32 @@ internal sealed class EtfTosImagesForm : Form
             b.Click += async (s, e) =>
             {
                 if (confirm && MessageBox.Show(this, $"{text}: se aplica a los 4 charts (SPY, QQQ, IWM, DIA). ¿Continuar?", "ETFs", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (id is "arrow" or "pline" && _disarmZones is { } off) await off(); // one drawing tool at a time
                 // "Flecha" reaches the other charts by itself (ArrowModeSync): pressing it on each would toggle them back
                 foreach (var cell in id == "arrow" ? cells().Take(1) : cells()) await cell.PressAsync(id);
             };
             bar.Controls.Add(b);
         }
+        // DZ/SZ: arms the two-click drawing on the four charts at once; it goes off by itself 15 s after the last click, as on the main form
+        var zonesButton = new Button { Text = "DZ/SZ", AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Color.Gainsboro, BackColor = Color.FromArgb(30, 34, 45), Margin = new Padding(0, 0, 6, 0) };
+        zonesButton.FlatAppearance.BorderColor = Color.FromArgb(60, 66, 82);
+        new ToolTip().SetToolTip(zonesButton, "Dos clicks: línea verde (proximal) y roja (distal). Click en una línea y Supr borra la zona. Valen solo hoy");
+        var armed = false;
+        var disarm = new System.Windows.Forms.Timer { Interval = 15_000 };
+        async Task ArmAsync(bool on)
+        {
+            armed = on;
+            disarm.Stop();
+            if (on) disarm.Start();
+            zonesButton.BackColor = on ? Color.MediumPurple : Color.FromArgb(30, 34, 45);
+            foreach (var cell in cells()) await cell.ArmZonesAsync(on);
+        }
+        disarm.Tick += async (s, e) => await ArmAsync(false);
+        zonesButton.Click += async (s, e) => await ArmAsync(!armed);
+        Disposed += (s, e) => disarm.Dispose();
+        _zoneClicked = () => { if (armed) { disarm.Stop(); disarm.Start(); } };
+        _disarmZones = () => armed ? ArmAsync(false) : Task.CompletedTask;
+        bar.Controls.Add(zonesButton);
         Add("Zonas", "zones", tip: "Muestra / oculta las zonas en los 4 charts");
         Add("Reset zonas", "zonesReset", confirm: true);
         Add("P-Line", "pline", tip: "Arma la P-Line en los 4 charts; click donde va la línea");

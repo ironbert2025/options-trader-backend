@@ -60,6 +60,20 @@ internal sealed class ToSImageForm : Form
     // The ETFs window's shared toolbar presses this cell's own button (by its id in the page).
     internal Task PressAsync(string buttonId) => RunAsync($"document.getElementById('{buttonId}')?.click();");
 
+    // DZ/SZ drawn with two clicks (the ETFs window's cells only): armed by that window's button; the page reports each click and the
+    // zones to keep (today's, per symbol, apart from the calibration so a new screenshot does not lose them).
+    internal Task ArmZonesAsync(bool on) => RunAsync($"armDrawn({(on ? "true" : "false")});");
+    internal event Action? ZoneClicked;
+    private sealed record DrawnZone(string Day, double G, double R, double X);
+    private string DrawnPath => Path.Combine(_folder, "drawn_zones.json");
+
+    private string DrawnJson()
+    {
+        List<DrawnZone>? zones = null;
+        try { if (File.Exists(DrawnPath)) zones = Read<List<DrawnZone>>(DrawnPath); } catch { /* starts empty */ }
+        return JsonSerializer.Serialize((zones ?? new()).Select(z => new { day = z.Day, g = z.G, r = z.R, x = z.X }));
+    }
+
     // The toolbar's "ETFs" button: only where someone listens (set before the window is shown).
     internal event Action? EtfsRequested;
 
@@ -148,6 +162,7 @@ internal sealed class ToSImageForm : Form
                 _image = null;
                 _lastCandles = string.Empty;
                 PushPLines();
+                if (_embedded) await RunAsync($"setDrawnZones({DrawnJson()});");
                 if (EtfsRequested != null) await RunAsync("showEtfsButton();");
                 if (_embedded) await RunAsync("document.getElementById('bar').style.visibility = 'hidden';"); // the space stays; the ETFs window has one bar for all
                 await RefreshAsync();
@@ -208,6 +223,13 @@ internal sealed class ToSImageForm : Form
             if (type == "arrowmode") { if (_replay == null) ArrowModeSync.Send(_arrowId, root.GetProperty("on").GetBoolean()); return; }
             if (type == "etfs") { BeginInvoke(() => EtfsRequested?.Invoke()); return; } // not inside the WebView2 event
             if (type == "zones") { JournalZones(root); return; }
+            if (type == "drawn_activity") { ZoneClicked?.Invoke(); return; }
+            if (type == "drawn_save")
+            {
+                Write(DrawnPath, root.GetProperty("zones").EnumerateArray().Select(z => new DrawnZone(z.GetProperty("day").GetString() ?? "",
+                    z.GetProperty("g").GetDouble(), z.GetProperty("r").GetDouble(), z.GetProperty("x").GetDouble())).ToList());
+                return;
+            }
             if (type == "pline_add") { _pLines?.Add(Math.Round(root.GetProperty("price").GetDecimal(), 2), root.GetProperty("direction").GetString() ?? "above"); return; }
             if (type == "pline_delete") { _pLines?.Remove(root.GetProperty("price").GetDecimal()); return; }
             if (_image == null) return;

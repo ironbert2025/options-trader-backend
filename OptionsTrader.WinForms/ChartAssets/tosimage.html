@@ -284,7 +284,7 @@
       g.textBaseline = 'alphabetic';
     }
 
-    if (marked) { drawArrows(bars, left, right, BX, slot, Y, RY, s, rk); reportZones(bars); drawPLines(cut * s, left, right, Y, RY); }
+    if (marked) { paintDrawn(cut * s, left, right, Y, RY); drawArrows(bars, left, right, BX, slot, Y, RY, s, rk); reportZones(bars); drawPLines(cut * s, left, right, Y, RY); }
 
     // the live price: a line across the image (its scale) and the session (its own), the tag on the axis
     if (all.length) {
@@ -397,6 +397,51 @@
   }
   const zp = z => z.manual ? z.p : priceAtRow(z.y + z.h / 2);
 
+  // ---- DZ/SZ drawn with two clicks (the ETFs window only: its shared button arms them): first click = green (proximal), second = red
+  // (distal). Kept by the program per symbol; good for the day it was drawn (Eastern), whatever screenshot is on screen.
+  let drawn = [];          // {day, g, r, x}: prices of both lines; x = where they start, in session candle slots from 9:30 (negative: left of it)
+  let drawnArmed = false, drawnFirst = null, selDrawn = null;
+  const etToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const todaysDrawn = () => { const day = etToday(); return drawn.filter(z => z.day === day); };
+  function setDrawnZones(list) { drawn = list || []; draw(); }
+  function armDrawn(on) { drawnArmed = on; drawnFirst = null; if (on) { arrowing = null; hoverPt = null; plineArmed = false; } draw(); }
+  const saveDrawn = () => { drawn = todaysDrawn(); chrome.webview.postMessage({ type: 'drawn_save', zones: drawn }); };
+  const drawnX = z => rlay.x0 + z.x * rlay.slot;
+
+  function paintDrawn(imageRight, left, right, Y, RY) {
+    const list = todaysDrawn().concat(drawnFirst ? [{ g: drawnFirst.g, r: null, x: drawnFirst.x }] : []);
+    for (const z of list) {
+      const from = Math.max(0, drawnX(z)), sel = z === selDrawn;
+      // the image side has its own price scale (Y), the session's side another (RY)
+      for (const [a, b, at] of [[from, imageRight, Y], [Math.max(left, from), right, RY]]) {
+        if (b <= a) continue;
+        if (z.r != null) { g.fillStyle = z.r > z.g ? 'rgba(239,83,80,.15)' : 'rgba(38,166,154,.15)'; g.fillRect(a, Math.min(at(z.g), at(z.r)), b - a, Math.abs(at(z.g) - at(z.r))); }
+        for (const [price, color] of [[z.g, '#26a69a'], [z.r, '#ef5350']]) {
+          if (price == null) continue;
+          g.fillStyle = color; g.fillRect(a, at(price) - 1, b - a, 2);
+          if (sel) { g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([4, 3]); g.strokeRect(a, Math.round(at(price)) - 3.5, b - a, 7); g.setLineDash([]); }
+        }
+      }
+      g.font = 'bold 12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+      for (const [price, color] of [[z.g, '#26a69a'], [z.r, '#ef5350']]) if (price != null) { g.fillStyle = color; g.fillText('$' + price.toFixed(2), right - 4, RY(price) - 2); }
+      g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    }
+  }
+
+  function drawnClick(e) { // one of the two clicks of a zone
+    const price = Math.round(priceAtPoint(e) * 100) / 100, x = (e.clientX - rlay.x0) / rlay.slot;
+    if (!drawnFirst) drawnFirst = { g: price, x };
+    else if (price !== drawnFirst.g) { drawn.push({ day: etToday(), g: drawnFirst.g, r: price, x: drawnFirst.x }); drawnFirst = null; saveDrawn(); }
+    chrome.webview.postMessage({ type: 'drawn_activity' });
+    draw();
+  }
+
+  function drawnAt(e) { // the drawn zone with a line within 5 px of the click
+    const y = canvasY(e), session = e.clientX >= rlay.left;
+    const at = p => session ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+    return todaysDrawn().find(z => e.clientX >= drawnX(z) && (Math.abs(at(z.g) - y) < 5 || Math.abs(at(z.r) - y) < 5)) || null;
+  }
+
   // ---- Arrows: the user's (yellow) picks a demand/supply zone; the program's (cyan) marks the rebound there ----
   // A zone is a pair of lines of opposite colours, green = proximal (nearer the price), red = distal: red above green = supply (SZ),
   // green above red = demand (DZ). The arrow's tip picks the line nearest to it and its neighbour of the other colour (the one on the
@@ -408,6 +453,10 @@
     if (data && data.candles && data.candles.length) ref = data.candles[0].o;
     const lines = ensureZones().map(z => ({ p: zp(z), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
     const greens = lines.map((l, i) => i).filter(i => !lines[i].red);
+    // an arrow born next to a hand-drawn zone (its proximal is the nearest one) is about that very pair, whatever lines lie in between
+    let own = null;
+    for (const z of todaysDrawn()) if (!own || Math.abs(z.g - price) < Math.abs(own.g - price)) own = z;
+    if (own && greens.every(i => Math.abs(own.g - price) <= Math.abs(lines[i].p - price))) return { kind: own.r > own.g ? 'SZ' : 'DZ', proximal: own.g, distal: own.r };
     if (!greens.length) return lines.length ? { error: 'sin proximal' } : null;
     const n = greens.reduce((a, i) => Math.abs(lines[i].p - price) < Math.abs(lines[a].p - price) ? i : a);
     const near = lines[n], up = lines[n - 1] && lines[n - 1].red ? lines[n - 1] : null, down = lines[n + 1] && lines[n + 1].red ? lines[n + 1] : null;
@@ -614,7 +663,7 @@
     msg.textContent = text; msg.style.display = text ? 'block' : 'none';
   }
 
-  function cancel() { plineArmed = false; selPLine = null; selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+  function cancel() { drawnFirst = null; selDrawn = null; plineArmed = false; selPLine = null; selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
   plineBtn.onclick = () => { const arm = !plineArmed; cancel(); plineArmed = arm; draw(); };
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
@@ -776,6 +825,10 @@
     chrome.webview.postMessage({ type: 'pline_delete', price: selPLine });
     selPLine = null; draw();
   });
+  addEventListener('keydown', e => {
+    if (e.key !== 'Delete' || !selDrawn || document.activeElement === priceBox) return;
+    drawn = drawn.filter(z => z !== selDrawn); selDrawn = null; saveDrawn(); draw();
+  });
   zonesResetBtn.onclick =() => { cal = Object.assign({}, cal, { zonesAdd: [], zonesDel: [] }); keep(); draw(); };
 
   c.onclick = e => {
@@ -785,6 +838,11 @@
       plineArmed = false;
       chrome.webview.postMessage({ type: 'pline_add', price, direction: ref != null && price < ref ? 'below' : 'above' });
       draw(); return;
+    }
+    if (zonesEditable() && rlay && !e.ctrlKey && !e.shiftKey && !arrowing) {
+      if (drawnArmed) { drawnClick(e); return; }
+      selDrawn = drawnAt(e); // a click on a drawn zone selects it (Delete removes it)
+      if (selDrawn) { selZone = null; selPLine = null; draw(); return; }
     }
     if (zonesEditable() && rlay && !e.ctrlKey && !e.shiftKey) { // a click on a P-Line selects it (Delete removes it)
       const y = canvasY(e), at = p => e.clientX >= rlay.left ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
