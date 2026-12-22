@@ -55,7 +55,7 @@ All operator configuration lives in the **Settings** tab and is persisted locall
 | Section | What it does | Store |
 |---|---|---|
 | **Broker** | Selection of the active broker: Charles Schwab (active), Interactive Brokers, ETrade (future). Only one active at a time. | `BrokerSettingsStore` |
-| **Tickers** | Editable table of symbols with their `Low`/`High` range (Ask price filter) and `ExpDate` (expiration code: `D` daily, `F` Friday, `MWF` Mon-Wed-Fri, or a fixed date). | `TickerSettingsStore` |
+| **Tickers** | Editable table of symbols with their `Low`/`High` range (Ask price filter) and `ExpDate` (expiration code: `D` daily, `F` Friday, `TH` Thursday, `MWF` Mon-Wed-Fri, or a fixed date). | `TickerSettingsStore` |
 | **Screen Coordinates** | Two screen coordinates per symbol, to crop the screenshot region. Captured with a "point and click" button. **Each symbol's row is generated automatically from the Tickers table** — adding or removing a ticker adds or removes its coordinates row, without being limited to a fixed set of symbols. | `ScreenCoordsStore` |
 | **Position Size (%)** | Percentage of the balance to risk per trade (2.5 / 5 / 10). Feeds the position size calculation. | `PositionSizeSettingsStore` |
 | **Target (%)** | Profit target (10 / 35 / 100) used to calculate each trade's target price. | `TargetSettingsStore` |

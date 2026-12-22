@@ -5,6 +5,7 @@ namespace OptionsTrader.WinForms;
 /// Supported codes:
 ///   D   = Daily   → today's date
 ///   F   = Friday  → this week's Friday (or today if today is Friday)
+///   TH  = Thursday → this week's Thursday (today if Thursday; from Friday on, the coming one)
 ///   MWF = Mon/Wed/Fri → the next occurrence of Monday, Wednesday, or Friday (inclusive of today)
 /// </summary>
 public static class ExpirationDateResolver
@@ -17,6 +18,7 @@ public static class ExpirationDateResolver
         {
             "D"   => today,
             "F"   => NextWeekday(today, DayOfWeek.Friday),
+            "TH"  => NextWeekday(today, DayOfWeek.Thursday),
             "MWF" => NextMwf(today),
             _     => DateOnly.TryParse(expDateCode, out var parsed) ? parsed : today
         };
@@ -33,6 +35,7 @@ public static class ExpirationDateResolver
         {
             "D"   => dayAfterCurrent,
             "F"   => NextWeekday(dayAfterCurrent, DayOfWeek.Friday),
+            "TH"  => NextWeekday(dayAfterCurrent, DayOfWeek.Thursday),
             "MWF" => NextMwf(dayAfterCurrent),
             _     => current
         };

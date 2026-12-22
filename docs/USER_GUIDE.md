@@ -42,7 +42,7 @@ All of this is in the **Settings** tab. Once configured, it stays saved for next
 4. **Broker Accounts (Schwab)** — Click **Refresh Accounts** so your accounts appear. Use the circle in the **Default** column to mark the account you want to trade with. *(Only needed if you're going to send real orders.)* Once you've done this, your accounts stay saved and appear automatically every time you open the program — no need to repeat this step.
 5. **Tickers** — Enter the symbols you follow, each with:
    - **Low / High**: the price range (of the Ask) of the options you want to see.
-   - **ExpDate**: the expiration (`D` = daily, `F` = Friday, `MWF` = Mon/Wed/Fri, or a fixed date).
+   - **ExpDate**: the expiration (`D` = daily, `F` = Friday, `TH` = Thursday, `MWF` = Mon/Wed/Fri, or a fixed date).
 6. **Position Size (%)** — What percentage of your balance you risk per trade (2.5, 5, or 10).
 7. **Target (%)** — Your profit target (10, 35, or 100).
 8. **Contracts** — How many contracts per trade: a fixed number (1–6) or **PositionSize** (calculated automatically based on your balance).
