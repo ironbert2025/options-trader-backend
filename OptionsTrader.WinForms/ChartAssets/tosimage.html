@@ -18,7 +18,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib" style="display:none">Calibrar</button><button id="marks" style="display:none">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points" style="display:none">Puntos</button><button id="pline" title="Click donde va la línea. Click sobre una línea y Supr la borra (en todos los charts)">P-Line</button><button id="arrow">Flecha</button><button id="arrowsClear" style="display:none">Borrar flechas</button><button id="clear" style="display:none">Borrar calibración</button><button id="fit" style="display:none">Ajustar</button><button id="etfs" style="display:none" title="SPY / QQQ / IWM / DIA">ETFs</button></div>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib" style="display:none">Calibrar</button><button id="marks" style="display:none">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points" style="display:none">Puntos</button><button id="pline" title="Click donde va la línea. Click sobre una línea y Supr la borra (en todos los charts)">P-Line</button><button id="dzsz" style="display:none" title="Dos clicks: línea verde (proximal) y roja (distal). Click en una línea y Supr borra la zona. Valen solo hoy">DZ/SZ</button><button id="arrow">Flecha</button><button id="arrowsClear" style="display:none">Borrar flechas</button><button id="clear" style="display:none">Borrar calibración</button><button id="fit" style="display:none">Ajustar</button><button id="etfs" style="display:none" title="SPY / QQQ / IWM / DIA">ETFs</button></div>
 <canvas id="c"></canvas>
 <div id="msg"></div>
 <div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
@@ -137,6 +137,8 @@
     pointsBtn.classList.toggle('on', showPoints);
     arrowBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
     arrowBtn.classList.toggle('on', !!arrowing);
+    dzszBtn.style.display = drawnButton && cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    dzszBtn.classList.toggle('on', drawnArmed);
     plineBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
     plineBtn.classList.toggle('on', plineArmed);
     arrowsClearBtn.style.display = cal && cal.arrows && cal.arrows.length && !picking && !marking ? '' : 'none';
@@ -397,13 +399,19 @@
   }
   const zp = z => z.manual ? z.p : priceAtRow(z.y + z.h / 2);
 
-  // ---- DZ/SZ drawn with two clicks (the ETFs window only: its shared button arms them): first click = green (proximal), second = red
+  // ---- DZ/SZ drawn with two clicks (armed by this page's button, or by the ETFs window's shared one): first click = green (proximal), second = red
   // (distal). Kept by the program per symbol; good for the day it was drawn (Eastern), whatever screenshot is on screen.
   let drawn = [];          // {day, g, r, x}: prices of both lines; x = where they start, in session candle slots from 9:30 (negative: left of it)
   let drawnArmed = false, drawnFirst = null, selDrawn = null;
   const etToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
   const todaysDrawn = () => { const day = etToday(); return drawn.filter(z => z.day === day); };
-  function setDrawnZones(list) { drawn = list || []; draw(); }
+  function setDrawnZones(list) { drawn = list || []; selDrawn = null; draw(); }
+  // this window's own button (the ETFs window has its shared one instead): off by itself 15 s after the last click
+  const dzszBtn = document.getElementById('dzsz');
+  let drawnButton = false, drawnTimer = null;
+  function showDrawnButton() { drawnButton = true; draw(); }
+  const armDrawnTimer = () => { clearTimeout(drawnTimer); if (drawnButton) drawnTimer = setTimeout(() => armDrawn(false), 15000); };
+  dzszBtn.onclick = () => { const on = !drawnArmed; cancel(); armDrawn(on); if (on) { armDrawnTimer(); shareArrowMode(false); } };
   function armDrawn(on) { drawnArmed = on; drawnFirst = null; if (on) { arrowing = null; hoverPt = null; plineArmed = false; } draw(); }
   const saveDrawn = () => { drawn = todaysDrawn(); chrome.webview.postMessage({ type: 'drawn_save', zones: drawn }); };
   const drawnX = z => rlay.x0 + z.x * rlay.slot;
@@ -432,6 +440,7 @@
     const price = Math.round(priceAtPoint(e) * 100) / 100, x = (e.clientX - rlay.x0) / rlay.slot;
     if (!drawnFirst) drawnFirst = { g: price, x };
     else if (price !== drawnFirst.g) { drawn.push({ day: etToday(), g: drawnFirst.g, r: price, x: drawnFirst.x }); drawnFirst = null; saveDrawn(); }
+    armDrawnTimer();
     chrome.webview.postMessage({ type: 'drawn_activity' });
     draw();
   }
@@ -665,7 +674,7 @@
 
   function cancel() { drawnFirst = null; selDrawn = null; plineArmed = false; selPLine = null; selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
 
-  plineBtn.onclick = () => { const arm = !plineArmed; cancel(); plineArmed = arm; draw(); };
+  plineBtn.onclick = () => { const arm = !plineArmed; drawnArmed = false; cancel(); plineArmed = arm; draw(); };
   calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
   marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
   const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
@@ -686,7 +695,7 @@
   // Arrow mode stays on for several arrows and turns itself off 10 s after the button or the last click
   let arrowTimer = null;
   const armArrowTimer = () => { clearTimeout(arrowTimer); arrowTimer = setTimeout(() => { if (arrowing) { cancel(); draw(); } }, 10000); };
-  arrowBtn.onclick = () => { if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); armArrowTimer(); } draw(); shareArrowMode(!!arrowing); }; // arrows are drawn linked
+  arrowBtn.onclick = () => { drawnArmed = false; drawnFirst = null; if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); armArrowTimer(); } draw(); shareArrowMode(!!arrowing); }; // arrows are drawn linked
   // "Flecha" is shared by every ToS Imagen window of this PC: the program passes the order on (setArrowMode), and each click
   // while drawing re-sends it so the 10 s run from the last click in any of them.
   const shareArrowMode = on => chrome.webview.postMessage({ type: 'arrowmode', on });
@@ -694,6 +703,7 @@
     if (!on) { if (!arrowing) return; cancel(); }
     else {
       if (picking || marking || !(cal && cal.bx != null)) return; // nowhere to draw in this window
+      drawnArmed = false;
       if (!arrowing) { cancel(); arrowing = {}; relink(); }
       armArrowTimer();
     }

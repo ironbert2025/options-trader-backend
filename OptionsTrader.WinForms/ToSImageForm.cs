@@ -60,12 +60,22 @@ internal sealed class ToSImageForm : Form
     // The ETFs window's shared toolbar presses this cell's own button (by its id in the page).
     internal Task PressAsync(string buttonId) => RunAsync($"document.getElementById('{buttonId}')?.click();");
 
-    // DZ/SZ drawn with two clicks (the ETFs window's cells only): armed by that window's button; the page reports each click and the
+    // DZ/SZ drawn with two clicks (not in the Simulator): armed by the page's button, or by the ETFs window's shared one for its cells; the page reports each click and the
     // zones to keep (today's, per symbol, apart from the calibration so a new screenshot does not lose them).
     internal Task ArmZonesAsync(bool on) => RunAsync($"armDrawn({(on ? "true" : "false")});");
     internal event Action? ZoneClicked;
     private sealed record DrawnZone(string Day, double G, double R, double X);
     private string DrawnPath => Path.Combine(_folder, "drawn_zones.json");
+    private DateTime _drawnStamp; // the file as last pushed or written here: another window of the symbol (ETFs cell / own) may change it
+
+    private async Task PushDrawnIfChangedAsync()
+    {
+        if (_replay != null) return;
+        var stamp = File.GetLastWriteTimeUtc(DrawnPath);
+        if (stamp == _drawnStamp) return;
+        _drawnStamp = stamp;
+        await RunAsync($"setDrawnZones({DrawnJson()});");
+    }
 
     private string DrawnJson()
     {
@@ -162,7 +172,12 @@ internal sealed class ToSImageForm : Form
                 _image = null;
                 _lastCandles = string.Empty;
                 PushPLines();
-                if (_embedded) await RunAsync($"setDrawnZones({DrawnJson()});");
+                if (_replay == null) // a reload of the page starts empty: push them again
+                {
+                    _drawnStamp = default;
+                    await PushDrawnIfChangedAsync();
+                    if (!_embedded) await RunAsync("showDrawnButton();");
+                }
                 if (EtfsRequested != null) await RunAsync("showEtfsButton();");
                 if (_embedded) await RunAsync("document.getElementById('bar').style.visibility = 'hidden';"); // the space stays; the ETFs window has one bar for all
                 await RefreshAsync();
@@ -228,6 +243,7 @@ internal sealed class ToSImageForm : Form
             {
                 Write(DrawnPath, root.GetProperty("zones").EnumerateArray().Select(z => new DrawnZone(z.GetProperty("day").GetString() ?? "",
                     z.GetProperty("g").GetDouble(), z.GetProperty("r").GetDouble(), z.GetProperty("x").GetDouble())).ToList());
+                _drawnStamp = File.GetLastWriteTimeUtc(DrawnPath);
                 return;
             }
             if (type == "pline_add") { _pLines?.Add(Math.Round(root.GetProperty("price").GetDecimal(), 2), root.GetProperty("direction").GetString() ?? "above"); return; }
@@ -302,6 +318,7 @@ internal sealed class ToSImageForm : Form
         _busy = true;
         try
         {
+            await PushDrawnIfChangedAsync();
             await ShowNewestImageAsync();
             await ShowCandlesAsync();
         }
