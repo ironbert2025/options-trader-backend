@@ -665,13 +665,13 @@ public class TwoPanelChartsControl : UserControl
             var expiration = grid == _dgvOptions ? _todayExpiration : _nextExpiration;
             var tabName = _tabOptions.SelectedTab.Text;
             var cols = new[] { "colStrikeLive", "colBidLive", "colAskLive", "colSprdLive", "colContsLive", "colLevelLive", "colRangeLive" };
-            const string headStyle = "background:#f0f0f0;border:1px solid #bbb;padding:1px 3px;text-align:center";
-            const string cellBorder = "border:1px solid #ddd;padding:1px 3px;text-align:center";
+            const string headStyle = "background:#f0f0f0;color:#111111;white-space:nowrap;border:1px solid #bbb;padding:1px 3px;text-align:center";
+            const string cellBorder = "border:1px solid #ddd;padding:1px 3px;text-align:center;white-space:nowrap"; // "0.45 - 0.95" stays on one line
 
             string Table(string title, string type)
             {
                 var sb = new System.Text.StringBuilder();
-                sb.Append("<table style=\"border-collapse:collapse;font-size:12px;margin-bottom:3px\"><tr><th colspan=\"7\" style=\"background:#e6f4ff;text-align:left;padding:1px 4px\">")
+                sb.Append("<table style=\"border-collapse:collapse;font-size:12px;margin-bottom:3px\"><tr><th colspan=\"7\" style=\"background:#e6f4ff;color:#111111;text-align:left;padding:1px 4px\">")
                   .Append(System.Net.WebUtility.HtmlEncode(title)).Append("</th></tr><tr>");
                 foreach (var name in cols) sb.Append("<th style=\"").Append(headStyle).Append("\">").Append(System.Net.WebUtility.HtmlEncode(grid.Columns[name]!.HeaderText)).Append("</th>");
                 sb.Append("</tr>");
@@ -692,7 +692,7 @@ public class TwoPanelChartsControl : UserControl
                             var disabled = !decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid) || bid == 0m
                                 || !int.TryParse(row.Cells["colContsLive"].Value?.ToString(), out var conts) || conts == 0 || Form1.ChainStale;
                             var btn = disabled ? Color.LightGray : (type == "PUT" ? Color.Red : Color.DarkGreen);
-                            sb.Append("<td style=\"padding:2px;text-align:center\"><span style=\"display:block;background:").Append(Hex(btn)).Append(";color:")
+                            sb.Append("<td style=\"background:#ffffff;border:1px solid #ddd;padding:2px;text-align:center\"><span style=\"display:block;background:").Append(Hex(btn)).Append(";color:")
                               .Append(disabled ? "#808080" : "#ffffff").Append(";font-weight:bold;padding:1px 0;border:1px solid ").Append(Hex(ControlPaint.Dark(btn, 0.2f))).Append("\">").Append(text).Append("</span></td>");
                             continue;
                         }
