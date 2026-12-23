@@ -1263,7 +1263,7 @@ partial class Form1
         dgvTickers.Name = "dgvTickers";
         dgvTickers.RowHeadersVisible = false;
         dgvTickers.RowTemplate.Height = 22;
-        dgvTickers.ScrollBars = ScrollBars.None;
+        dgvTickers.ScrollBars = ScrollBars.Vertical;
         dgvTickers.Size = new Size(318, 154);
         dgvTickers.TabIndex = 0;
         // 
@@ -1289,7 +1289,7 @@ partial class Form1
         // 
         colExpDate.HeaderText = "ExpDate";
         colExpDate.Name = "colExpDate";
-        colExpDate.Width = 90;
+        colExpDate.Width = 72;
         // 
         // btnSaveTickers
         // 

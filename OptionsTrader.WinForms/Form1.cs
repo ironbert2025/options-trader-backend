@@ -888,7 +888,8 @@ public partial class Form1 : Form
         var tickers = TickerSettingsStore.Load();
 
         dgvTickers.Rows.Clear();
-        for (int i = 0; i < 6; i++)
+        // every ticker in the file (the grid scrolls), plus a free row for a new one; never fewer than the 6 it shows
+        for (int i = 0; i < Math.Max(6, tickers.Count + 1); i++)
         {
             if (i < tickers.Count)
                 dgvTickers.Rows.Add(tickers[i].Symbol, tickers[i].Low, tickers[i].High, tickers[i].ExpDate);
@@ -6267,16 +6268,22 @@ public partial class Form1 : Form
 
     private void BtnSaveTickers_Click(object? sender, EventArgs e)
     {
-        var tickers = dgvTickers.Rows
-            .Cast<DataGridViewRow>()
-            .Select(r => new TickerEntry(
-                r.Cells["colSymbol"].Value?.ToString() ?? string.Empty,
-                r.Cells["colLow"].Value?.ToString() ?? string.Empty,
-                r.Cells["colHigh"].Value?.ToString() ?? string.Empty,
-                r.Cells["colExpDate"].Value?.ToString() ?? string.Empty))
-            .ToList();
+        dgvTickers.EndEdit();
+        // the grid only shows 4 of a ticker's settings: the others (polling, strike count, AWS, Telegram, daily lines) are kept from the file
+        var saved = TickerSettingsStore.Load();
+        var tickers = new List<TickerEntry>();
+        foreach (DataGridViewRow r in dgvTickers.Rows)
+        {
+            string Cell(string name) => r.Cells[name].Value?.ToString()?.Trim() ?? string.Empty;
+            var symbol = Cell("colSymbol");
+            if (symbol.Length == 0) continue; // an empty row (or a ticker being removed by clearing its symbol)
+            var entry = saved.FirstOrDefault(t => t.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase))
+                        ?? new TickerEntry(symbol, string.Empty, string.Empty, string.Empty);
+            tickers.Add(entry with { Symbol = symbol, Low = Cell("colLow"), High = Cell("colHigh"), ExpDate = Cell("colExpDate") });
+        }
 
         TickerSettingsStore.Save(tickers);
+        LoadTickers();
         LoadTickerButtons();
         LoadCoordsButtons();
     }
