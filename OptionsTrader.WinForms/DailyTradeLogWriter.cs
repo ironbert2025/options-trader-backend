@@ -87,7 +87,7 @@ internal static class DailyTradeLogWriter
             var dateStr = entryDate.ToString("yyyy_MM_dd");
             var dayFolder = Path.Combine(VaultFolder, dateStr);
             Directory.CreateDirectory(dayFolder);
-            var fileName = $"{dateStr}_{Environment.MachineName}_{suffix}.md";
+            var fileName = $"{dateStr}_{NoteNames.Pc}_{suffix}.md";
             var path = Path.Combine(dayFolder, fileName);
 
             WithRetry(() =>

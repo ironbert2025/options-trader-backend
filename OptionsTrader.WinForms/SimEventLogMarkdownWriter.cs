@@ -22,7 +22,7 @@ internal static class SimEventLogMarkdownWriter
             var runDateStr = runDate.ToString("yyyy_MM_dd");
             var dayFolder = Path.Combine(VaultFolder, runDateStr);
             Directory.CreateDirectory(dayFolder);
-            var fileName = $"{runDateStr}_{Environment.MachineName}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{(exp.HasValue ? $"_exp{exp.Value:yyyyMMdd}" : "")}_EventLogs.md";
+            var fileName = $"{runDateStr}_{NoteNames.PcFor(symbol)}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{(exp.HasValue ? $"_exp{exp.Value:yyyyMMdd}" : "")}_EventLogs.md";
             var path = Path.Combine(dayFolder, fileName);
 
             var nl = Environment.NewLine;

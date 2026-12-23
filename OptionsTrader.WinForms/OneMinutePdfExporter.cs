@@ -171,9 +171,12 @@ internal static class OneMinutePdfExporter
         var folder = Path.Combine(VaultFolder, day);
         if (!Directory.Exists(folder)) return;
 
-        var prefix = $"{day}_{Environment.MachineName}_";
-        foreach (var pdf in Directory.GetFiles(folder, prefix + "*_RTH_1Min.pdf"))
+        // this PC's notes: "DESKTOP_1_AAPL" / "AALP_2_GOOG" (see NoteNames), or the machine name alone, as they were written before
+        var name = new Regex($@"^{day}_(?:{Regex.Escape(Environment.MachineName)}|{Regex.Escape(NoteNames.Pc)}(?:_\d+)?)_(?<symbol>[^_]+)_RTH_1Min$", RegexOptions.IgnoreCase);
+        foreach (var pdf in Directory.GetFiles(folder, $"{day}_*_RTH_1Min.pdf"))
         {
+            var match = name.Match(Path.GetFileNameWithoutExtension(pdf));
+            if (!match.Success) continue;
             var sent = pdf + ".sent";
             var md = Path.ChangeExtension(pdf, ".md");
             if (File.Exists(sent) || IsWaitingForRetry(sent) || new FileInfo(pdf).Length == 0 || (File.Exists(md) && NeedsPdf(md))) continue;
@@ -184,8 +187,7 @@ internal static class OneMinutePdfExporter
             using (claim)
             {
                 if (File.Exists(sent)) continue;
-                var stem = Path.GetFileNameWithoutExtension(pdf);
-                var symbol = stem[prefix.Length..^"_RTH_1Min".Length];
+                var symbol = match.Groups["symbol"].Value;
                 var (token, chat) = TelegramSettingsStore.Load();
                 var (ok, detail) = await TelegramNotifier.SendDocumentAsync(token, chat, pdf, $"{symbol} — 1 min RTH {nowEt:yyyy-MM-dd}");
                 if (ok)
@@ -220,7 +222,7 @@ internal static class OneMinutePdfExporter
             var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
             if (nowEt.TimeOfDay >= TodayReadyAfter) return null; // the running pass already takes care of today's note
             var day = nowEt.ToString("yyyy_MM_dd", CultureInfo.InvariantCulture);
-            var md = Path.Combine(VaultFolder, day, $"{day}_{Environment.MachineName}_{symbol}_RTH_1Min.md");
+            var md = Path.Combine(VaultFolder, day, $"{day}_{NoteNames.PcFor(symbol)}_{symbol}_RTH_1Min.md");
             return File.Exists(md) && NeedsPdf(md) ? md : null;
         }
         catch { return null; }

@@ -35,7 +35,7 @@ internal static class SimPriceActionMarkdownWriter
         var started = DateTime.Now;
         var runDateStr = started.ToString("yyyy_MM_dd");
         var expPart = exp.HasValue ? $"_exp{exp.Value:yyyyMMdd}" : string.Empty;
-        var fileName = $"{runDateStr}_{Environment.MachineName}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_RTH_PriceAction.md";
+        var fileName = $"{runDateStr}_{NoteNames.PcFor(symbol)}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_RTH_PriceAction.md";
         return new SimPriceActionRun
         {
             Symbol = symbol,
@@ -60,7 +60,7 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = dataDate,
             Started = started,
-            MdPath = Path.Combine(VaultFolder, runDateStr, $"{runDateStr}_{Environment.MachineName}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_BBSetup.md"),
+            MdPath = Path.Combine(VaultFolder, runDateStr, $"{runDateStr}_{NoteNames.PcFor(symbol)}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_BBSetup.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\Simulator\BbSetup", symbol, dataDate.ToString("yyyyMMdd"), started.ToString("yyyyMMdd_HHmmss")),
             HeaderLine = $"# {symbol} — Señales PUT/CALL (Bollinger 15m RTH, simulación) — datos {dataDate:yyyy-MM-dd}{(exp.HasValue ? $" · exp {exp.Value:yyyy-MM-dd}" : string.Empty)}"
         };
@@ -84,7 +84,7 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = day,
             Started = started,
-            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_RTH_PriceAction.md"),
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_RTH_PriceAction.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "PriceAction", day.ToString("yyyyMMdd")),
             HeaderLine = $"# {symbol} — Price Action RTH — {day:yyyy-MM-dd}",
             ReloadLabel = "Reinicio"
@@ -101,7 +101,7 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = day,
             Started = DateTime.Now,
-            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_RTH_1Min.md"),
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_RTH_1Min.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "OneMin", day.ToString("yyyyMMdd")),
             HeaderLine = $"# {symbol} — 1 minuto 9:30–11:00 — {day:yyyy-MM-dd}",
             ReloadLabel = "Reinicio"
@@ -118,7 +118,7 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = day,
             Started = DateTime.Now,
-            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_{(simulation ? "Sim_Practice" : "Practice")}.md"),
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_{(simulation ? "Sim_Practice" : "Practice")}.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, simulation ? "SimPractice" : "Practice", day.ToString("yyyyMMdd")),
             HeaderLine = $"# {symbol} — Práctica — {day:yyyy-MM-dd}",
             ReloadLabel = "Reinicio"
@@ -136,7 +136,7 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = day,
             Started = DateTime.Now,
-            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_{kind}.md"),
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_{kind}.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, $"{kind}Note", day.ToString("yyyyMMdd")),
             HeaderLine = $"# {symbol} — {kind} — {day:yyyy-MM-dd}",
             ReloadLabel = "Reinicio"

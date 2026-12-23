@@ -14,7 +14,7 @@ internal static class EtfPriceActionNote
     public sealed record Entry(string Symbol, byte[]? Png);
 
     public static string PathFor(DateTime day) =>
-        Path.Combine(VaultFolder, day.ToString("yyyy_MM_dd"), $"{day:yyyy_MM_dd}_{Environment.MachineName}_ETFs_PriceAction.md");
+        Path.Combine(VaultFolder, day.ToString("yyyy_MM_dd"), $"{day:yyyy_MM_dd}_{NoteNames.Pc}_ETFs_PriceAction.md");
 
     private static string ImageFolder(DateTime day) => Path.Combine(ImageRoot, day.ToString("yyyyMMdd"));
 
