@@ -651,6 +651,10 @@ public class TwoPanelChartsControl : UserControl
     private TabControl? _tabOptions; // the Hoy / Próxima options grid, written as HTML tables in the 1-minute note
     private readonly Dictionary<DataGridView, DataGridViewCellFormattingEventHandler> _optionsFormatters = new(); // each options grid's own cell styling
 
+    // The form's polling time of the data now in the options grid (the label under "Fetch Quotes"), for the tables' CALLS header.
+    private string? _gridPollTime;
+    private bool _newPollData;
+
     // The options grid of the selected tab (Hoy / Próxima) as two HTML tables, Calls above and Puts below, one line (the note is
     // read line by line). Same rows, text and colors as the grid: every cell's style comes from the grid's own CellFormatting
     // handler; the Strike button is drawn like its CellPainting. Null when there is nothing to show.
@@ -668,11 +672,15 @@ public class TwoPanelChartsControl : UserControl
             const string headStyle = "background:#f0f0f0;color:#111111;white-space:nowrap;border:1px solid #bbb;padding:1px 3px;text-align:center";
             const string cellBorder = "border:1px solid #ddd;padding:1px 3px;text-align:center;white-space:nowrap"; // "0.45 - 0.95" stays on one line
 
-            string Table(string title, string type)
+            // the form's polling time, in its own color (red while the chain is frozen)
+            var pollHtml = string.IsNullOrEmpty(_gridPollTime) ? string.Empty
+                : $" · <span style=\"color:{(Form1.ChainStale ? "#ff0000" : Hex(Color.DarkGoldenrod))}\">{System.Net.WebUtility.HtmlEncode(_gridPollTime)}</span>";
+
+            string Table(string title, string type, string titleExtra = "")
             {
                 var sb = new System.Text.StringBuilder();
                 sb.Append("<table style=\"border-collapse:collapse;font-size:12px;margin-bottom:3px\"><tr><th colspan=\"7\" style=\"background:#e6f4ff;color:#111111;text-align:left;padding:1px 4px\">")
-                  .Append(System.Net.WebUtility.HtmlEncode(title)).Append("</th></tr><tr>");
+                  .Append(System.Net.WebUtility.HtmlEncode(title)).Append(titleExtra).Append("</th></tr><tr>");
                 foreach (var name in cols) sb.Append("<th style=\"").Append(headStyle).Append("\">").Append(System.Net.WebUtility.HtmlEncode(grid.Columns[name]!.HeaderText)).Append("</th>");
                 sb.Append("</tr>");
                 var any = false;
@@ -713,7 +721,7 @@ public class TwoPanelChartsControl : UserControl
             }
 
             var title = string.Create(inv, $"{tabName}{(expiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty)}");
-            var html = Table($"{title} · CALLS", "CALL") + Table("PUTS", "PUT");
+            var html = Table($"{title} · CALLS", "CALL", pollHtml) + Table("PUTS", "PUT");
             return html.Length == 0 ? null : html;
         }
         catch { return null; } // best effort: the note then has no options table
@@ -3411,6 +3419,12 @@ public class TwoPanelChartsControl : UserControl
                 Form1.PopulateSingleSideOptionsGrid(
                     _dgvOptions, snapshot.Value.AllQuotes, snapshot.Value.OtmCalls, snapshot.Value.OtmPuts, snapshot.Value.Ticker,
                     shownToday);
+                // the label says when the request of this very data left; not restamped by a redraw, when another one may be in flight
+                if ((_newPollData || _gridPollTime == null) && PollingTimeLabel.Text is { Length: > 0 } polled && !polled.StartsWith("SIN", StringComparison.Ordinal))
+                {
+                    _gridPollTime = polled;
+                    _newPollData = false;
+                }
                 UpdatePracticeStats(); // the practice's C_Bid / PnL% / Min / Max follow this refresh
 
                 // "Próxima" tab: only present while Form1 itself shows the next-expiration chain
@@ -3535,7 +3549,9 @@ public class TwoPanelChartsControl : UserControl
         _form1.OnQuotesUpdatedEvent += OnForm1QuotesUpdated;
         void OnForm1QuotesUpdated(string updatedSymbol)
         {
-            if (updatedSymbol == _symbol) RefreshOptionsGrid();
+            if (updatedSymbol != _symbol) return;
+            _newPollData = true;
+            RefreshOptionsGrid();
         }
         Disposed += (s, e) => _form1.OnQuotesUpdatedEvent -= OnForm1QuotesUpdated;
         HandleCreated += (s, e) => RefreshOptionsGrid();
