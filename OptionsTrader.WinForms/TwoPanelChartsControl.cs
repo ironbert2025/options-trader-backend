@@ -1002,7 +1002,9 @@ public class TwoPanelChartsControl : UserControl
     // The pretend trades of a practice, created at the Open (see PretendTrades.AtOpen): contracts from the settings.
     private List<PretendTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, decimal clickedBid, DateTime entryEt)
     {
-        int ContractsFor(decimal ask) => int.TryParse(Form1.GetContractsValue(ask, BalanceMode.Demo), out var n) ? n : 0; // a practice is sized as Demo
+        // a practice is sized as Demo. $SPX only: when the position size does not reach one contract it still counts 1, to test the hypothetical trade
+        var minimum = _symbol.TrimStart('$').Equals("SPX", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        int ContractsFor(decimal ask) => Math.Max(minimum, int.TryParse(Form1.GetContractsValue(ask, BalanceMode.Demo), out var n) ? n : 0);
         var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
         var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
         if (all == null || all.Count == 0 || spot is not { } sp)
