@@ -91,6 +91,9 @@ public class ChartPanel : Panel
     private readonly SchwabStreamerClient _historyClient;
     private readonly ICandleFeed _liveFeed;
     private readonly ChartPanelMode _mode;
+    // Display only (the 4-ETF window): candles, Bollinger, live price and the visual reference lines — none of the panel's signals, alerts,
+    // saved drawings, feeds to other windows or watches, so it never duplicates what a main chart of the same symbol already does.
+    private readonly bool _quiet;
     private int _intervalMinutes; // mutable only for Fifteen_Full, via ToggleIntervalAsync (5m <-> 15m)
     private readonly bool _rthOnly;
     private readonly Label _header;
@@ -99,7 +102,30 @@ public class ChartPanel : Panel
     // per explicit request. Hidden (Visible=false) reserves no space for the other 2 panels/modes.
     private readonly Label _targetPriceHeaderLabel;
     private FlowLayoutPanel _trendHost = null!;
-    private Label _trendLongLabel = null!, _trendDashLabel = null!, _trendShortLabel = null!;
+    private StrikeLabel _trendLongLabel = null!, _trendShortLabel = null!;
+    private Label _trendDashLabel = null!;
+    // Header trend words the user can click: 0 = automatic, 1 = struck out (white line), 2 = "Lateral"; valid for today only (TrendLabelOverrideStore).
+    private int _trendLongMode, _trendShortMode;
+    private (string Text, Color? Color)? _autoLong, _autoShort; // the last calculated words (what "automatic" shows)
+
+    private void CycleTrendLabel(bool isLong)
+    {
+        if (isLong) _trendLongMode = (_trendLongMode + 1) % 3; else _trendShortMode = (_trendShortMode + 1) % 3;
+        ApplyTrendLabels();
+        TrendLabelOverrideStore.Save(_symbol, _mode.ToString(), _trendLongMode, _trendShortMode);
+    }
+
+    private void ApplyTrendLabels()
+    {
+        static void Set(StrikeLabel label, int mode, (string Text, Color? Color)? auto)
+        {
+            if (mode == 2) { label.Text = "Lateral"; label.ForeColor = Color.Gray; label.Struck = false; return; }
+            if (auto is not { } a) { label.Struck = false; return; }
+            label.Text = a.Text; label.ForeColor = a.Color ?? Color.White; label.Struck = mode == 1;
+        }
+        Set(_trendLongLabel, _trendLongMode, _autoLong);
+        Set(_trendShortLabel, _trendShortMode, _autoShort);
+    }
     private WebView2 _webView = null!;
     private bool _closing;
 
@@ -195,6 +221,11 @@ public class ChartPanel : Panel
     private readonly MinuteCandleStore _minuteStore = new();
 
     // Fired with the 15-minute bucket's start (UTC) when the user double-clicks one of this panel's candles.
+    // The "Ask/Bid" button: armed, the next candle click raises this with the 15m bucket start and whether the candle is green (calls).
+    internal event Action<DateTime, bool>? OnAskBidCandlePicked;
+    public async Task<bool> SetAskBidPickAsync(bool on) =>
+        _webView.CoreWebView2 != null && await _webView.CoreWebView2.ExecuteScriptAsync($"setAskBidPick({(on ? "true" : "false")});") == "true";
+
     internal event Action<DateTime, double?, double?, double?, string?>? OnCandleDetailRequested; // bucket start, price min, price max and bar width (px) of this chart's view
 
     // Fired (on the UI thread) when the 1-minute candles changed — a tick or a bar; the window redraws.
@@ -203,6 +234,24 @@ public class ChartPanel : Panel
     // Trade time of the newest Level 1 tick this panel applied (now, before the first one) — the
     // "clock" of the live candle-detail window.
     internal DateTime LastTickUtc => _lastTickUtc == DateTime.MinValue ? DateTime.UtcNow : _lastTickUtc;
+
+    // CSS px per candle at this chart's current zoom (the ToS Imagen window draws its candles with the same width); null while the page is not up.
+    // Panel 2 of the Charts tab only: the "Saliendo de Bollinger con Volatilidad" arrows (set before the page loads).
+    internal bool BbVolEnabled { get; set; }
+
+    // Settings > BB Vol: show or hide the arrows.
+    internal async Task SetBbVolVisibleAsync(bool visible)
+    {
+        try { if (_webView.CoreWebView2 != null) await _webView.CoreWebView2.ExecuteScriptAsync($"setBbVolVisible({(visible ? "true" : "false")});"); }
+        catch { /* the chart is going away */ }
+    }
+
+    internal async Task<double?> GetBarSpacingAsync()
+    {
+        if (_webView.CoreWebView2 == null) return null;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("chart.timeScale().options().barSpacing");
+        return double.TryParse(result, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+    }
 
     // The "1 Min Chart" button: same as a double click on the newest candle of this chart — the one still forming
     // during the session — so it opens the 1-minute window through the same OnCandleDetailRequested path.
@@ -250,6 +299,10 @@ public class ChartPanel : Panel
     // the host uses it to default the ΔSpot textbox to 1 so the estimate can be computed right away.
     public event Action? OnWickAnalysisArmedEvent;
 
+    // Fires every time a diagonal arrow is placed while there is a red AND a green one of different size: true = the red one is the bigger
+    // (Put scenario), false = the green one is (Call scenario). The host scrolls its options grid to that side.
+    public event Action<bool>? OnArrowScenarioEvent;
+
     // ==================================================================================
     // Bollinger momentum (panel 2 / Fifteen_RTH only) — the live port of what the Simulator's
     // "Validación / Toque" detection does; see BollingerMomentumDetector for the rule. Fed ONLY by the
@@ -285,6 +338,7 @@ public class ChartPanel : Panel
         var day = DateOnly.FromDateTime(eastern);
         if (day != _lastRthBucketDay)
         {
+            if (!_closing && IsHandleCreated) BeginInvoke(async () => await PurgeExpiredTLinesAsync()); // a new day: the T-Lines that just expired go
             _lastRthBucketDay = day; _lastRthBucket = bucket;
             if (bucket == 0 && !_closing && IsHandleCreated) BeginInvoke(() => OnRthOpenEvent?.Invoke(utcTime)); // first tick ever, already in RTH
             return;                                                                                         // new session / first tick ever
@@ -418,6 +472,9 @@ public class ChartPanel : Panel
             _wickAnalysisArmed = true;
             OnWickAnalysisArmedEvent?.Invoke();
         }
+
+        if (_lastRedArrowSize is { } redSize && _lastGreenArrowSize is { } greenSize && redSize != greenSize)
+            OnArrowScenarioEvent?.Invoke(redSize > greenSize);
     }
 
     private void HandleDiagonalArrowDeleted(bool red)
@@ -580,8 +637,9 @@ public class ChartPanel : Panel
 
     private static readonly TimeZoneInfo EasternZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
 
-    public ChartPanel(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, ChartPanelMode mode)
+    public ChartPanel(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, ChartPanelMode mode, bool quiet = false)
     {
+        _quiet         = quiet;
         _symbol        = symbol;
         _historyClient = historyClient;
         _liveFeed      = liveFeed;
@@ -625,14 +683,17 @@ public class ChartPanel : Panel
             Dock = DockStyle.Left, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight,
             BackColor = Color.FromArgb(19, 23, 34), Margin = Padding.Empty, Padding = new Padding(6, 0, 0, 0), Visible = false
         };
-        _trendLongLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        _trendLongLabel = new StrikeLabel { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Cursor = Cursors.Hand };
         _trendDashLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.Silver, BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Text = " - " };
-        _trendShortLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        _trendShortLabel = new StrikeLabel { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Cursor = Cursors.Hand };
+        (_trendLongMode, _trendShortMode) = TrendLabelOverrideStore.Load(symbol, mode.ToString()); // today's choice, if any
+        _trendLongLabel.Click += (s, e) => CycleTrendLabel(isLong: true);
+        _trendShortLabel.Click += (s, e) => CycleTrendLabel(isLong: false);
         _trendHost.Controls.Add(_trendLongLabel);
         _trendHost.Controls.Add(_trendDashLabel);
         _trendHost.Controls.Add(_trendShortLabel);
 
-        var headerRow = new Panel { Dock = DockStyle.Top, Height = 22, BackColor = Color.FromArgb(19, 23, 34) };
+        var headerRow = new Panel { Dock = DockStyle.Top, Height = HeaderRowHeight, BackColor = Color.FromArgb(19, 23, 34) };
         headerRow.Controls.Add(_header);
         headerRow.Controls.Add(_trendHost);
         headerRow.Controls.Add(_targetPriceHeaderLabel);
@@ -746,12 +807,17 @@ public class ChartPanel : Panel
     // Toggles DZ/SZ drawing mode on/off. While on, every pair of clicks on this panel's chart
     // draws a new demand (green) + supply (red) line pair — keeps going until toggled off.
     // Called from the "DZ/SZ" toolbar button in MultiChartForm. Returns the new on/off state.
-    public async Task<bool> ToggleDzSzModeAsync()
+    // discardIncomplete: when this turns it OFF with a pair half drawn, the lone first line is removed (used by the Charts tab's auto-disarm).
+    public async Task<bool> ToggleDzSzModeAsync(bool discardIncomplete = false)
     {
         if (_webView.CoreWebView2 == null) return false;
-        var result = await _webView.CoreWebView2.ExecuteScriptAsync("toggleDzSz();");
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync(discardIncomplete ? "toggleDzSz(true);" : "toggleDzSz();");
+        if (discardIncomplete && result != "true") _dzSzPendingPrices.Clear(); // turned off: a lone first line was discarded, so it no longer waits for a pair
         return result == "true";
     }
+
+    // Fires every time a DZ/SZ line is drawn on this panel (each click of the tool) — the Charts tab restarts its 15 s auto-disarm with it.
+    public event Action? OnZoneLineDrawnEvent;
 
     // "Stk Call"/"Stk Put" toolbar buttons (TwoPanelChartsControl, panel 2 only) — up to 4 short
     // dashed reference lines pinned to the right edge, at strike prices captured once at click
@@ -790,6 +856,8 @@ public class ChartPanel : Panel
     // SMA20/40 (short-term) and SMA100/200 (long-term) trend, "up"/"down"/null each, reported by
     // chart.html only when the pair changes (1h panel). Consumers log TrendLogText(...).
     public event Action<string?, string?>? OnTrendStateChanged;
+
+    internal const int HeaderRowHeight = 22; // the ticker and trend words strip on top of the chart
 
     // Panel 1: direction of the latest SMA20/40 cross (null = none) + day keys of every Salto since.
     // Relayed to panel 2's "Salto en Efecto" (see TwoPanelChartsControl / SimulatorForm).
@@ -962,28 +1030,28 @@ public class ChartPanel : Panel
     // untouched) — TwoPanelChartsControl subscribes to capture a snapshot and send the Telegram push.
     public event Action<decimal, string>? OnPLineCrossedEvent;
 
-    // (Price, Direction) pairs currently armed and waiting to cross — 'above' fires when a tick
-    // rises to/past Price, 'below' when a tick falls to/past it. Session-only (no persistence,
-    // per explicit request) — cleared naturally on a fresh WebView2/new day, nothing to reset here.
-    private readonly List<(decimal Price, string Direction)> _pLines = new();
-
-    // Checks every armed P-Line against the latest live price — called from
-    // UpdateLivePriceFromExternalSource, panel 2 (15m RTH) only. A crossed line fires
-    // OnPLineCrossedEvent once and is removed from _pLines (so it can't fire twice), but the
-    // visual line itself stays drawn in chart.html — per explicit request, only the alert is
-    // one-shot, not the line.
-    private void EvaluatePLineCross(decimal price)
+    // The symbol's P-Lines, shared with the 1-minute window and ToS Imagen (see PLineSet). Panel 2 owns them and watches the price.
+    internal PLineSet PLines
     {
-        if (_pLines.Count == 0) return;
-        for (int i = _pLines.Count - 1; i >= 0; i--)
+        get
         {
-            var (linePrice, direction) = _pLines[i];
-            var crossed = direction == "above" ? price >= linePrice : price <= linePrice;
-            if (!crossed) continue;
-            _pLines.RemoveAt(i);
-            OnPLineCrossedEvent?.Invoke(linePrice, direction);
+            if (_pLineSet != null) return _pLineSet;
+            _pLineSet = new PLineSet();
+            _pLineSet.Changed += async () =>
+            {
+                try { if (_webView.CoreWebView2 != null) await _webView.CoreWebView2.ExecuteScriptAsync($"syncPLines({_pLineSet.Json()});"); }
+                catch { /* the panel is closing */ }
+            };
+            return _pLineSet;
         }
     }
+    private PLineSet? _pLineSet;
+
+    // The P-Lines still waiting to be reached (a crossed one leaves this list, its drawing stays) — read by the practice projection table.
+    public List<decimal> PendingPLinePrices() => PLines.PendingPrices();
+
+    // Checks every pending P-Line against the latest live price — called from UpdateLivePriceFromExternalSource, panel 2 (15m RTH) only.
+    private void EvaluatePLineCross(decimal price) => PLines.Cross(price, (line, direction) => OnPLineCrossedEvent?.Invoke(line, direction));
 
     // Toggles Text-placement mode on/off. While on, every click writes `text` (captured by the
     // caller — MultiChartForm's own multiline textbox, not the Windows clipboard, per explicit
@@ -1005,6 +1073,17 @@ public class ChartPanel : Panel
     // Toggles Arrow drawing mode on/off. While on, every pair of clicks draws a line + arrowhead
     // between them — red if the 1st click is above (higher price than) the 2nd, green otherwise.
     // Same toggle pattern as Rect/T-Line.
+    // The labeled arrows ("Sal BB Vol" / "Pot Ent a BB", single-shot): arms (true) / disarms (false) the one with this label. Fires
+    // OnBbVolArrowPlacedEvent when its 2nd click draws it.
+    public async Task<bool> ToggleLabeledArrowModeAsync(string label)
+    {
+        if (_webView.CoreWebView2 == null) return false;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync($"toggleArrowLabeled({JsonSerializer.Serialize(label)});");
+        return result == "true";
+    }
+
+    public event Action? OnBbVolArrowPlacedEvent;
+
     public async Task<bool> ToggleArrowModeAsync()
     {
         if (_webView.CoreWebView2 == null) return false;
@@ -1032,11 +1111,12 @@ public class ChartPanel : Panel
 
     // Full-width green line + "Stk=xxx" label at the given price — fired when a trade (demo or
     // real) opens, on all 3 panels. Accumulates across trades, never auto-removed.
-    public async Task MarkStrikeAsync(decimal strike)
+    public async Task MarkStrikeAsync(decimal strike, bool dashed = false, string? color = null)
     {
         if (_webView.CoreWebView2 == null) return;
         var priceStr = strike.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr});");
+        if (!dashed && color == null) await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr});");
+        else await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr}, null, {(dashed ? "true" : "false")}, {(color == null ? "null" : $"'{color}'")});");
     }
 
     // Fires (pairId, strike) when a trade's open/close spot rayitas were deleted on THIS panel — the
@@ -1046,6 +1126,7 @@ public class ChartPanel : Panel
 
     public async Task RemoveTradeMarksAsync(string? pairId, decimal? strike)
     {
+        if (pairId != null) _tradeSpotMarks.RemoveAll(m => m.PairId == pairId);
         if (_webView.CoreWebView2 == null) return;
         var strikeArg = strike.HasValue ? strike.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "null";
         await _webView.CoreWebView2.ExecuteScriptAsync($"removeTradeMarks({JsonSerializer.Serialize(pairId)}, {strikeArg});");
@@ -1062,11 +1143,11 @@ public class ChartPanel : Panel
 
     // Removes a Stk line at the given price — called on the 2 SIBLING panels when OnStrikeDeletedEvent
     // fires from wherever the user actually clicked + pressed Delete (see MultiChartForm).
-    public async Task RemoveStrikeLineAsync(decimal strike)
+    public async Task RemoveStrikeLineAsync(decimal strike, string? color = null)
     {
         if (_webView.CoreWebView2 == null) return;
         var priceStr = strike.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await _webView.CoreWebView2.ExecuteScriptAsync($"removeStrikeLine({priceStr});");
+        await _webView.CoreWebView2.ExecuteScriptAsync(color == null ? $"removeStrikeLine({priceStr});" : $"removeStrikeLine({priceStr}, '{color}');");
     }
 
     // Removes an H-Line at the given price — called on the 2 SIBLING panels when
@@ -1093,14 +1174,14 @@ public class ChartPanel : Panel
     // those replicate onto the live chart (one-way: Daily -> live only, and it should survive the
     // live chart being closed/reopened on its own, unlike AddMirroredHLineAsync above which is
     // visual-only since H-Lines aren't stored per-panel).
-    public async Task AddMirroredTLineAsync(long t1, decimal p1, long t2, decimal p2)
+    public async Task AddMirroredTLineAsync(long t1, decimal p1, long t2, decimal p2, DateOnly? created = null)
     {
-        TLineStore.Append(_symbol, TLineModeTag, t1, p1, t2, p2);
+        TLineStore.Append(_symbol, TLineModeTag, t1, p1, t2, p2, created);
         // Same "Potencial CT al Alza/Baja" hint a directly-drawn T-Line gets (see the "tline" case
         // in CoreWebView2_WebMessageReceived) — without this, EvaluateTLineSignal would still fire
         // the eventual breakout correctly (it reloads TLineStore fresh every candle close), but the
         // on-screen hint that tells the user the analysis is "armed" never appeared.
-        UpdateTLineHint(p1, p2);
+        UpdateTLineHint(t1, p1, t2, p2);
         if (_webView.CoreWebView2 == null) return;
         var p1Str = p1.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var p2Str = p2.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -1170,6 +1251,16 @@ public class ChartPanel : Panel
         await _webView.CoreWebView2.ExecuteScriptAsync($"removeMirroredTLine({t1}, {p1Str}, {t2}, {p2Str});");
     }
 
+    // Panel 2 (the "RTH" store): removes from the file AND from this chart the T-Lines that expired (see TLineStore.IsExpired).
+    // Called when a new trading day starts with the app open; at chart open LoadSavedTLinesAsync already cleans the file.
+    private async Task PurgeExpiredTLinesAsync()
+    {
+        if (TLineModeTag != "RTH") return;
+        var today = TLineStore.TodayEastern();
+        foreach (var l in TLineStore.LoadWithCreated(_symbol, TLineModeTag).Where(l => TLineStore.IsExpired(l.Created, l.T2, today)).ToList())
+            await RemoveMirroredTLineAsync(l.T1, l.P1, l.T2, l.P2);
+    }
+
     // Draws/updates this panel's All-Time High reference line — called on chart open (loaded from
     // AllTimeHighStore) and again on the other 2 panels when the 1h panel persists a new one at the
     // close (see OnAllTimeHighUpdatedEvent).
@@ -1189,12 +1280,12 @@ public class ChartPanel : Panel
         await _webView.CoreWebView2.ExecuteScriptAsync($"setAllTimeHighVisible({(show ? "true" : "false")});");
     }
 
-    // Independent from SetAllTimeHighVisibleAsync above (the toolbar checkbox) — forces the ATH
-    // line to show regardless of price proximity, driven by Form1's status-bar "ATH: xxx" label.
-    public async Task SetAllTimeHighForceVisibleAsync(bool force)
+    // Independent from SetAllTimeHighVisibleAsync above (the toolbar checkbox), driven by Form1's status-bar "ATH: xxx" label:
+    // mode 0 = Auto (checkbox + proximity), 1 = Armed (always shown), 2 = Disarmed (always hidden).
+    public async Task SetAllTimeHighModeAsync(int mode)
     {
         if (_webView.CoreWebView2 == null) return;
-        await _webView.CoreWebView2.ExecuteScriptAsync($"setAllTimeHighForceVisible({(force ? "true" : "false")});");
+        await _webView.CoreWebView2.ExecuteScriptAsync($"setAllTimeHighMode({mode});");
     }
 
     // Finviz analyst Target Price text, top-right of this panel (see FinvizTargetPriceService.cs
@@ -1280,8 +1371,42 @@ public class ChartPanel : Panel
             ? new DateTimeOffset(DateTime.SpecifyKind(entryTime.Value, DateTimeKind.Utc)).ToUnixTimeSeconds()
             : FakeUtcEpochSeconds(_lastTickUtc == DateTime.MinValue ? DateTime.UtcNow : _lastTickUtc);
         await _webView.CoreWebView2.ExecuteScriptAsync($"markEntrySpot({priceStr}, {timeArg}, {JsonSerializer.Serialize(color)}, {isCloseStr}, {isCallStr}, {JsonSerializer.Serialize(pairId)}, {strikeArg}, {eventSeconds});");
+        KeepSpotMark(new TradeSpotMark(price, eventSeconds, color, isClose, isCall, pairId));
         OnEntrySpotMarked?.Invoke(price, eventSeconds, isClose);
     }
+
+
+    // The Stk lines this panel is drawing right now (price, anchor chart-seconds, solid / dashed, colour), read from the page itself so the
+    // ToS Imagen window shows exactly what is on screen here (deletes, Reset Stk and practice removals included).
+    // At a trade's close: its entry Ask and PnL% written over the line of its strike.
+    public async Task SetStrikeResultAsync(decimal strike, decimal ask, decimal? pct)
+    {
+        if (_webView.CoreWebView2 == null || pct == null) return;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        await _webView.CoreWebView2.ExecuteScriptAsync($"setStrikeResult({strike.ToString(inv)}, {ask.ToString(inv)}, {pct.Value.ToString(inv)});");
+    }
+
+    internal async Task<IReadOnlyList<StrikeLineMark>> GetStrikeLinesAsync()
+    {
+        try
+        {
+            if (_webView.CoreWebView2 == null) return Array.Empty<StrikeLineMark>();
+            var json = await _webView.CoreWebView2.ExecuteScriptAsync("JSON.stringify(strikeLinesPrimitive._lines.map(l => ({ time: l.time, price: l.price, label: l.label, dashed: !!l.dashed, color: l.color || null, reinforced: !!l.reinforced, result: l.result || null })))");
+            var raw = JsonSerializer.Deserialize<string>(json);
+            return raw == null ? Array.Empty<StrikeLineMark>() : JsonSerializer.Deserialize<List<StrikeLineMark>>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+        }
+        catch { return Array.Empty<StrikeLineMark>(); }
+    }
+
+    // the trade rayitas marked on this chart (for the ToS Imagen window); dropped with their trade
+    private readonly List<TradeSpotMark> _tradeSpotMarks = new();
+    internal IReadOnlyList<TradeSpotMark> TradeSpotMarks => _tradeSpotMarks.ToList();
+    private void KeepSpotMark(TradeSpotMark mark)
+    {
+        if (!_tradeSpotMarks.Any(m => m.Price == mark.Price && m.IsClose == mark.IsClose && Math.Abs(m.ChartSeconds - mark.ChartSeconds) < 900))
+            _tradeSpotMarks.Add(mark);
+    }
+
 
     // Fired when a trade open/close rayita is marked on this chart (price, chart seconds, isClose) — the
     // candle-detail window listens to put the same rayita on its 1-minute candle.
@@ -1299,7 +1424,8 @@ public class ChartPanel : Panel
         var openTrades = OpenTradesStore.Load().Where(t => t.Symbol == _symbol && t.EntrySpotPrice > 0m
             && !DeletedEntryMarkersStore.IsDeleted(_symbol, t.EntrySpotPrice, DateOnly.FromDateTime(t.EntryTime)));
         foreach (var trade in openTrades)
-            await MarkEntrySpotAsync(trade.EntrySpotPrice, trade.EntryTime, trade.EntrySpotColor, pairId: trade.EntryTime.Ticks.ToString(),
+            await MarkEntrySpotAsync(trade.EntrySpotPrice, trade.EntryTime, trade.EntrySpotColor,
+                isCall: string.Equals(trade.OptionType, "CALL", StringComparison.OrdinalIgnoreCase), pairId: trade.EntryTime.Ticks.ToString(),
                 strike: decimal.TryParse(trade.StrikePrice, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var replayStrike) ? replayStrike : null);
     }
 
@@ -1444,14 +1570,18 @@ public class ChartPanel : Panel
     }
 
     // Sets the "Potencial CT al Alza/Baja" hint right after a T-Line finishes drawing — direction
-    // comes from how the line itself was drawn (technical-analysis convention: a descending line
-    // acts as resistance, so breaking it is a bullish signal; an ascending line acts as support,
-    // so breaking it is bearish):
-    //   drawn top-to-bottom (1st click's price ABOVE the 2nd's) → descending → "al Alza"
-    //   drawn bottom-to-top (1st click's price BELOW the 2nd's) → ascending  → "a la Baja"
-    private void UpdateTLineHint(decimal p1, decimal p2)
+    // comes from the slope of the line over TIME, whichever end was clicked first (technical-analysis
+    // convention: a descending line acts as resistance, so breaking it is a bullish signal; an ascending
+    // line acts as support, so breaking it is bearish):
+    //   earlier point ABOVE the later one → descending → "al Alza"
+    //   earlier point BELOW the later one → ascending  → "a la Baja"
+    private void UpdateTLineHint(long t1, decimal p1, long t2, decimal p2)
     {
-        var text = p1 > p2 ? "Potencial CT al Alza" : "Potencial CT a la Baja";
+        // Read the line left to right in TIME, whichever end was clicked first: from the earlier point to the later one,
+        // descending = resistance = "al Alza"; ascending = support = "a la Baja". (It used to compare the click order, so a line
+        // drawn right to left got the opposite text.) Same time on both points: fall back to the click order.
+        var (leftPrice, rightPrice) = t1 <= t2 ? (p1, p2) : (p2, p1);
+        var text = leftPrice > rightPrice ? "Potencial CT al Alza" : "Potencial CT a la Baja";
         _ = _webView.CoreWebView2?.ExecuteScriptAsync($"setTLineHint({JsonSerializer.Serialize(text)});");
     }
 
@@ -1467,19 +1597,26 @@ public class ChartPanel : Panel
 
     private async Task LoadSavedTLinesAsync()
     {
+        // Panel 2 (the "RTH" store) only: a T-Line lives the day it was drawn and the next trading day (see TLineStore.IsExpired) —
+        // the expired ones leave the file now, and the ones that still sit in the Daily 15Min store are not copied back.
+        var expiring = TLineModeTag == "RTH";
+        if (expiring) TLineStore.RemoveExpired(_symbol, TLineModeTag);
+        var today = TLineStore.TodayEastern();
         var savedLines = TLineStore.Load(_symbol, TLineModeTag);
-        var dailyLines = TLineStore.Load(_symbol, DailyTLineTag);
-        foreach (var line in dailyLines)
+        var dailyLines = TLineStore.LoadWithCreated(_symbol, DailyTLineTag);
+        foreach (var dl in dailyLines)
         {
+            var line = (dl.T1, dl.P1, dl.T2, dl.P2);
             if (savedLines.Contains(line)) continue;
-            TLineStore.Append(_symbol, TLineModeTag, line.T1, line.P1, line.T2, line.P2);
+            if (expiring && TLineStore.IsExpired(dl.Created, dl.T2, today)) continue;
+            TLineStore.Append(_symbol, TLineModeTag, line.T1, line.P1, line.T2, line.P2, dl.Created);
             savedLines.Add(line);
         }
         if (savedLines.Count == 0) return;
 
         var linesJson = JsonSerializer.Serialize(savedLines.Select(l => new { t1 = l.T1, p1 = l.P1, t2 = l.T2, p2 = l.P2 }));
         await _webView.CoreWebView2!.ExecuteScriptAsync($"loadTLines({linesJson});");
-        UpdateTLineHint(savedLines[^1].P1, savedLines[^1].P2);
+        UpdateTLineHint(savedLines[^1].T1, savedLines[^1].P1, savedLines[^1].T2, savedLines[^1].P2);
     }
 
     // Receives T-Line and vertical-arrow events from the 1h panel (window.chrome.webview.
@@ -1508,7 +1645,7 @@ public class ChartPanel : Panel
                         // Multiple T-Lines per panel are allowed now — each evaluated
                         // independently by EvaluateTLineSignal (see _tLineSignalFiredFor).
                         TLineStore.Append(_symbol, TLineModeTag, t1, p1, t2, p2);
-                        UpdateTLineHint(p1, p2);
+                        UpdateTLineHint(t1, p1, t2, p2);
                         // "Pendiente" CT record the moment the line is drawn — per explicit
                         // request, this is what proves the analysis was actually armed, separate
                         // from whether it later breaks or not (see EvaluateTLineSignal's own
@@ -1552,7 +1689,22 @@ public class ChartPanel : Panel
                 {
                     string? tmPair = root.TryGetProperty("pairId", out var tmp) && tmp.ValueKind == JsonValueKind.String ? tmp.GetString() : null;
                     decimal? tmStrike = root.TryGetProperty("strike", out var tms) && tms.ValueKind == JsonValueKind.Number ? tms.GetDecimal() : null;
+                    if (tmPair != null) _tradeSpotMarks.RemoveAll(m => m.PairId == tmPair);
                     OnTradeMarksDeletedEvent?.Invoke(tmPair, tmStrike);
+                    break;
+                }
+                case "bbvol":
+                {
+                    // An arrow of "Saliendo de Bollinger con Volatilidad" fired on the forming candle: kept so it comes back after a reload.
+                    if (_symbol != null && root.TryGetProperty("time", out var bbTime) && bbTime.TryGetInt64(out var bbT) && root.TryGetProperty("dir", out var bbDir))
+                        BbVolSignalStore.Append(_symbol, bbT, bbDir.GetString() ?? "up", "arrow", root.TryGetProperty("ts", out var bbTs) && bbTs.TryGetInt64(out var bbTsV) ? bbTsV : null);
+                    break;
+                }
+                case "bbvoldot":
+                {
+                    // The movement broke (30% retrace from the extreme back to the band): the gray dot, kept the same way.
+                    if (_symbol != null && root.TryGetProperty("time", out var bdTime) && bdTime.TryGetInt64(out var bdT) && root.TryGetProperty("dir", out var bdDir))
+                        BbVolSignalStore.Append(_symbol, bdT, bdDir.GetString() ?? "up", "dot", root.TryGetProperty("ts", out var bdTs) && bdTs.TryGetInt64(out var bdTsV) ? bdTsV : null);
                     break;
                 }
                 case "entryspot_delete":
@@ -1560,7 +1712,10 @@ public class ChartPanel : Panel
                     // A trade's open/close spot rayita deleted from the chart (Delete key). Close
                     // lines were never persisted; an OPEN line is replayed from OpenTradesStore on
                     // every chart load, so remember the deletion (symbol + price + day) to skip it there.
-                    if (root.TryGetProperty("isClose", out var esc) && esc.ValueKind == JsonValueKind.True) break;
+                    var espIsClose = root.TryGetProperty("isClose", out var esc) && esc.ValueKind == JsonValueKind.True;
+                    if (root.TryGetProperty("price", out var espP) && espP.ValueKind == JsonValueKind.Number)
+                        _tradeSpotMarks.RemoveAll(m => m.Price == espP.GetDecimal() && m.IsClose == espIsClose);
+                    if (espIsClose) break;
                     var espPrice = root.GetProperty("price").GetDecimal();
                     var espDay = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(root.GetProperty("time").GetInt64()).UtcDateTime);
                     DeletedEntryMarkersStore.Add(_symbol, espPrice, espDay);
@@ -1638,6 +1793,11 @@ public class ChartPanel : Panel
                     OnArrowPlacedEvent?.Invoke(up);
                     break;
                 }
+                case "bbvol_arrow_placed":
+                {
+                    OnBbVolArrowPlacedEvent?.Invoke(); // the single-shot tool disarmed itself: the button's color resets
+                    break;
+                }
                 case "diagonal_arrow_placed":
                 {
                     // The 2-click diagonal "Arrow" tool (ArrowButton/ToggleArrowModeAsync) — unlike
@@ -1669,6 +1829,12 @@ public class ChartPanel : Panel
                 case "open_revisit_deleted":
                     _openRevisit?.AllowOppositeAfterDelete(); // the user removed the line: report a cross the other way
                     break;
+                case "askbid_candle":
+                {
+                    if (root.TryGetProperty("time", out var abTime) && abTime.TryGetInt64(out var abSeconds) && root.TryGetProperty("up", out var abUp))
+                        OnAskBidCandlePicked?.Invoke(CandleAggregation.FifteenMinRthBucketStartUtc(UtcFromFakeEpochSeconds(abSeconds)), abUp.GetBoolean());
+                    break;
+                }
                 case "candle_detail":
                 {
                     if (root.TryGetProperty("time", out var cdTime) && cdTime.TryGetInt64(out var cdSeconds))
@@ -1688,8 +1854,8 @@ public class ChartPanel : Panel
                     }
                     else
                     {
-                        _trendLongLabel.Text = segs[0].Text; _trendLongLabel.ForeColor = segs[0].Color ?? Color.White;
-                        _trendShortLabel.Text = segs[2].Text; _trendShortLabel.ForeColor = segs[2].Color ?? Color.White;
+                        _autoLong = segs[0]; _autoShort = segs[2];
+                        ApplyTrendLabels(); // the calculated words, unless the user struck them out / set "Lateral" today
                         _trendHost.Visible = true;
                     }
                     OnTrendStateChanged?.Invoke(shortDir, longDir);
@@ -1712,6 +1878,7 @@ public class ChartPanel : Panel
                 }
                 case "dzsz":
                 {
+                    OnZoneLineDrawnEvent?.Invoke(); // the Charts tab restarts its 15 s auto-disarm countdown
                     var dzPrice = root.GetProperty("price").GetDecimal();
                     _dzSzPendingPrices.Add(dzPrice);
                     if (_dzSzPendingPrices.Count == 2)
@@ -1757,14 +1924,14 @@ public class ChartPanel : Panel
                     // UpdateLivePriceFromExternalSource. No persistence, per explicit request.
                     var pAddPrice     = root.GetProperty("price").GetDecimal();
                     var pAddDirection = root.GetProperty("direction").GetString() ?? "above";
-                    _pLines.Add((pAddPrice, pAddDirection));
+                    PLines.Add(pAddPrice, pAddDirection);
                     break;
                 }
                 case "pline_delete":
                 {
                     // Cancels the pending alert — no mirroring to clean up (panel 2 only).
                     var pDelPrice = root.GetProperty("price").GetDecimal();
-                    _pLines.RemoveAll(l => Math.Abs(l.Price - pDelPrice) < 0.005m);
+                    PLines.Remove(pDelPrice);
                     break;
                 }
                 case "pline_placed":
@@ -2355,6 +2522,7 @@ public class ChartPanel : Panel
             if (watch.Period == 20 && watch.WatchingUp && justClosed.High >= currentSma)
                 s_sma20TechoTouched = true;
 
+/*
             var isGreen = justClosed.Close > justClosed.Open;
             var isRed   = justClosed.Close < justClosed.Open;
 
@@ -2400,6 +2568,7 @@ public class ChartPanel : Panel
             // per explicit request to only send the combined image.
             EventLogStore.Append(_symbol, "Hora", $"PisoTecho{evento}", pisoTecho, caption, justClosed.Close, $"SMA{watch.Period}={currentSma.Value:F2}");
             OnPisoTechoResolvedEvent?.Invoke(evento, pisoTecho, AppendVolatilityArmSuffix(evento, pisoTecho, caption));
+*/
         }
 
         EvaluateFirstReboundLabel();
@@ -2595,7 +2764,7 @@ public class ChartPanel : Panel
         return BollingerDirection.None;
     }
 
-    // "Spot fuera de BB" — red text top-center of panel 2 (15m RTH), RTH only, while the live price
+    // "Spot fuera de BB" — red text top-center of panel 2 (15m RTH), at any hour (premarket and after-hours included), while the live price
     // is outside this panel's own Bollinger(20,2) band. Purely visual, re-evaluated on every tick.
     private bool _spotOutsideBBShown;
 
@@ -3342,7 +3511,8 @@ public class ChartPanel : Panel
                 await _webView.CoreWebView2.ExecuteScriptAsync("configureSmas([20,40,100,200]);");
                 await _webView.CoreWebView2.ExecuteScriptAsync("enableSalto();"); // "1er Salto" label, 1h panel only
                 await _webView.CoreWebView2.ExecuteScriptAsync("enableTrendReport();"); // trend text for the log
-                await _webView.CoreWebView2.ExecuteScriptAsync("enableCounterSalto();"); // counter-trend "Salto en Efecto" (live 1h panel only)
+                // Counter-trend "Salto en Efecto" (chart.html evaluateCounterSalto) switched off on the 1h panel, per explicit request.
+                // await _webView.CoreWebView2.ExecuteScriptAsync("enableCounterSalto();");
                 await _webView.CoreWebView2.ExecuteScriptAsync("configureBollinger(20, 2);");
 
                 // Light gray fill between the bands — same as panel 2 (15m RTH), per explicit request.
@@ -3400,15 +3570,18 @@ public class ChartPanel : Panel
 
                 // Light gray fill between the bands — per explicit request, panel 2 (15m RTH) only.
                 await _webView.CoreWebView2.ExecuteScriptAsync("enableBollingerFill();");
-                await _webView.CoreWebView2.ExecuteScriptAsync("configureCandleDetail(true);"); // double click on a candle -> its 1-minute candles
-
-                if (!_webMessageHandlerAttached)
+                if (!_quiet) // display only: no candle detail window, no saved drawings
                 {
-                    _webMessageHandlerAttached = true;
-                    _webView.CoreWebView2.WebMessageReceived += CoreWebView2_WebMessageReceived;
-                }
+                    await _webView.CoreWebView2.ExecuteScriptAsync("configureCandleDetail(true);"); // double click on a candle -> its 1-minute candles
 
-                await LoadSavedTLinesAsync();
+                    if (!_webMessageHandlerAttached)
+                    {
+                        _webMessageHandlerAttached = true;
+                        _webView.CoreWebView2.WebMessageReceived += CoreWebView2_WebMessageReceived;
+                    }
+
+                    await LoadSavedTLinesAsync();
+                }
             }
 
             // Pre-market blue line (1h and 15m RTH panels): only if the chart is opened before
@@ -3468,7 +3641,7 @@ public class ChartPanel : Panel
             // Default zoom on open: 1h panel shows the last 10 days, the 15m RTH+Overnight panel
             // shows the last 3 — full history is still loaded underneath for SMA/Bollinger, this
             // only limits the initial visible window (user can still scroll/zoom out manually).
-            var visibleDays = _mode == ChartPanelMode.Hourly15 ? 10 : 3;
+            var visibleDays = _mode == ChartPanelMode.Hourly15 ? 10 : _quiet ? 2 : 3;
             await _webView.CoreWebView2.ExecuteScriptAsync($"configureVisibleDays({visibleDays});");
 
             // Panel 2 (15m RTH) only, per explicit request: shows a fixed bar count initially
@@ -3479,8 +3652,17 @@ public class ChartPanel : Panel
             // configureInitialBarCount in chart.html.
             if (_mode == ChartPanelMode.Fifteen_RTH)
             {
-                await _webView.CoreWebView2.ExecuteScriptAsync("configureInitialBarCount(65);");
-                await _webView.CoreWebView2.ExecuteScriptAsync("configureRthSlideWindow(65);");
+                if (!_quiet) // display only: the last 2 calendar days (configureVisibleDays above), not a fixed bar count
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync("configureInitialBarCount(65);");
+                    await _webView.CoreWebView2.ExecuteScriptAsync("configureRthSlideWindow(65);");
+                }
+                await _webView.CoreWebView2.ExecuteScriptAsync("setHideAxisHours(true);"); // panel 2: only the date at 9:30 on the time axis (hover still shows the hour)
+                if (BbVolEnabled && !_quiet) // "Saliendo de Bollinger con Volatilidad": the arrows come back from the disk, the live candle fires new ones
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync($"enableBbVol({(BbVolSettingsStore.Visible ? "true" : "false")});");
+                    await _webView.CoreWebView2.ExecuteScriptAsync($"setBbVolSignals({BbVolSignalStore.LoadRecentJson(_symbol)});");
+                }
             }
 
             // Schwab's pricehistory only accepts period = 1,2,3,4,5,10 for periodType=day.
@@ -3509,7 +3691,9 @@ public class ChartPanel : Panel
                 {
                     HourlyCandleStore.ReplaceDates(_symbol, aggregated);
                     aggregated = HourlyCandleStore.Load(_symbol);
-                    EvaluateDailyBounce(aggregated);
+                    // Disabled on request (nothing deleted): the daily bounce analysis ("Análisis Diario: Rebote ... en Diario" label, log line,
+                    // event-log entry). Uncomment to bring it back.
+                    // EvaluateDailyBounce(aggregated);
 
                     // "D.PM"/"BB" (Daily) — normally only recomputed on this panel's own hourly
                     // candle close (live), which never happens premarket/weekend/before the first
@@ -3582,7 +3766,7 @@ public class ChartPanel : Panel
                         // T-Lines independently too.
                         var todayRth = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
                         var lastBarDateRth = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(last.Time, EasternZone));
-                        if (lastBarDateRth < todayRth)
+                        if (lastBarDateRth < todayRth && !_quiet)
                             EvaluateTLineSignal(last);
                     }
 
@@ -3592,7 +3776,7 @@ public class ChartPanel : Panel
                     // leaving the labels blank until then. Fire once here too, using the last
                     // closed candle's own close as a stand-in for "live price", same fix as
                     // "D.PM"/"BB" (Daily) above, per explicit request.
-                    if (_mode == ChartPanelMode.Hourly15 || _mode == ChartPanelMode.Fifteen_RTH)
+                    if ((_mode == ChartPanelMode.Hourly15 || _mode == ChartPanelMode.Fifteen_RTH) && !_quiet)
                     {
                         EvaluatePuntoMedioSlope();
                         EvaluateBollingerWideningLabel(last.Close);
@@ -3600,7 +3784,7 @@ public class ChartPanel : Panel
 
                     await EvaluatePrevDayHiLoAsync(aggregated);
                     await DrawPrevDayCloseAsync();
-                    await ReplayPersistedEntryMarkersAsync();
+                    if (!_quiet) await ReplayPersistedEntryMarkersAsync();
                 }
             }
         }
@@ -3662,7 +3846,7 @@ public class ChartPanel : Panel
         // "BB" next to "PM" — also live during premarket now (previously only evaluated
         // once RTH ticks started forming today's bucket), so a trader watching premarket
         // already sees whether the bands are opening before the open, not just after.
-        EvaluateBollingerWideningLabel(price);
+        if (!_quiet) EvaluateBollingerWideningLabel(price);
 
         // "Expuesto" text next to the blue premarket line itself — this panel's OWN
         // Bollinger(20,2) band (not the 3-chart combo check MultiChartForm does elsewhere):
@@ -3675,7 +3859,7 @@ public class ChartPanel : Panel
             BollingerDirection.Below => "'below'",
             _ => "null"
         };
-        s_preMarketLineState[$"{_symbol}_{_mode}"] = (DateOnly.FromDateTime(eastern), price, exposedDir);
+        if (!_quiet) s_preMarketLineState[$"{_symbol}_{_mode}"] = (DateOnly.FromDateTime(eastern), price, exposedDir); // shared with panel 2 of the same symbol
 
         BeginInvoke(async () =>
         {
@@ -3766,7 +3950,7 @@ public class ChartPanel : Panel
         else if (_mode == ChartPanelMode.Fifteen_RTH)
         {
             _closedCandles.Add(_liveBucket);
-            EvaluateTLineSignal(_liveBucket);
+            if (!_quiet) EvaluateTLineSignal(_liveBucket);
         }
 
         _liveBucketIndex = index;
@@ -3829,13 +4013,18 @@ public class ChartPanel : Panel
         RestoreHeaderIfWasDisconnected();
 
         var eastern = TimeZoneInfo.ConvertTimeFromUtc(candle.Time, EasternZone);
-        ShowWebsocketArrivalTime(candle.Close);
-        OnLiveTick?.Invoke(eastern, candle.Close);
-        EvaluatePuntoMedioSlope(); // premarket + RTH alike, see method comment
-        EvaluateLastHourCandleBeforeCloseIfNeeded(eastern);
-        EvaluateAllTimeHighLive(candle.Close, eastern); // all 3 panels, premarket + RTH alike
-        if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
-            ArmVolatilityOpeningWatchDefault();
+        if (!_quiet)
+        {
+            ShowWebsocketArrivalTime(candle.Close);
+            OnLiveTick?.Invoke(eastern, candle.Close);
+            EvaluatePuntoMedioSlope(); // premarket + RTH alike, see method comment
+            EvaluateLastHourCandleBeforeCloseIfNeeded(eastern);
+            EvaluateAllTimeHighLive(candle.Close, eastern); // all 3 panels, premarket + RTH alike
+            if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
+                ArmVolatilityOpeningWatchDefault();
+            if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay < new TimeSpan(9, 30, 0))
+                PremarketCandles.OnBar(_symbol, candle); // for the ToS Imagen window
+        }
         if (_rthOnly && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
         {
             // Pre-market tick on the 1h/15m RTH panels — doesn't form a candle, but feeds the blue
@@ -3847,7 +4036,7 @@ public class ChartPanel : Panel
             return; // outside this panel's session — ignore the tick entirely
         }
 
-        if (_mode == ChartPanelMode.Fifteen_RTH)
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet)
         {
             _minuteStore.OnBar(candle); // official 1-minute bar -> candle-detail window
             RaiseMinuteCandlesChanged();
@@ -3945,7 +4134,8 @@ public class ChartPanel : Panel
         var jsFunction = isHourlyNewDayFirstBucket ? "resetToNewDayCandle" : "updateLastCandle";
         BeginInvoke(async () => await RunScriptAsync(jsFunction, toSend));
 
-        if (_mode == ChartPanelMode.Fifteen_RTH)
+        if (_quiet) { }
+        else if (_mode == ChartPanelMode.Fifteen_RTH)
         {
             EvaluateVolatilityOpening(candle.Close);
             EvaluateBollingerWideningLabel(candle.Close);
@@ -3954,7 +4144,7 @@ public class ChartPanel : Panel
         }
         else if (_mode == ChartPanelMode.Hourly15)
         {
-            EvaluatePisoTechoGapLive(candle.Close);
+            // EvaluatePisoTechoGapLive(candle.Close);
             EvaluateBollingerWideningLabel(candle.Close);
             EvaluateSmaCrossWatches(candle.Close);
         }
@@ -3971,20 +4161,24 @@ public class ChartPanel : Panel
     private void Streamer_OnLevelOneTick(string symbol, decimal price, DateTime utcTime)
     {
         if (symbol != _symbol) return;
-        ShowWebsocketArrivalTime(price);
-        TrackRthCandleClose(utcTime);   // panel 2 only, ticks only
+        if (!_quiet) ShowWebsocketArrivalTime(price);
+        if (!_quiet) TrackRthCandleClose(utcTime);   // panel 2 only, ticks only
         // Pre-market tick on the 1h / 15m RTH panels: feeds the blue line etc. (see ApplyPreMarketPrice).
         // Only when the price changed — ticks come every second, most repeat the last trade.
         if (_mode == ChartPanelMode.Fifteen_RTH || _mode == ChartPanelMode.Hourly15)
         {
             var tickEastern = TimeZoneInfo.ConvertTimeFromUtc(utcTime, EasternZone);
+            if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet && tickEastern.TimeOfDay < new TimeSpan(9, 30, 0))
+                PremarketCandles.OnTick(_symbol, utcTime, price); // every tick, for the ToS Imagen window
             if (tickEastern.TimeOfDay < new TimeSpan(9, 30, 0) && price != _lastPreMarketTickPrice)
             {
                 _lastPreMarketTickPrice = price;
                 ApplyPreMarketPrice(price, tickEastern);
             }
         }
-        FeedBbMomentum(price, utcTime); // panel 2 only, ticks only
+        // DISABLED: the Bollinger momentum events (Validación / Toque) are switched off — no detector, no log 2 lines. Uncomment together
+        // with the OnBbMomentumEvent handler in TwoPanelChartsControl to bring them back.
+        // FeedBbMomentum(price, utcTime); // panel 2 only, ticks only
         UpdateLivePriceFromExternalSource(price, utcTime, decidesBucket: true);
     }
 
@@ -4005,6 +4199,8 @@ public class ChartPanel : Panel
         RestoreHeaderIfWasDisconnected();
 
         var eastern = TimeZoneInfo.ConvertTimeFromUtc(utcTime, EasternZone);
+        if (!_quiet)
+        {
         OnLiveTick?.Invoke(eastern, price); // fires regardless of session/bucket state, same as Streamer_OnNewCandle
         EvaluatePuntoMedioSlope(); // premarket + RTH alike, see method comment
         EvaluateLastHourCandleBeforeCloseIfNeeded(eastern);
@@ -4012,8 +4208,13 @@ public class ChartPanel : Panel
         if (_mode == ChartPanelMode.Fifteen_RTH && eastern.TimeOfDay >= new TimeSpan(9, 30, 0))
             ArmVolatilityOpeningWatchDefault();
         if (eastern.TimeOfDay < new TimeSpan(9, 30, 0)) EvaluateBollingerWideningLabel(price); // "BB" live during premarket too
-        if (_mode == ChartPanelMode.Fifteen_RTH) EvaluatePLineCross(price); // panel 2 only, see TogglePLineModeAsync
-        if (_mode == ChartPanelMode.Fifteen_RTH) EvaluateWickTrigger(price); // panel 2 only, see OnWickTriggerEvent
+        }
+        // "Spot fuera de BB" (red label, panel 2): any hour, not only inside the session — the in-session ticks reach it further down, but this panel ignores
+        // premarket / after-hours ticks there, so those are evaluated here (same bands, same rule).
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
+            EvaluateSpotOutsideBollinger(price);
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet) EvaluatePLineCross(price); // panel 2 only, see TogglePLineModeAsync
+        if (_mode == ChartPanelMode.Fifteen_RTH && !_quiet) EvaluateWickTrigger(price); // panel 2 only, see OnWickTriggerEvent
 
         if (_liveBucket == null) return; // no bucket open yet — CHART_EQUITY seeds the first one
         if (_rthOnly && (eastern.TimeOfDay < new TimeSpan(9, 30, 0) || eastern.TimeOfDay > new TimeSpan(16, 0, 0)))
@@ -4082,7 +4283,7 @@ public class ChartPanel : Panel
                 return; // late tick of a candle that is already closed — its bar reconciles it
         }
         if (utcTime > _lastTickUtc) _lastTickUtc = utcTime;
-        if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH)
+        if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH && !_quiet)
         {
             _minuteStore.OnTick(utcTime, price); // Level 1 tick -> 1-minute candle for the candle-detail window
             RaiseMinuteCandlesChanged();
@@ -4092,14 +4293,18 @@ public class ChartPanel : Panel
         _liveBucket.Low   = Math.Min(_liveBucket.Low, price);
         _liveBucket.Close = price;
 
-        if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH)
-            FeedOpenRevisit(utcTime, _liveBucket); // after the candle took this tick: the alert reads the drawn candle
+        // DISABLED: the Open revisit analysis is switched off (no detection, no OPEN line on the chart, no log, no flash, and no
+        // background read of the tick files for its wick floor). Uncomment to bring it back, together with the handler in
+        // TwoPanelChartsControl (rthPanel.OnOpenRevisitEvent) and the Simulator's twin (SimulatorForm.FeedOpenRevisit).
+        // if (decidesBucket && _mode == ChartPanelMode.Fifteen_RTH)
+        //     FeedOpenRevisit(utcTime, _liveBucket); // after the candle took this tick: the alert reads the drawn candle
 
         var toSend = _liveBucket;
         var liveJs = hourlyNewDayFirstBucket ? "resetToNewDayCandle" : "updateLastCandle";
         BeginInvoke(async () => await RunScriptAsync(liveJs, toSend));
 
-        if (_mode == ChartPanelMode.Fifteen_RTH)
+        if (_quiet) { }
+        else if (_mode == ChartPanelMode.Fifteen_RTH)
         {
             EvaluateVolatilityOpening(price);
             EvaluateBollingerWideningLabel(price);
@@ -4108,7 +4313,7 @@ public class ChartPanel : Panel
         }
         else if (_mode == ChartPanelMode.Hourly15)
         {
-            EvaluatePisoTechoGapLive(price);
+            // EvaluatePisoTechoGapLive(price);
             EvaluateBollingerWideningLabel(price);
             EvaluateSmaCrossWatches(price);
         }
@@ -4127,10 +4332,17 @@ public class ChartPanel : Panel
         _trendHost.Visible
             ? new List<(string, Color)>
               {
-                  (_trendLongLabel.Text, _trendLongLabel.ForeColor),
+                  ((_trendLongLabel.Struck ? CombinedChartHeader.StrikeMark : string.Empty) + _trendLongLabel.Text, _trendLongLabel.ForeColor),
                   (" - ", Color.Silver),
-                  (_trendShortLabel.Text, _trendShortLabel.ForeColor)
+                  ((_trendShortLabel.Struck ? CombinedChartHeader.StrikeMark : string.Empty) + _trendShortLabel.Text, _trendShortLabel.ForeColor)
               }
+            : null;
+
+    // The two trend words as the header shows them right now (the calculated word or the user's "Lateral", and whether it is struck out);
+    // null while the header shows no trend. Used by TrendDayRecorder (9:29:45 initial state).
+    internal ((string Text, bool Struck) Long, (string Text, bool Struck) Short)? CurrentTrendWords() =>
+        _trendHost.Visible
+            ? ((_trendLongLabel.Text, _trendLongLabel.Struck), (_trendShortLabel.Text, _trendShortLabel.Struck))
             : null;
 
     private string NormalHeaderText() => _mode == ChartPanelMode.Fifteen_Full

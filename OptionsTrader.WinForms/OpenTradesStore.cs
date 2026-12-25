@@ -16,7 +16,9 @@ public record PersistedTrade(
     decimal  EntrySpotPrice = 0m,
     bool     IsDemo = true,
     string   EntrySpotColor = "#ffffff",
-    string?  EntryExtImagePath = null); // screenshot of the symbol's external screen region taken at the Open (see ExternalScreenCapture)
+    string?  EntryExtImagePath = null, // screenshot of the symbol's external screen region taken at the Open (see ExternalScreenCapture)
+    bool     FromChartsTab = false, // opened from the Charts tab: the poll runs fast while it is open (see Form1.UpdatePollingCadence)
+    decimal? StopLossPct = null);   // StopLoss% typed in the Charts tab trades grid
 
 // One instance runs per ticker (SPY, QQQ, DIA, ...) as a SEPARATE PROCESS, and they all share this
 // one file — Add/Remove used to be a plain Load-then-Save with no cross-process locking, so two

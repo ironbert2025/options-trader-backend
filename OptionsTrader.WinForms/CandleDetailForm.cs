@@ -113,6 +113,75 @@ internal sealed class CandleDetailForm : Form
     private readonly Dictionary<decimal, decimal> _pnlStart = new();   // PnL% at the very moment of the 2nd click
     private bool P3Fixed => _p3Minute != null && !_p3Live;
 
+    // The symbol's shared P-Lines: all are drawn here, and the newest one is this window's price target.
+    private PLineSet? _pLines;
+    private decimal? _newestPLine;
+
+    internal void AttachPLines(PLineSet lines)
+    {
+        _pLines = lines;
+        lines.Changed += OnPLinesChanged;
+        FormClosed += (s, e) => lines.Changed -= OnPLinesChanged;
+    }
+
+    private async void OnPLinesChanged()
+    {
+        try
+        {
+            if (_pLines == null || IsDisposed || _web.CoreWebView2 == null || _pageReady?.Task.IsCompletedSuccessfully != true) return;
+            await _web.CoreWebView2.ExecuteScriptAsync($"syncPLines({_pLines.Json()});");
+            (decimal Price, string Direction)? newest = _pLines.All.Count > 0 ? _pLines.All[^1] : null;
+            if (newest?.Price == _newestPLine) return;
+            _newestPLine = newest?.Price;
+            if (newest is { } line)
+            {
+                // A price target replaces a fixed move: above the price a CALL, below a PUT.
+                if (_deltaSpot != null) { _deltaSpot = null; SetMoveButtons(null); }
+                await ClearMoveLineAsync();
+                await ApplyTargetAsync(line.Price, line.Direction != "below");
+            }
+            else if (_targetPrice != null) await ApplyTargetAsync(null, false);
+        }
+        catch { /* diagnostics window */ }
+    }
+
+    // The panel of the open practice drawn on this chart (null removes it).
+    public async void SetPracticePanel(List<List<(string Text, Color Color)>>? lines)
+    {
+        try
+        {
+            if (IsDisposed || _web.CoreWebView2 == null || _pageReady?.Task.IsCompletedSuccessfully != true) return;
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                lines?.Select(l => l.Select(s => new { t = s.Text, c = $"#{s.Color.R:x2}{s.Color.G:x2}{s.Color.B:x2}" })));
+            await _web.CoreWebView2.ExecuteScriptAsync($"detailSetPractice({json});");
+        }
+        catch { /* the window is closing */ }
+    }
+
+    // Picture of the window as it is (its controls plus the chart); null when it is hidden, minimized, not ready or the capture does not answer.
+    public async Task<Bitmap?> CaptureImageAsync()
+    {
+        try
+        {
+            if (IsDisposed || !Visible || WindowState == FormWindowState.Minimized || _web.CoreWebView2 == null) return null;
+            if (_pageReady?.Task.IsCompletedSuccessfully != true || ClientSize.Width <= 0 || ClientSize.Height <= 0) return null;
+            using var stream = new MemoryStream();
+            var capture = _web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, stream);
+            if (await Task.WhenAny(capture, Task.Delay(TimeSpan.FromSeconds(15))) != capture) return null;
+            await capture;
+            stream.Position = 0;
+            using var chart = new Bitmap(stream);
+            var image = new Bitmap(ClientSize.Width, ClientSize.Height);
+            using var g = Graphics.FromImage(image);
+            g.Clear(BackColor);
+            foreach (Control c in Controls)
+                if (c != _web && c.Visible && c.Width > 0 && c.Height > 0) c.DrawToBitmap(image, c.Bounds);
+            g.DrawImage(chart, _web.Bounds); // the WebView2 does not paint through DrawToBitmap
+            return image;
+        }
+        catch { return null; }
+    }
+
     private void ResetP3()
     {
         _p3Armed = false; _p3Minute = null; _p3Live = false; _p3Note = null;
@@ -339,6 +408,36 @@ internal sealed class CandleDetailForm : Form
 
     private const decimal DefaultMove = 0.50m;
 
+    private Button _btnGraphCall = null!, _btnGraphPut = null!;
+    private bool? _graphArmed; // true = Call, false = Put: the next candle click is the start of that graph
+    private Action<DateTime, bool>? _graphRequested; // (minute start UTC, calls)
+
+    private Button MakeGraphButton(string text, Color color, bool calls)
+    {
+        var b = new Button { Text = text, Dock = DockStyle.Left, Width = 80, FlatStyle = FlatStyle.Flat, Visible = false,
+            ForeColor = Color.White, BackColor = color, UseVisualStyleBackColor = false, Font = new Font("Segoe UI", 8F, FontStyle.Bold) };
+        b.FlatAppearance.BorderColor = Color.DimGray;
+        b.Click += (s, e) => ArmGraph(_graphArmed == calls ? null : calls);
+        return b;
+    }
+
+    // The armed button gets a thick gold border; pressing it again disarms.
+    private void ArmGraph(bool? calls)
+    {
+        _graphArmed = calls;
+        foreach (var (button, side) in new[] { (_btnGraphCall, true), (_btnGraphPut, false) })
+        {
+            button.FlatAppearance.BorderColor = calls == side ? Color.Gold : Color.DimGray;
+            button.FlatAppearance.BorderSize = calls == side ? 3 : 1;
+        }
+    }
+
+    public void EnableStrikeGraphs(Action<DateTime, bool> onRequested)
+    {
+        _graphRequested = onRequested;
+        _btnGraphCall.Visible = _btnGraphPut.Visible = true;
+    }
+
     // A new day was loaded: forget the target, the fixed move and what was drawn from them.
     public async void ResetAnalysis()
     {
@@ -384,6 +483,24 @@ internal sealed class CandleDetailForm : Form
     private const int ClientWidth = 380;
     private const double FirstCandleXPx = 0.2 * (OldClientWidth - PriceAxisWidthPx);
 
+    // The title bar is turquoise (white text) so this window is told apart at a glance on the monitors. Windows 11 paints it whether
+    // the window is active or not; on an older Windows the call is ignored and the bar stays as it is.
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            var caption = 0x00A9B800; // COLORREF 0x00BBGGRR of #00B8A9
+            var text = 0x00FFFFFF;
+            DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int)); // DWMWA_CAPTION_COLOR
+            DwmSetWindowAttribute(Handle, 36, ref text, sizeof(int));    // DWMWA_TEXT_COLOR
+        }
+        catch { /* no dwmapi: keep the normal title bar */ }
+    }
+
     // panelHeight: the height of the 15m panel it came from, so both charts have the same vertical size.
     public CandleDetailForm(string symbol, int panelHeight)
     {
@@ -417,6 +534,13 @@ internal sealed class CandleDetailForm : Form
         var topBar = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Color.FromArgb(19, 23, 34) };
         topBar.Controls.Add(_btnNow);   // added first: docks after the reset button (the last one added docks first)
         topBar.Controls.Add(resetButton);
+        // "Graph Call" / "Graph Put" (hidden until a host enables them): arm the button, then click the 1-minute candle the graph starts at.
+        _btnGraphCall = MakeGraphButton("Graph Call", Color.DarkGreen, calls: true);
+        _btnGraphPut = MakeGraphButton("Graph Put", Color.Firebrick, calls: false);
+        topBar.Controls.Add(_btnGraphPut); // the last one added docks first: reset, Ahora, Graph Call, Graph Put
+        topBar.Controls.Add(_btnGraphCall);
+        topBar.Controls.SetChildIndex(_btnGraphPut, 0);
+        topBar.Controls.SetChildIndex(_btnGraphCall, 1);
         BuildAnalysisBar();
         Controls.Add(_web);
         Controls.Add(_analysisBar!);   // below the top bar, above the chart (hidden until the Simulator enables it)
@@ -442,6 +566,15 @@ internal sealed class CandleDetailForm : Form
     private Form? _dockParent;
     private Func<int>? _dockTopAlign;
     private Point? _lastDocked;
+    private Func<Point>? _dockOver; // screen point of the window's top-left when it goes OVER the parent instead of beside it
+
+    // The window goes on top of the parent, its top-left at overScreenPoint() (the Charts tab: panel 1, just below its trend words);
+    // as with DockToRightOf it follows the parent while it stays where it was put.
+    public void DockOver(Form parent, Func<Point> overScreenPoint)
+    {
+        _dockOver = overScreenPoint;
+        DockToRightOf(parent, () => overScreenPoint().Y);
+    }
 
     // First docking, before the window is shown: top aligned with topAlignScreenY() (the chart panel on screen),
     // and from then on it follows the parent while it stays where it was put.
@@ -468,7 +601,9 @@ internal sealed class CandleDetailForm : Form
         if (_dockParent == null || _dockParent.IsDisposed || _dockParent.WindowState == FormWindowState.Minimized) return;
         var area = Screen.FromControl(_dockParent).WorkingArea;
         var topY = _dockTopAlign?.Invoke() ?? _dockParent.Top;
-        var target = WindowDocking.ComputeDockedLocation(_dockParent.Bounds, Size, area, topY);
+        var target = _dockOver is { } over
+            ? new Point(Math.Max(area.Left, over().X), Math.Max(area.Top, over().Y))
+            : WindowDocking.ComputeDockedLocation(_dockParent.Bounds, Size, area, topY);
         Location = target;
         _lastDocked = target;
     }
@@ -562,17 +697,17 @@ internal sealed class CandleDetailForm : Form
             var msgType = root.TryGetProperty("type", out var msgTypeEl) ? msgTypeEl.GetString() : null;
             if (msgType == "pline_add")
             {
-                // The P-Line placed in this window = the price target: above the last price a CALL, below a PUT. It replaces a fixed move.
-                if (root.TryGetProperty("price", out var plPrice) && plPrice.TryGetDecimal(out var targetPrice))
-                {
-                    var bullish = !(root.TryGetProperty("direction", out var plDir) && plDir.GetString() == "below");
-                    if (_deltaSpot != null) { _deltaSpot = null; SetMoveButtons(null); }
-                    _moveLineActive = false; // the page's single P-Line is now the hand-placed one
-                    await ApplyTargetAsync(targetPrice, bullish);
-                }
+                if (root.TryGetProperty("price", out var plPrice) && plPrice.TryGetDecimal(out var linePrice))
+                    _pLines?.Add(linePrice, root.TryGetProperty("direction", out var plDir) ? plDir.GetString() ?? "above" : "above");
                 return;
             }
-            if (msgType == "pline_delete") { _moveLineActive = false; await ApplyTargetAsync(null, false); return; }
+            if (msgType == "pline_delete")
+            {
+                if (!root.TryGetProperty("price", out var delPrice) || !delPrice.TryGetDecimal(out var gone)) return;
+                if (_moveLineActive && Math.Abs(gone - _moveLinePrice) < 0.005m) { _moveLineActive = false; await ApplyTargetAsync(null, false); }
+                else _pLines?.Remove(gone);
+                return;
+            }
             if (msgType == "pline_placed") { SetButtonLit(_btnPLine, false); return; }
             if (root.TryGetProperty("type", out var p3Type) && p3Type.GetString() == "detail_p3_deleted")
             {
@@ -598,6 +733,13 @@ internal sealed class CandleDetailForm : Form
             if (StrikeProvider == null || !root.TryGetProperty("time", out var tEl) || !tEl.TryGetInt64(out var seconds)) return;
             var minute = ChartPanel.UtcFromFakeEpochSeconds(seconds);
             var forming = IsMinuteForming(minute);
+            if (_graphArmed is { } graphCalls)
+            {
+                // this click only picks the start of the graph: the strike drawings are left as they are
+                ArmGraph(null);
+                _graphRequested?.Invoke(minute, graphCalls);
+                return;
+            }
             if (_p3Armed) { await HandleP3ClickAsync(minute, forming, seconds); return; }
             _targetCrossed = _estFrozen = false; // a new selection: the calculation starts again
             StopPnl();
@@ -804,6 +946,8 @@ internal sealed class CandleDetailForm : Form
             _askAtClick.Clear();
             SetButtonLit(_btnPLine, false);
             _moveLineActive = false;
+            _newestPLine = null;
+            _pLines?.Clear(); // deleted here = deleted on every chart
             if (_web.CoreWebView2 != null && _pageReady?.Task.IsCompletedSuccessfully == true)
                 await _web.CoreWebView2.ExecuteScriptAsync("clearPLines();");
             await ClearPickAsync();
@@ -850,7 +994,7 @@ internal sealed class CandleDetailForm : Form
             _web.CoreWebView2.NavigationCompleted += (s, args) => { if (args.IsSuccess) _pageReady.TrySetResult(); };
             _web.CoreWebView2.Navigate(new Uri(chartPath).AbsoluteUri + $"?v={File.GetLastWriteTimeUtc(chartPath).Ticks}");
             await _pageReady.Task;
-            await _web.CoreWebView2.ExecuteScriptAsync("setPLineSingle(true);"); // one P-Line at a time: the price target
+            BeginInvoke(OnPLinesChanged); // the lines already drawn on the other charts
         }
         catch (Exception ex)
         {

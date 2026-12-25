@@ -103,7 +103,7 @@ internal static class DailyChartSnapshotsMarkdownWriter
         var dateStr = dateEst.ToString("yyyy_MM_dd");
         var dayFolder = Path.Combine(VaultFolder, dateStr);
         Directory.CreateDirectory(dayFolder);
-        var fileName = $"{dateStr}_{Environment.MachineName}_RTH_PriceAction.md";
+        var fileName = $"{dateStr}_{NoteNames.Pc}_RTH_PriceAction.md";
         var path = Path.Combine(dayFolder, fileName);
         var nl = Environment.NewLine;
 

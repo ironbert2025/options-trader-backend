@@ -1,0 +1,930 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #d1d4dc; font-family: Segoe UI, Arial, sans-serif; }
+  canvas { display: block; cursor: default; }
+  #calib, #marks, #points, #clear, #fit, #arrowsClear { display: none !important; }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 6px; background: #0b0d12; }
+  button { background: #1e222d; color: #d1d4dc; border: 1px solid #434651; border-radius: 3px; padding: 3px 10px; cursor: pointer; }
+  #source { display: none; font-size: 13px; background: #1e222d; border: 1px solid #434651; border-radius: 3px; padding: 2px 8px; }
+  #source label { cursor: pointer; }
+  #source input { vertical-align: -2px; margin: 0 4px 0 0; }
+  button.on { background: #2962ff; color: #fff; }
+  #msg { position: fixed; left: 8px; bottom: 8px; background: rgba(30,34,45,.92); border: 1px solid #434651; border-radius: 3px; padding: 4px 10px; font-size: 13px; display: none; }
+  #ask { position: fixed; display: none; background: #1e222d; border: 1px solid #2962ff; border-radius: 4px; padding: 6px; font-size: 13px; }
+  #ask input { width: 80px; background: #000; color: #fff; border: 1px solid #434651; padding: 3px; }
+</style>
+</head>
+<body>
+<div id="bar"><span id="source"><label><input type="radio" name="src" value="websocket" checked>Websocket</label> <label><input type="radio" name="src" value="csv">CSV</label></span><button id="calib" style="display:none">Calibrar</button><button id="marks" style="display:none">Líneas A/B</button><button id="zones" title="Shift+click: agregar línea roja (supply) · Shift+click derecho: línea verde (demanda) · Ctrl+click sobre una línea: borrarla">Zonas</button><button id="zonesReset">Reset zonas</button><button id="points" style="display:none">Puntos</button><button id="pline" title="Click donde va la línea. Click sobre una línea y Supr la borra (en todos los charts)">P-Line</button><button id="dzsz" style="display:none" title="Dos clicks: línea verde (proximal) y roja (distal). Click en una línea y Supr borra la zona. Valen solo hoy">DZ/SZ</button><button id="arrow">Flecha</button><button id="arrowsClear" style="display:none">Borrar flechas</button><button id="clear" style="display:none">Borrar calibración</button><button id="fit" style="display:none">Ajustar</button><button id="etfs" style="display:none" title="SPY / QQQ / IWM / DIA">ETFs</button></div>
+<canvas id="c"></canvas>
+<div id="msg"></div>
+<div id="ask">Precio: <input id="price" inputmode="decimal"> <button id="ok">OK</button></div>
+<script>
+  const c = document.getElementById('c'), g = c.getContext('2d');
+  const calibBtn = document.getElementById('calib'), clearBtn = document.getElementById('clear');
+  const marksBtn = document.getElementById('marks');
+  const zonesBtn = document.getElementById('zones'), zonesResetBtn = document.getElementById('zonesReset');
+  let zoneAsk = null;      // a hand-added zone line waiting for its exact price: {red}
+  const pointsBtn = document.getElementById('points');
+  let showZones = true, showPoints = true, pointsTimer = null;
+  const arrowBtn = document.getElementById('arrow'), arrowsClearBtn = document.getElementById('arrowsClear');
+  let arrowing = null;     // while drawing an arrow: null = off, {} = waiting for the start, {x, p} = the start taken
+  let hoverPt = null;      // the mouse, while drawing an arrow (canvas px)
+  let layout = null;       // the last calibrated draw's scale: {top, k, s}
+  // the session's view: linked to the image, or free with its own price range (top/bottom), candle-width zoom (xz) and shift (xo, px);
+  // auto: fitted to the candles (until the user zooms or drags)
+  let rth = { free: false, auto: false, top: 0, bottom: 0, xz: 1, xo: 0 };
+  let rlay = null;         // the session's area as last drawn
+  let drag = null, dragged = false;
+  let zones = null;        // the zone lines found between A and B: {key, list}
+  let onlyB = false;       // the quick flow after the prices: only B (A is optional)
+  let marking = null;      // while placing the vertical marks: the x (image pixels) taken so far
+  let hoverX = null;
+  let hoverBar = null; // the session candle (its slot index) under the mouse: its time is written on the bottom bar
+  const msg = document.getElementById('msg'), ask = document.getElementById('ask'), priceBox = document.getElementById('price');
+  let img = null, pixels = null, cal = null, data = null, empty = 'Cargando…';
+  let picking = null;      // while calibrating: the points taken so far
+  let pending = null;      // the clicked row waiting for its price
+  let view = null;         // where the image is on screen: {x, y, s}
+  const LIVE_MIN = 250, AXIS = 62, GUTTER = 64; // GUTTER: empty room after the 15:45 candle where the zone prices are written
+  const barEl = document.getElementById('bar'), fitBtn = document.getElementById('fit');
+  let fitPending = false;  // ask the window for the width this content needs (once the candles are known)
+
+  // ask: no calibration yet -> straight into calibrating (prices, then B)
+  // the two yellow lines shown to check the calibration, then gone after 10 s (the "Puntos" button brings them back)
+  function flashPoints() {
+    showPoints = true; clearTimeout(pointsTimer);
+    pointsTimer = setTimeout(() => { showPoints = false; draw(); }, 10000);
+  }
+
+  function setImage(url, calibration, message, ask) {
+    empty = message || '';
+    cancel();
+    if (!url) { img = null; cal = null; draw(); return; }
+    const next = new Image();
+    next.onload = () => {
+      rth = { free: false, auto: false, top: 0, bottom: 0, xz: 1, xo: 0 };
+      img = next; cal = calibration; zones = null; fitPending = true; pitchCache = undefined;
+      if (!cal && ask) picking = [];
+      const off = document.createElement('canvas');
+      off.width = img.width; off.height = img.height;
+      const o = off.getContext('2d', { willReadFrequently: true });
+      o.drawImage(img, 0, 0);
+      pixels = o.getImageData(0, 0, img.width, img.height).data;
+      if (cal) flashPoints(); // a calibration that comes saved with the image shows its yellow lines only for a moment too
+      draw();
+    };
+    next.src = url;
+  }
+  const sourceBox = document.getElementById('source');
+  sourceBox.onchange = e => chrome.webview.postMessage({ type: 'source', csv: e.target.value === 'csv' });
+  // ---- P-Lines: the symbol's price lines, shared with panel 2 and the 1-minute window (the program keeps the list) ----
+  const plineBtn = document.getElementById('pline');
+  let plines = [], plineArmed = false, selPLine = null; // selPLine: price of the selected one
+  function setPLines(list) { plines = list; if (selPLine != null && !plines.some(l => l.price === selPLine)) selPLine = null; draw(); }
+  function drawPLines(imageRight, left, right, Y, RY) {
+    g.strokeStyle = '#ba68c8'; g.fillStyle = '#ba68c8'; g.font = '12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+    for (const l of plines) {
+      g.lineWidth = l.price === selPLine ? 4 : 2; g.setLineDash([12, 4]);
+      g.beginPath(); g.moveTo(0, Y(l.price)); g.lineTo(imageRight, Y(l.price)); g.moveTo(left, RY(l.price)); g.lineTo(right, RY(l.price)); g.stroke();
+      g.setLineDash([]);
+      g.fillText('S=' + l.price.toFixed(2), right - 70, RY(l.price) - 2);
+    }
+    g.lineWidth = 1; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  }
+
+  const etfsBtn = document.getElementById('etfs');
+  etfsBtn.onclick = () => chrome.webview.postMessage({ type: 'etfs' });
+  function showEtfsButton() { etfsBtn.style.display = ''; }
+
+  function setCandles(d) { data = d; sourceBox.style.display = d.source ? 'inline-block' : 'none'; draw(); } // the Simulator only
+
+  // price <-> row of the image, from the two calibration points
+  const priceAtRow = y => cal.p1 + (y - cal.y1) * (cal.p2 - cal.p1) / (cal.y2 - cal.y1);
+
+  // A click near a long red or green horizontal line takes the row of the line.
+  function snap(x, y) {
+    const w = img.width;
+    let best = null;
+    for (let row = Math.max(0, Math.round(y) - 5); row <= Math.min(img.height - 1, Math.round(y) + 5); row++) {
+      let n = 0;
+      for (let col = 0; col < w; col += 2) {
+        const i = (row * w + col) * 4, r = pixels[i], gr = pixels[i + 1], b = pixels[i + 2];
+        if ((r > 140 && gr < 80 && b < 90) || (gr > 100 && r < 80 && b < 90)) n++;
+      }
+      if (n > w / 2 * .25 && (!best || n > best.n || (n === best.n && Math.abs(row - y) < Math.abs(best.row - y)))) best = { row, n };
+    }
+    return best ? best.row + .5 : y;
+  }
+
+  function draw() {
+    const W = innerWidth, H = Math.max(100, innerHeight - barEl.offsetHeight), ratio = devicePixelRatio || 1;
+    c.width = W * ratio; c.height = H * ratio; c.style.width = W + 'px'; c.style.height = H + 'px';
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    clearBtn.style.display = cal ? '' : 'none';
+    marksBtn.style.display = cal && !picking ? '' : 'none';
+    marksBtn.classList.toggle('on', !!marking);
+    calibBtn.classList.toggle('on', !!picking);
+    fitBtn.style.display = cal && !picking && !marking ? '' : 'none';
+    zonesBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    zonesBtn.classList.toggle('on', showZones);
+    zonesResetBtn.style.display = cal && ((cal.zonesAdd && cal.zonesAdd.length) || (cal.zonesDel && cal.zonesDel.length)) && !picking && !marking ? '' : 'none';
+    pointsBtn.style.display = cal && !picking && !marking ? '' : 'none';
+    pointsBtn.classList.toggle('on', showPoints);
+    arrowBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    arrowBtn.classList.toggle('on', !!arrowing);
+    dzszBtn.style.display = drawnButton && cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    dzszBtn.classList.toggle('on', drawnArmed);
+    plineBtn.style.display = cal && cal.bx != null && !picking && !marking ? '' : 'none';
+    plineBtn.classList.toggle('on', plineArmed);
+    arrowsClearBtn.style.display = cal && cal.arrows && cal.arrows.length && !picking && !marking ? '' : 'none';
+    if (!img) { view = null; g.fillStyle = '#9598a1'; g.font = '14px Segoe UI'; g.textAlign = 'center'; g.fillText(empty, W / 2, H / 2); showHint(); return; }
+
+    const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
+    if (!cal || picking || marking) { // calibrating, marking (or not yet): the image alone, as large as it fits
+      const s = Math.min(W / img.width, H / img.height);
+      view = { x: 0, y: 0, s };
+      g.drawImage(img, 0, 0, img.width * s, img.height * s);
+      if (picking) for (const p of picking) mark(p.y * s, p.price.toFixed(2), img.width * s);
+      if (pending) mark(pending.y * s, '?', img.width * s);
+      if (marking) {
+        marking.forEach((x, i) => vmark(x * s, onlyB || i ? 'B' : 'A', img.height * s));
+        if (hoverX != null) vmark(hoverX * s, onlyB || marking.length ? 'B' : 'A', img.height * s);
+      }
+      showHint();
+      return;
+    }
+
+    // The image keeps its own scale (always its full height). The session at its right is 'linked' to it (same scale, aligned) or 'free':
+    // its own price range and candle width (wheel, drag), and free by itself when a candle leaves the image's price range.
+    const perPrice = Math.abs((cal.y2 - cal.y1) / (cal.p2 - cal.p1)); // image rows per 1.00
+    const imgTop = priceAtRow(0), imgBottom = priceAtRow(img.height);
+    const all = pre.concat(bars);
+    const spacing = (data && data.spacing) || 12;
+    const liveW = Math.max(LIVE_MIN, 26 * spacing + GUTTER + AXIS + 8); // 26 candles, the room for the zone prices, and the axis
+    const marked = cal.bx != null;
+    const cut = marked ? cal.bx : img.width; // from B on, the image gives way to the session on black
+    const sHeight = H / (img.height); // the image as tall as the window
+    const s = Math.min(sHeight, Math.max(.1, (W - liveW) / cut));
+    const k = s * perPrice;
+    const Y = p => (imgTop - p) * k;
+    view = { x: 0, y: 0, s };
+    layout = { top: imgTop, k, s };
+    g.drawImage(img, 0, 0, cut, img.height, 0, 0, cut * s, img.height * s);
+    if (marked && showZones) for (const z of ensureZones()) if (z.manual) { g.fillStyle = z.color; g.fillRect(0, Y(z.p) - 1, cut * s, 2); } // hand-added: over the image too
+
+    // each premarket candle in its own 15-minute slot of the screenshot, counted back from B (= 9:30) with the screenshot's candle pitch,
+    // so it lands where ThinkOrSwim draws (or will draw) that same candle
+    if (marked && pre.length) {
+      const b = cut * s, pitch = tosPitch(), n = 22 - pre[0].i;
+      const step = pitch ? pitch * s : Math.min((b - (cal.ax != null ? cal.ax : 0) * s) / n, spacing);
+      for (const p of pre) candle(p, b - (22 - p.i) * step + step / 2, step, Y, k);
+    }
+
+    const left = cut * s + (marked ? 0 : 4), slotBase = Math.min(spacing, Math.max(1, (W - AXIS - 8 - GUTTER - left) / 26)), right = left + 26 * slotBase + GUTTER;
+    if (fitPending && data) { // the window wide enough for the image at full height plus the session; extra width stays black on the right
+      fitPending = false;
+      chrome.webview.postMessage({ type: 'fit', width: Math.ceil(cut * sHeight + (marked ? 0 : 4) + liveW) });
+    }
+    // the session's scale
+    if (bars.length) {
+      const hi = Math.max(...bars.map(b => b.h)), lo = Math.min(...bars.map(b => b.l));
+      if (!rth.free && (hi > imgTop || lo < imgBottom)) { rth.free = true; rth.auto = true; }
+      if (rth.free && rth.auto) {
+        const pad = Math.max((hi - lo) * .08, (imgTop - imgBottom) * .03);
+        rth.top = hi + pad; rth.bottom = lo - pad;
+      }
+    }
+    const rTop = rth.free ? rth.top : imgTop, rk = rth.free ? H / (rth.top - rth.bottom) : k, rBottom = rTop - H / rk;
+    const RY = p => (rTop - p) * rk;
+    const slot = slotBase * (rth.free ? rth.xz : 1), x0 = left + (rth.free ? rth.xo : 0);
+    const BX = i => x0 + i * slot + slot / 2;
+    rlay = { left, right, rTop, rk, slot, slotBase, x0 };
+
+    g.save(); g.beginPath(); g.rect(left - (rth.free ? 0 : 4), 0, W - left + 4, H); g.clip();
+    g.fillStyle = '#000'; g.fillRect(left, 0, W - left, H);
+    // price grid and its axis
+    const raw = 50 / rk, unit = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map(m => m * unit).find(v => v >= raw);
+    g.font = '12px Segoe UI'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    for (let p = Math.ceil(rBottom / step) * step; p <= rTop; p += step) {
+      g.fillStyle = '#1c2030'; g.fillRect(left, RY(p), right - left, 1);
+      g.fillStyle = '#9598a1'; g.fillText(p.toFixed(step < 1 ? 2 : step < 10 ? 2 : 0), right + 6, RY(p));
+    }
+    g.save(); g.beginPath(); g.rect(left, 0, right - left, H); g.clip(); // the session's own area
+    if (marked && showZones) drawZones(left, right, s, RY);
+    if (marked) { // the zones the arrows point at, shaded between proximal and distal on the session side only (under the candles)
+      const seen = new Set(), ref = all.length ? all[all.length - 1].c : null;
+      for (const a of (cal.arrows || [])) {
+        const z = zoneAt(a.p1, ref);
+        if (!z || z.error || seen.has(z.kind + z.proximal + z.distal)) continue;
+        seen.add(z.kind + z.proximal + z.distal);
+        g.fillStyle = z.kind === 'SZ' ? 'rgba(239,83,80,.18)' : 'rgba(38,166,154,.18)';
+        const yA = RY(z.proximal), yB = RY(z.distal);
+        g.fillRect(left, Math.min(yA, yB), right - left, Math.abs(yA - yB));
+      }
+    }
+    if (showPoints) { // the two calibration points, as the price scale has them (under the candles)
+      g.fillStyle = '#ffeb3b';
+      for (const p of [cal.p1, cal.p2]) g.fillRect(left, RY(p), right - left, 1);
+    }
+    for (const b of bars) candle(b, BX(b.i), slot, RY, rk);
+    // the trade rayitas, as panel 2 draws them: 3 candles wide at the trade's price; the close one with a "C" (above for a Call, below for a Put)
+    for (const m of (data && data.marks) || []) {
+      const x = BX(m.i), y = Math.round(RY(m.p)) + .5;
+      g.strokeStyle = m.color || '#ffffff'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x - slot * 1.5, y); g.lineTo(x + slot * 1.5, y); g.stroke(); g.lineWidth = 1;
+      if (m.close) {
+        g.fillStyle = m.color || '#ffffff'; g.font = 'bold 11px Segoe UI'; g.textAlign = 'left';
+        g.fillText('C', x + slot * 1.5 + 2, m.call ? y - 3 : y + 11);
+      }
+    }
+    // the Stk lines of panel 2 (a trade opened): from the candle it opened on to the right edge; solid = the clicked strike, dashed = the others (half length)
+    for (const l of (data && data.strikes) || []) {
+      const y = Math.round(RY(l.p)) + .5, xs = BX(l.i) - slot / 2, color = l.color || '#00c853';
+      const x0 = l.dashed ? xs + (right - xs) / 2 : xs;
+      g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 2; g.setLineDash(l.dashed ? [8, 5] : []);
+      g.beginPath(); g.moveTo(x0, y); g.lineTo(right, y); g.stroke(); g.setLineDash([]); g.lineWidth = 1;
+      g.font = (l.dashed ? '' : 'bold ') + '12px Segoe UI'; g.textAlign = 'left'; g.textBaseline = 'bottom';
+      const text = l.label || ('Stk=' + l.p); g.fillText(text, x0 + 4, y - 2);
+      if (l.r) { g.fillStyle = '#ffeb3b'; g.fillText('R', x0 + 12 + g.measureText(text).width, y - 2); }
+      if (l.result) { // at the close of the trade: its entry Ask and PnL%
+        g.fillStyle = l.result.pct >= 0 ? '#00e676' : '#ff5252';
+        g.fillText('Ask ' + l.result.ask.toFixed(2) + ' \u00b7 ' + (l.result.pct > 0 ? '+' : '') + l.result.pct.toFixed(1) + '%', x0 + (l.r ? 28 : 12) + g.measureText(text).width, y - 2);
+      }
+    }
+    g.textBaseline = 'alphabetic'; g.fillStyle = '#9598a1';
+    const labelsY = rth.free ? H - 4 : Math.min(H, img.height * s) - 4;
+    for (const [i, label] of [[0, '9:30'], [6, '11:00'], [14, '13:00'], [22, '15:00']])
+      g.fillText(label, BX(i) - slot / 2, labelsY);
+    g.restore();
+    if (hoverBar != null && bars.some(b => b.i === hoverBar)) { // the hovered candle's time (Eastern, 9:30 + 15 min per slot), over the fixed labels
+      const mins = 9 * 60 + 30 + hoverBar * 15, text = Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0');
+      g.font = 'bold 12px Segoe UI'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+      const w = g.measureText(text).width + 8, cx = Math.min(Math.max(BX(hoverBar), w / 2), W - w / 2);
+      g.fillStyle = '#000'; g.fillRect(cx - w / 2, labelsY - 13, w, 17);
+      g.fillStyle = '#ffeb3b'; g.fillText(text, cx, labelsY);
+      g.textAlign = 'left';
+    }
+    if (data) {
+      g.fillStyle = data.today ? '#d1d4dc' : '#ffb74d';
+      g.fillText(`${data.symbol} 15m · ${data.replay ? 'simulación' : data.today ? 'hoy' : 'última sesión'} ${data.day}${data.source ? ' · ' + (data.source === 'csv' ? 'CSV' : 'websocket') : ''}${bars.length ? '' : ' · sin velas RTH'}${rth.free ? ' · libre (doble clic: alinear)' : ''}`, left + 4, 18);
+    }
+    g.restore();
+
+    if (showPoints) {
+      g.strokeStyle = '#ffeb3b'; g.lineWidth = 1;
+      for (const p of [cal.p1, cal.p2]) { g.beginPath(); g.moveTo(0, Y(p) + .5); g.lineTo(cut * s, Y(p) + .5); g.stroke(); } // over the image
+      g.font = 'bold 12px Segoe UI'; g.textBaseline = 'middle'; g.textAlign = 'left';
+      for (const p of [cal.p1, cal.p2]) {
+        g.fillStyle = '#ffeb3b'; g.fillRect(right, RY(p) - 9, AXIS, 18);
+        g.fillStyle = '#000'; g.fillText(p.toFixed(2), right + 6, RY(p));
+      }
+      g.textBaseline = 'alphabetic';
+    }
+
+    if (marked) { paintDrawn(cut * s, left, right, Y, RY); drawArrows(bars, left, right, BX, slot, Y, RY, s, rk); reportZones(bars); drawPLines(cut * s, left, right, Y, RY); }
+
+    // the live price: a line across the image (its scale) and the session (its own), the tag on the axis
+    if (all.length) {
+      const last = all[all.length - 1].c;
+      g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([5, 4]);
+      g.beginPath(); g.moveTo(0, Y(last)); g.lineTo(cut * s, Y(last)); g.moveTo(left, RY(last)); g.lineTo(right, RY(last)); g.stroke(); g.setLineDash([]);
+      g.fillStyle = '#ffffff'; g.fillRect(right, RY(last) - 10, AXIS, 20);
+      g.fillStyle = '#000'; g.font = 'bold 13px Segoe UI'; g.textBaseline = 'middle'; g.textAlign = 'left';
+      g.fillText(last.toFixed(2), right + 6, RY(last));
+      g.textBaseline = 'alphabetic';
+    }
+    showHint();
+  }
+
+  // The demand/supply lines of the screenshot: a thin horizontal run of one same red or green that reaches B, however short (A plays no part).
+  // Candles do not pass: theirs are other shades, and where they do make a long run it is many rows thick. The price written above a line is
+  // taken from the image too (only its coloured pixels), so it is the exact text.
+  const isLine = [(r, gr, b) => r > 120 && r - gr > 60 && r - b > 40, (r, gr, b) => gr > 85 && gr - r > 50 && gr - b > 40];
+  const isText = [(r, gr, b) => r - gr > 35 && r - b > 20, (r, gr, b) => gr - r > 30 && gr - b > 25];
+  const MIN_RUN = 25, MAX_GAP = 10, MAX_THICK = 6; // image pixels; a gap is a candle drawn over the line
+  const LEAD_GAP = 80; // right before B today's candles may cover the line longer; then the line must be twice as long further left
+
+  // the line of one row: going left from B, pixels of the row's most repeated colour of that hue near B
+  function runAt(y, to, hue) {
+    const w = img.width, at = x => (y * w + x) * 4, seen = new Map();
+    for (let x = Math.max(0, to - 60 - LEAD_GAP); x < to; x++) {
+      const i = at(x);
+      if (!isLine[hue](pixels[i], pixels[i + 1], pixels[i + 2])) continue;
+      const key = (pixels[i] >> 4) + ',' + (pixels[i + 1] >> 4) + ',' + (pixels[i + 2] >> 4);
+      const e = seen.get(key) || { n: 0, i };
+      e.n++; seen.set(key, e);
+    }
+    let best = null;
+    for (const e of seen.values()) if (!best || e.n > best.n) best = e;
+    if (!best || best.n < 12) return null;
+    const rgb = [pixels[best.i], pixels[best.i + 1], pixels[best.i + 2]];
+    // the farthest start that keeps the run at least 80% covered: candles of the same colour just left of a short line do not spoil it
+    let n = 0, gap = 0, first = null, far = null, need = MIN_RUN;
+    for (let x = to - 1; x >= 0; x--) {
+      const i = at(x);
+      if (Math.abs(pixels[i] - rgb[0]) + Math.abs(pixels[i + 1] - rgb[1]) + Math.abs(pixels[i + 2] - rgb[2]) <= 45) {
+        n++; gap = 0;
+        if (first === null) { first = x; need = to - 1 - first > MAX_GAP ? 2 * MIN_RUN : MIN_RUN; }
+        const len = first + 1 - x;
+        if (len >= need && n >= len * .8) far = x;
+      }
+      else if (++gap > (first === null ? LEAD_GAP : MAX_GAP)) break; // it does not reach B / the line ended
+    }
+    return far === null ? null : { rgb, length: to - far };
+  }
+
+  function findZones(bx) {
+    const to = Math.min(img.width, Math.floor(bx) - 1);
+    let list = [];
+    if (to < MIN_RUN) return list;
+    for (let y = 0; y < img.height; y++) {
+      for (let hue = 0; hue < 2; hue++) {
+        const run = runAt(y, to, hue);
+        if (!run) continue;
+        const last = list[list.length - 1];
+        if (last && last.hue === hue && last.y + last.h === y) { last.h++; if (run.length > last.length) Object.assign(last, run); }
+        else list.push(Object.assign({ y, h: 1, hue }, run));
+        break;
+      }
+    }
+    list = list.filter(z => z.h <= MAX_THICK);
+    const is = (test, x, y) => { const i = (y * img.width + x) * 4; return test(pixels[i], pixels[i + 1], pixels[i + 2]); };
+    for (const z of list) {
+      z.color = `rgb(${z.rgb.join(',')})`;
+      z.label = labelOf(z, list, to, is);
+    }
+    return list;
+  }
+
+  // the text just above a line, at its right end: the rightmost group of columns with pixels of the line's colour
+  function labelOf(z, list, to, is) {
+    let top = Math.max(0, z.y - 16);
+    for (const o of list) if (o !== z && o.y + o.h <= z.y) top = Math.max(top, o.y + o.h + 1);
+    const bottom = z.y - 1, main = z.hue; // 0 = red, 1 = green; never brighter than the line (candles are)
+    const test = (r, gr, b) => isText[main](r, gr, b) && (main ? gr : r) <= z.rgb[main] + 25;
+    let x1 = -1, x0 = -1;
+    for (let x = to - 1; x >= Math.max(0, to - 150); x--) {
+      let any = false;
+      for (let y = top; y < bottom && !any; y++) any = is(test, x, y);
+      if (any) { if (x1 < 0) x1 = x; x0 = x; }
+      else if (x1 >= 0 && x0 - x > 5) break;
+    }
+    if (x1 < 0 || x1 - x0 < 20) return null;
+    let y0 = bottom, y1 = top;
+    for (let y = top; y < bottom; y++) for (let x = x0; x <= x1; x++) if (is(test, x, y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); break; }
+    const out = document.createElement('canvas');
+    out.width = x1 - x0 + 1; out.height = Math.max(1, y1 - y0 + 1);
+    if (out.height < 5 || out.height > 14) return null; // not a line of text
+    const o = out.getContext('2d'), copy = o.createImageData(out.width, out.height);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (!is(test, x, y)) continue;
+      const i = (y * img.width + x) * 4, j = ((y - y0) * out.width + x - x0) * 4;
+      copy.data.set(pixels.subarray(i, i + 4), j);
+    }
+    o.putImageData(copy, 0, 0);
+    return { canvas: out, y: y0 };
+  }
+
+  // the detected lines (less those the user removed) and the user's own, each with its price (zp)
+  function ensureZones() {
+    if (!zones || zones.key !== cal.bx) zones = { key: cal.bx, list: findZones(cal.bx) };
+    const tol = 1.5 * Math.abs((cal.p2 - cal.p1) / (cal.y2 - cal.y1)), del = cal.zonesDel || [];
+    return zones.list.filter(z => !del.some(p => Math.abs(p - zp(z)) < tol))
+      .concat((cal.zonesAdd || []).map(m => ({ manual: true, p: m.p, hue: m.red ? 0 : 1, h: 2, color: m.red ? '#ef5350' : '#26a69a', label: null })));
+  }
+  const zp = z => z.manual ? z.p : priceAtRow(z.y + z.h / 2);
+
+  // ---- DZ/SZ drawn with two clicks (armed by this page's button, or by the ETFs window's shared one): first click = green (proximal), second = red
+  // (distal). Kept by the program per symbol; good for the day it was drawn (Eastern), whatever screenshot is on screen.
+  let drawn = [];          // {day, g, r, x}: prices of both lines; x = where they start, in session candle slots from 9:30 (negative: left of it)
+  let drawnArmed = false, drawnFirst = null, selDrawn = null;
+  const etToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const todaysDrawn = () => { const day = etToday(); return drawn.filter(z => z.day === day); };
+  function setDrawnZones(list) { drawn = list || []; selDrawn = null; draw(); }
+  // this window's own button (the ETFs window has its shared one instead): off by itself 15 s after the last click
+  const dzszBtn = document.getElementById('dzsz');
+  let drawnButton = false, drawnTimer = null;
+  function showDrawnButton() { drawnButton = true; draw(); }
+  const armDrawnTimer = () => { clearTimeout(drawnTimer); if (drawnButton) drawnTimer = setTimeout(() => armDrawn(false), 15000); };
+  dzszBtn.onclick = () => { const on = !drawnArmed; cancel(); armDrawn(on); if (on) { armDrawnTimer(); shareArrowMode(false); } };
+  function armDrawn(on) { drawnArmed = on; drawnFirst = null; if (on) { arrowing = null; hoverPt = null; plineArmed = false; } draw(); }
+  const saveDrawn = () => { drawn = todaysDrawn(); chrome.webview.postMessage({ type: 'drawn_save', zones: drawn }); };
+  const drawnX = z => rlay.x0 + z.x * rlay.slot;
+
+  function paintDrawn(imageRight, left, right, Y, RY) {
+    const list = todaysDrawn().concat(drawnFirst ? [{ g: drawnFirst.g, r: null, x: drawnFirst.x }] : []);
+    for (const z of list) {
+      const from = Math.max(0, drawnX(z)), sel = z === selDrawn;
+      // the image side has its own price scale (Y), the session's side another (RY)
+      for (const [a, b, at] of [[from, imageRight, Y], [Math.max(left, from), right, RY]]) {
+        if (b <= a) continue;
+        if (z.r != null) { g.fillStyle = z.r > z.g ? 'rgba(239,83,80,.15)' : 'rgba(38,166,154,.15)'; g.fillRect(a, Math.min(at(z.g), at(z.r)), b - a, Math.abs(at(z.g) - at(z.r))); }
+        for (const [price, color] of [[z.g, '#26a69a'], [z.r, '#ef5350']]) {
+          if (price == null) continue;
+          g.fillStyle = color; g.fillRect(a, at(price) - 1, b - a, 2);
+          if (sel) { g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([4, 3]); g.strokeRect(a, Math.round(at(price)) - 3.5, b - a, 7); g.setLineDash([]); }
+        }
+      }
+      g.font = 'bold 12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+      for (const [price, color] of [[z.g, '#26a69a'], [z.r, '#ef5350']]) if (price != null) { g.fillStyle = color; g.fillText('$' + price.toFixed(2), right - 4, RY(price) - 2); }
+      g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    }
+  }
+
+  function drawnClick(e) { // one of the two clicks of a zone
+    const price = Math.round(priceAtPoint(e) * 100) / 100, x = (e.clientX - rlay.x0) / rlay.slot;
+    if (!drawnFirst) drawnFirst = { g: price, x };
+    else if (price !== drawnFirst.g) { drawn.push({ day: etToday(), g: drawnFirst.g, r: price, x: drawnFirst.x }); drawnFirst = null; saveDrawn(); }
+    armDrawnTimer();
+    chrome.webview.postMessage({ type: 'drawn_activity' });
+    draw();
+  }
+
+  function drawnAt(e) { // the drawn zone with a line within 5 px of the click
+    const y = canvasY(e), session = e.clientX >= rlay.left;
+    const at = p => session ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+    return todaysDrawn().find(z => e.clientX >= drawnX(z) && (Math.abs(at(z.g) - y) < 5 || Math.abs(at(z.r) - y) < 5)) || null;
+  }
+
+  // ---- Arrows: the user's (yellow) picks a demand/supply zone; the program's (cyan) marks the rebound there ----
+  // A zone is a pair of lines of opposite colours, green = proximal (nearer the price), red = distal: red above green = supply (SZ),
+  // green above red = demand (DZ). The arrow's tip picks the line nearest to it and its neighbour of the other colour (the one on the
+  // tip's side first).
+  // The arrow is born next to a proximal (green) line: the zone is that line's. Its distal is the red right above it (SZ, above the price)
+  // or right below it (DZ, under the price); when both neighbours are red, the day's open decides: above it SZ, below it DZ, so a zone keeps
+  // its kind all session however the price crosses it. Before the open (no session candle yet) the last price stands in (ref).
+  function zoneAt(price, ref) {
+    if (data && data.candles && data.candles.length) ref = data.candles[0].o;
+    const lines = ensureZones().map(z => ({ p: zp(z), red: z.hue === 0 })).sort((a, b) => b.p - a.p);
+    const greens = lines.map((l, i) => i).filter(i => !lines[i].red);
+    // an arrow born next to a hand-drawn zone (its proximal is the nearest one) is about that very pair, whatever lines lie in between
+    let own = null;
+    for (const z of todaysDrawn()) if (!own || Math.abs(z.g - price) < Math.abs(own.g - price)) own = z;
+    if (own && greens.every(i => Math.abs(own.g - price) <= Math.abs(lines[i].p - price))) return { kind: own.r > own.g ? 'SZ' : 'DZ', proximal: own.g, distal: own.r };
+    if (!greens.length) return lines.length ? { error: 'sin proximal' } : null;
+    const n = greens.reduce((a, i) => Math.abs(lines[i].p - price) < Math.abs(lines[a].p - price) ? i : a);
+    const near = lines[n], up = lines[n - 1] && lines[n - 1].red ? lines[n - 1] : null, down = lines[n + 1] && lines[n + 1].red ? lines[n + 1] : null;
+    const sz = up && down ? (ref != null ? near.p >= ref : true) : !!up;
+    if (!up && !down) return { error: 'zona sin distal' };
+    return sz ? { kind: 'SZ', proximal: near.p, distal: up.p } : { kind: 'DZ', proximal: near.p, distal: down.p };
+  }
+
+  // The rule, on the closed 15m candles from the one forming when the arrow was drawn: the price reaches the zone (SZ: high >= proximal,
+  // DZ: low <= proximal), then the first candle of the other colour (red at a SZ, green at a DZ) that closes outside the zone, back on the
+  // side it came from. 'atravesó' when it went past the distal line on the way.
+  function signalOf(a, zone, bars) {
+    if (!zone || zone.error || !data) return null;
+    const closed = data.today || data.replay ? bars.slice(0, -1) : bars;
+    const from = a.day === data.day ? a.fromI : 0;
+    let touched = false, through = false;
+    for (const b of closed) {
+      if (b.i < from) continue;
+      const sz = zone.kind === 'SZ';
+      if (!touched) touched = sz ? b.h >= zone.proximal : b.l <= zone.proximal;
+      if (!touched) continue;
+      if (sz ? b.h > zone.distal : b.l < zone.distal) through = true;
+      if (sz ? b.c < b.o && b.c < zone.proximal : b.c > b.o && b.c > zone.proximal) return { i: b.i, bar: b, through };
+    }
+    return null;
+  }
+
+  // What each arrow of this session amounts to (its zone, whether the price touched the proximal, whether the rebound signal fired), told to the
+  // program for the zone journal. Only arrows of the session on screen (an arrow of another day says nothing about these candles), only when it changed.
+  let lastZonesJson = '';
+  function reportZones(bars) {
+    if (!data || data.replay || !cal || !cal.arrows) return;
+    const last = bars.length ? bars[bars.length - 1].c : data.premarket && data.premarket.length ? data.premarket[data.premarket.length - 1].c : null;
+    const events = [];
+    for (const a of cal.arrows) {
+      if (a.day !== data.day) continue;
+      const zone = zoneAt(a.p1, last);
+      const ev = { key: [a.day, a.x1.toFixed(1), a.p1.toFixed(3), a.x2.toFixed(1), a.p2.toFixed(3)].join('|'), p1: a.p1, p2: a.p2, fromI: a.fromI,
+                   kind: null, proximal: null, distal: null, error: null, touchedI: -1, signalI: -1, through: false };
+      if (!zone || zone.error) ev.error = !zone ? 'sin zonas' : zone.error;
+      else {
+        ev.kind = zone.kind; ev.proximal = zone.proximal; ev.distal = zone.distal;
+        const touch = bars.find(b => b.i >= a.fromI && (zone.kind === 'SZ' ? b.h >= zone.proximal : b.l <= zone.proximal));
+        if (touch) ev.touchedI = touch.i;
+        const sig = signalOf(a, zone, bars);
+        if (sig) { ev.signalI = sig.i; ev.through = sig.through; }
+      }
+      events.push(ev);
+    }
+    const json = JSON.stringify(events);
+    if (!events.length || json === lastZonesJson) return;
+    lastZonesJson = json;
+    chrome.webview.postMessage({ type: 'zones', symbol: data.symbol, day: data.day, events });
+  }
+
+  function arrowShape(x1, y1, x2, y2, color, width) {
+    g.strokeStyle = color; g.fillStyle = color; g.lineWidth = width;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    const t = Math.atan2(y2 - y1, x2 - x1), L = 10;
+    g.beginPath(); g.moveTo(x2, y2);
+    g.lineTo(x2 - L * Math.cos(t - .45), y2 - L * Math.sin(t - .45));
+    g.lineTo(x2 - L * Math.cos(t + .45), y2 - L * Math.sin(t + .45));
+    g.closePath(); g.fill(); g.lineWidth = 1;
+  }
+
+  function drawArrows(bars, left, right, BX, slot, Y, RY, s, rk) {
+    g.font = 'bold 12px Segoe UI'; g.textBaseline = 'alphabetic';
+    for (const a of (cal.arrows || [])) {
+      const last = bars.length ? bars[bars.length - 1].c : data && data.premarket && data.premarket.length ? data.premarket[data.premarket.length - 1].c : null;
+      const zone = zoneAt(a.p1, last); // by where the arrow is born: next to the zone's proximal
+      const x1 = a.x1 * s, y1 = RY(a.p1), x2 = a.x2 * s, y2 = RY(a.p2); // at their prices on the session's scale: they follow their zone's extended line
+      const color = arrowColor(a.p1, a.p2);
+      arrowShape(x1, y1, x2, y2, color, 2);
+      const sig = signalOf(a, zone, bars);
+      if (sig) { // the program's arrow at the signal candle: down above it at a SZ, up below it at a DZ
+        const x = BX(sig.i), sz = zone.kind === 'SZ';
+        const tip = sz ? RY(sig.bar.h) - 4 : RY(sig.bar.l) + 4, tail = sz ? tip - 34 : tip + 34;
+        arrowShape(x, tail, x, tip, '#00e5ff', 2);
+        const t = 9 * 60 + 30 + sig.i * 15, label = `${zone.kind} ${sig.through ? 'atravesó' : 'interior'} ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+        g.fillStyle = '#00e5ff'; g.textAlign = 'center';
+        g.fillText(label, x, sz ? tail - 4 : tail + 14);
+        g.textAlign = 'left';
+      }
+    }
+    if (arrowing && arrowing.x != null && hoverPt) // while drawing, already in the colour of its direction
+      arrowShape(arrowing.x * s, Y(arrowing.p), hoverPt.x, hoverPt.y, arrowColor(arrowing.p, layout.top - hoverPt.y / layout.k), 2);
+  }
+
+  // the user's arrow by its direction (start and tip prices): pointing down red, up green
+  const arrowColor = (from, to) => to < from ? '#ef5350' : to > from ? '#26a69a' : '#ffeb3b';
+
+  // the zone lines on the session's side, at their prices on its scale (RY); the label keeps its place above the line
+  function drawZones(left, right, s, RY) {
+    // top to bottom; a label that would land on the one above goes under its own line instead (or lower still)
+    const items = ensureZones().map(z => { const hh = z.manual ? 2 : Math.max(1, z.h * s); return { z, hh, y: RY(zp(z)) - hh / 2 }; }).sort((a, b) => a.y - b.y);
+    let prevBottom = -Infinity;
+    for (const { z, hh, y } of items) {
+      g.fillStyle = z.color; g.fillRect(left, y, right - left, hh);
+      if (selZone && selZone.keys.has(zkey(z))) { // selected: outlined in white (Delete removes it and its pair)
+        g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([4, 3]);
+        g.strokeRect(left, Math.round(y) - 2.5, right - left, hh + 5); g.setLineDash([]);
+      }
+      const t = z.label, lh = t ? t.canvas.height * s : 12;
+      let top = t ? y + (t.y - z.y) * s : y - 3 - lh;
+      if (top < prevBottom + 1) top = Math.max(y + hh + 2, prevBottom + 1);
+      prevBottom = top + lh;
+      if (t) g.drawImage(t.canvas, right - 4 - t.canvas.width * s, top, t.canvas.width * s, lh);
+      else { // the screenshot has no text there (or a hand-added line): its price, in the line's colour
+        g.fillStyle = z.color; g.font = 'bold 12px Segoe UI'; g.textAlign = 'right'; g.textBaseline = 'top';
+        g.fillText('$' + zp(z).toFixed(2), right - 4, top);
+        g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+      }
+    }
+  }
+
+  // The screenshot's candle pitch (image pixels per 15 minutes): ThinkOrSwim shades each regular session darker, 26 candles wide, so the
+  // width of a whole dark band between two gray ones / 26. Null when no whole band is seen.
+  // B, found: the last step from a gray band to a dark one (today's session) before the price axis (darker still), on rows free of
+  // candles; at least two rows agreeing, in the right part of the image. Null = not found (the image shows no band of today yet).
+  function autoB() {
+    const w = img.width, votes = [];
+    for (const f of [.3, .45, .6, .75, .85, .92]) {
+      const y = Math.round(img.height * f);
+      let state = null, start = null, found = null;
+      for (let x = 0; x <= w; x++) {
+        let cls = 'end';
+        if (x < w) {
+          const i = (y * w + x) * 4, r = pixels[i], gr = pixels[i + 1], b = pixels[i + 2];
+          if (Math.max(r, gr, b) - Math.min(r, gr, b) > 20) continue; // a candle or a line
+          cls = r < 15 ? 'axis' : r < 40 ? 'dark' : r < 85 ? 'gray' : null;
+          if (!cls) continue;
+        }
+        if (cls === state) continue;
+        if (state === 'dark' && start != null && x - start >= 8) found = start;
+        start = state === 'gray' && cls === 'dark' ? x : null;
+        state = cls;
+      }
+      if (found != null && found > w * .4) votes.push(found);
+    }
+    const best = votes.map(v => [v, votes.filter(o => Math.abs(o - v) <= 1).length]).sort((a, b) => b[1] - a[1])[0];
+    return best && best[1] >= 2 ? best[0] : null;
+  }
+
+  let noteText = '', noteTimer = null;
+  function note(text) { noteText = text; clearTimeout(noteTimer); noteTimer = setTimeout(() => { noteText = ''; showHint(); }, 10000); }
+
+  let pitchCache;
+  function tosPitch() {
+    if (pitchCache !== undefined) return pitchCache;
+    const w = img.width, widths = [];
+    for (const f of [.45, .6, .75, .85]) {
+      const y = Math.round(img.height * f);
+      let state = null, start = 0;
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4, r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 20) continue; // a candle or a line: the background goes on behind it
+        const cls = r < 40 ? 'dark' : r < 85 ? 'gray' : null;
+        if (!cls || cls === state) continue;
+        if (state === 'dark' && cls === 'gray' && start > 0 && x - start >= 15) widths.push(x - start);
+        if (cls === 'dark') start = state === 'gray' ? x : 0; // a band counts only from gray to gray
+        state = cls;
+      }
+    }
+    widths.sort((a, b) => a - b);
+    return pitchCache = widths.length ? widths[widths.length >> 1] / 26 : null;
+  }
+
+  function candle(b, x, slot, Y, k) {
+    g.fillStyle = b.c >= b.o ? '#26a69a' : '#ef5350';
+    g.fillRect(x - .5, Y(b.h), 1, Math.max(1, (b.h - b.l) * k));
+    const w = bodyWidth(slot);
+    g.fillRect(x - w / 2, Y(Math.max(b.o, b.c)), w, Math.max(1, Math.abs(b.c - b.o) * k));
+  }
+
+  function vmark(x, text, height) {
+    g.strokeStyle = '#ffeb3b'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, height); g.stroke();
+    g.fillStyle = '#ffeb3b'; g.font = 'bold 14px Segoe UI'; g.textAlign = 'left'; g.fillText(text, x + 4, height - 8);
+  }
+
+  // the candle body panel 2's chart library (lightweight-charts) draws for a bar spacing
+  function bodyWidth(spacing) {
+    if (spacing >= 2.5 && spacing <= 4) return 3;
+    const k = 1 - .2 * Math.atan(Math.max(4, spacing) - 4) / (Math.PI / 2);
+    return Math.max(1, Math.min(Math.floor(spacing * k), Math.floor(spacing)));
+  }
+
+  function mark(y, text, width) {
+    g.strokeStyle = '#ffeb3b'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, y); g.lineTo(width, y); g.stroke();
+    g.fillStyle = '#ffeb3b'; g.font = 'bold 13px Segoe UI'; g.textAlign = 'left'; g.fillText(text, 6, y - 4);
+  }
+
+  function showHint() {
+    let text = '';
+    if (img && picking) text = picking.length === 0 ? 'Click en una línea de la imagen y escribe su precio (punto 1 de 2). Esc cancela.'
+      : 'Click en otra línea bien alejada y escribe su precio (punto 2 de 2).';
+    else if (img && !cal) text = 'Imagen sin calibrar: pulsa "Calibrar".';
+    else if (img && marking && onlyB) text = 'Click donde empieza la sesión de hoy, la franja oscura de las 9:30 (línea B). Esc cancela.';
+    else if (img && marking) text = marking.length === 0 ? 'Click donde empieza la franja del premarket (línea A). Esc cancela.'
+      : 'Click donde termina la franja gris y empieza la sesión (línea B).';
+    else if (img && arrowing) text = arrowing.x == null ? 'Flecha: click junto al proximal (la línea verde) de la zona. Esc cancela.' : 'Click donde termina la flecha.';
+    else if (img && plineArmed) text = 'P-Line: click en el precio. Esc cancela.';
+    else if (img && cal && cal.bx == null) text = 'Marca la franja del premarket con "Líneas A/B".';
+    if (!text && noteText) text = noteText;
+    msg.textContent = text; msg.style.display = text ? 'block' : 'none';
+  }
+
+  function cancel() { drawnFirst = null; selDrawn = null; plineArmed = false; selPLine = null; selZone = null; clearTimeout(arrowTimer); zoneAsk = null; arrowing = null; hoverPt = null; onlyB = false; picking = null; pending = null; marking = null; hoverX = null; ask.style.display = 'none'; }
+
+  plineBtn.onclick = () => { const arm = !plineArmed; drawnArmed = false; cancel(); plineArmed = arm; draw(); };
+  calibBtn.onclick = () => { if (picking) cancel(); else if (img) { cancel(); picking = []; } draw(); };
+  marksBtn.onclick = () => { if (marking) cancel(); else if (img && cal) { cancel(); marking = []; } draw(); };
+  const imageX = e => Math.max(0, Math.min(img.width, (e.clientX - view.x) / view.s));
+  c.onmouseleave = () => { if (hoverBar != null) { hoverBar = null; draw(); } };
+  c.onmousemove = e => {
+    c.style.cursor = rlay && !picking && !marking && !arrowing && e.clientX >= rlay.right && e.clientX < rlay.right + AXIS ? 'ns-resize' : '';
+    if (rlay && data && !picking && !marking) { // over a session candle (its width, from its low to its high): the time on the bottom bar
+      const y = e.clientY - c.getBoundingClientRect().top, i = Math.floor((e.clientX - rlay.x0) / rlay.slot);
+      const bar = e.clientX >= rlay.left && e.clientX < rlay.right ? data.candles.find(b => b.i === i) : null;
+      const over = bar && y >= (rlay.rTop - bar.h) * rlay.rk - 2 && y <= (rlay.rTop - bar.l) * rlay.rk + 2 ? i : null;
+      if (over !== hoverBar) { hoverBar = over; draw(); }
+    }
+    if (marking && view) { hoverX = imageX(e); draw(); }
+    else if (arrowing && arrowing.x != null) { hoverPt = { x: e.clientX, y: e.clientY - c.getBoundingClientRect().top }; draw(); }
+  };
+  // canvas point -> the stored form: x in image-pixel units (scale free), y as a price
+  const toArrowPt = e => ({ x: e.clientX / layout.s, p: layout.top - (e.clientY - c.getBoundingClientRect().top) / layout.k });
+  // Arrow mode stays on for several arrows and turns itself off 10 s after the button or the last click
+  let arrowTimer = null;
+  const armArrowTimer = () => { clearTimeout(arrowTimer); arrowTimer = setTimeout(() => { if (arrowing) { cancel(); draw(); } }, 10000); };
+  arrowBtn.onclick = () => { drawnArmed = false; drawnFirst = null; if (arrowing) cancel(); else { cancel(); arrowing = {}; relink(); armArrowTimer(); } draw(); shareArrowMode(!!arrowing); }; // arrows are drawn linked
+  // "Flecha" is shared by every ToS Imagen window of this PC: the program passes the order on (setArrowMode), and each click
+  // while drawing re-sends it so the 10 s run from the last click in any of them.
+  const shareArrowMode = on => chrome.webview.postMessage({ type: 'arrowmode', on });
+  function setArrowMode(on) {
+    if (!on) { if (!arrowing) return; cancel(); }
+    else {
+      if (picking || marking || !(cal && cal.bx != null)) return; // nowhere to draw in this window
+      drawnArmed = false;
+      if (!arrowing) { cancel(); arrowing = {}; relink(); }
+      armArrowTimer();
+    }
+    draw();
+  }
+
+  // ---- zoom and scroll of the session's side only ----
+  const inSession = e => rlay && !picking && !marking && !arrowing && e.clientX >= rlay.left && e.clientX < rlay.right + AXIS;
+  const canvasY = e => e.clientY - c.getBoundingClientRect().top;
+  function freeze() { // the current view becomes the free one
+    if (!rth.free) { rth.free = true; rth.top = rlay.rTop; rth.bottom = rlay.rTop - c.clientHeight / rlay.rk; }
+    rth.auto = false;
+  }
+  function relink() { rth = { free: false, auto: false, top: 0, bottom: 0, xz: 1, xo: 0 }; }
+  c.addEventListener('wheel', e => {
+    if (!inSession(e)) return;
+    e.preventDefault();
+    freeze();
+    const f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
+    if (e.shiftKey) { // candle width, around the cursor
+      const before = (e.clientX - rlay.left - rth.xo) / (rlay.slotBase * rth.xz);
+      rth.xz = Math.max(.2, Math.min(8, rth.xz / f));
+      rth.xo = e.clientX - rlay.left - before * rlay.slotBase * rth.xz;
+    } else { // price range, around the cursor's price
+      const pc = rlay.rTop - canvasY(e) / rlay.rk;
+      rth.top = pc + (rth.top - pc) * f; rth.bottom = pc - (pc - rth.bottom) * f;
+    }
+    draw();
+  }, { passive: false });
+  c.addEventListener('mousedown', e => {
+    if (e.button !== 0 || !inSession(e)) return;
+    drag = { x: e.clientX, y: e.clientY, top: null, bottom: null, xo: null, axis: e.clientX >= rlay.right }; dragged = false; // axis: on the price bar
+  });
+  addEventListener('mousemove', e => {
+    if (!drag) return;
+    if (!dragged && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
+    if (!dragged) { freeze(); drag.top = rth.top; drag.bottom = rth.bottom; drag.xo = rth.xo; dragged = true; }
+    if (drag.axis) { // the price bar: up widens the range on both sides, down narrows it on both (around its middle)
+      const mid = (drag.top + drag.bottom) / 2, half = (drag.top - drag.bottom) / 2 * Math.exp((drag.y - e.clientY) * .006);
+      rth.top = mid + half; rth.bottom = mid - half;
+    } else {
+      const dp = (e.clientY - drag.y) / rlay.rk;
+      rth.top = drag.top + dp; rth.bottom = drag.bottom + dp; rth.xo = drag.xo + (e.clientX - drag.x);
+    }
+    draw();
+  });
+  addEventListener('mouseup', () => { drag = null; });
+  c.addEventListener('dblclick', e => { if (inSession(e)) { relink(); draw(); } });
+  arrowsClearBtn.onclick = () => { cal = Object.assign({}, cal, { arrows: [] }); keep(); draw(); };
+  // right click on one of the user's arrows deletes it
+  c.oncontextmenu = e => {
+    e.preventDefault();
+    if (zonesEditable() && e.shiftKey) { startZoneAsk(e, false); return; }
+    if (!cal || !cal.arrows || !layout) return;
+    const px = e.clientX, py = e.clientY - c.getBoundingClientRect().top, Yp = p => rlay ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+    const dist = a => {
+      const x1 = a.x1 * layout.s, y1 = Yp(a.p1), x2 = a.x2 * layout.s, y2 = Yp(a.p2), dx = x2 - x1, dy = y2 - y1;
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(px - x1 - t * dx, py - y1 - t * dy);
+    };
+    const hit = cal.arrows.find(a => dist(a) < 7);
+    if (hit) { cal = Object.assign({}, cal, { arrows: cal.arrows.filter(a => a !== hit) }); keep(); draw(); }
+  };
+  const keep = () => { fitPending = true; chrome.webview.postMessage(Object.assign({ type: 'calib' }, cal)); };
+  fitBtn.onclick = () => { fitPending = true; draw(); };
+  pointsBtn.onclick = () => { clearTimeout(pointsTimer); showPoints = !showPoints; draw(); };
+  zonesBtn.onclick = () => { showZones = !showZones; draw(); };
+  clearBtn.onclick = () => { cal = null; cancel(); chrome.webview.postMessage({ type: 'clear' }); draw(); };
+
+  // ---- the user's corrections to the zone lines ----
+  const zonesEditable = () => cal && cal.bx != null && layout && !picking && !marking && !arrowing;
+  const priceAtPoint = e => rlay && e.clientX >= rlay.left ? rlay.rTop - canvasY(e) / rlay.rk : layout.top - canvasY(e) / layout.k;
+  function startZoneAsk(e, red) { // the exact price, proposed from where the click fell
+    zoneAsk = { red }; showZones = true;
+    ask.style.left = Math.min(e.clientX + 12, innerWidth - 190) + 'px';
+    ask.style.top = Math.min(e.clientY + 12, innerHeight - 50) + 'px';
+    ask.style.display = 'block'; priceBox.value = priceAtPoint(e).toFixed(2); priceBox.style.borderColor = red ? '#ef5350' : '#26a69a';
+    draw(); priceBox.focus(); priceBox.select();
+  }
+  function deleteZoneAt(e) { // the line within 5 px of the click, on whichever side it fell
+    const y = canvasY(e), session = rlay && e.clientX >= rlay.left;
+    const at = p => session ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+    let hit = null;
+    for (const z of ensureZones()) { const d = Math.abs(at(zp(z)) - y); if (d < 5 && (!hit || d < hit.d)) hit = { z, d }; }
+    if (!hit) return;
+    const z = hit.z;
+    cal = z.manual ? Object.assign({}, cal, { zonesAdd: cal.zonesAdd.filter(m => m.p !== z.p || m.red !== (z.hue === 0)) })
+                   : Object.assign({}, cal, { zonesDel: (cal.zonesDel || []).concat([zp(z)]) });
+    keep(); draw();
+  }
+  // Selecting a zone line of the session side (click on it) marks it and its pair (a proximal and its distal); the Delete key removes both
+  // from the session side only (the screenshot keeps its own lines).
+  let selZone = null;       // {keys: Set of 'hue|price'}
+  const zkey = z => z.hue + '|' + zp(z).toFixed(3);
+  function lastPrice() {
+    const bars = data ? data.candles : [], pre = data && data.premarket ? data.premarket : [];
+    return bars.length ? bars[bars.length - 1].c : pre.length ? pre[pre.length - 1].c : null;
+  }
+  function pairOf(z) { // the green line's distal is the red the arrow rule gives it; for a red one, the green whose distal it is
+    const list = ensureZones(), last = lastPrice();
+    const distalOf = g => { const zn = zoneAt(zp(g), last); return zn && !zn.error ? zn.distal : null; };
+    const mate = z.hue === 1
+      ? (d => d == null ? null : list.find(o => o.hue === 0 && Math.abs(zp(o) - d) < 1e-6))(distalOf(z))
+      : list.find(o => o.hue === 1 && distalOf(o) != null && Math.abs(distalOf(o) - zp(z)) < 1e-6);
+    return mate ? [z, mate] : [z];
+  }
+  function selectZoneAt(e) { // true when a line was hit
+    const y = canvasY(e);
+    let hit = null;
+    for (const z of ensureZones()) { const d = Math.abs((rlay.rTop - zp(z)) * rlay.rk - y); if (d < 5 && (!hit || d < hit.d)) hit = { z, d }; }
+    selZone = hit ? { keys: new Set(pairOf(hit.z).map(zkey)) } : null;
+    draw();
+    return !!hit;
+  }
+  function deleteSelectedZone() {
+    const del = [], add = (cal.zonesAdd || []).slice();
+    for (const z of ensureZones()) {
+      if (!selZone.keys.has(zkey(z))) continue;
+      if (z.manual) { const i = add.findIndex(m => m.p === z.p && m.red === (z.hue === 0)); if (i >= 0) add.splice(i, 1); }
+      else del.push(zp(z));
+    }
+    selZone = null;
+    cal = Object.assign({}, cal, { zonesAdd: add, zonesDel: (cal.zonesDel || []).concat(del) });
+    keep(); draw();
+  }
+  addEventListener('keydown', e => { if (e.key === 'Delete' && selZone && cal && !picking && !marking && document.activeElement !== priceBox) deleteSelectedZone(); });
+  addEventListener('keydown', e => {
+    if (e.key !== 'Delete' || selPLine == null || document.activeElement === priceBox) return;
+    chrome.webview.postMessage({ type: 'pline_delete', price: selPLine });
+    selPLine = null; draw();
+  });
+  addEventListener('keydown', e => {
+    if (e.key !== 'Delete' || !selDrawn || document.activeElement === priceBox) return;
+    drawn = drawn.filter(z => z !== selDrawn); selDrawn = null; saveDrawn(); draw();
+  });
+  zonesResetBtn.onclick =() => { cal = Object.assign({}, cal, { zonesAdd: [], zonesDel: [] }); keep(); draw(); };
+
+  c.onclick = e => {
+    if (dragged) { dragged = false; return; } // the end of a drag, not a click
+    if (plineArmed && layout) { // one line per press of the button, like panel 2
+      const price = Math.round(priceAtPoint(e) * 100) / 100, ref = lastPrice();
+      plineArmed = false;
+      chrome.webview.postMessage({ type: 'pline_add', price, direction: ref != null && price < ref ? 'below' : 'above' });
+      draw(); return;
+    }
+    if (zonesEditable() && rlay && !e.ctrlKey && !e.shiftKey && !arrowing) {
+      if (drawnArmed) { drawnClick(e); return; }
+      selDrawn = drawnAt(e); // a click on a drawn zone selects it (Delete removes it)
+      if (selDrawn) { selZone = null; selPLine = null; draw(); return; }
+    }
+    if (zonesEditable() && rlay && !e.ctrlKey && !e.shiftKey) { // a click on a P-Line selects it (Delete removes it)
+      const y = canvasY(e), at = p => e.clientX >= rlay.left ? (rlay.rTop - p) * rlay.rk : (layout.top - p) * layout.k;
+      const hit = plines.find(l => Math.abs(at(l.price) - y) < 5);
+      selPLine = hit ? hit.price : null;
+      if (hit) { selZone = null; draw(); return; }
+      draw();
+    }
+    if (zonesEditable() && showZones && e.ctrlKey) { deleteZoneAt(e); return; }
+    if (zonesEditable() && e.shiftKey) { startZoneAsk(e, true); return; }
+    if (zonesEditable() && showZones && rlay && e.clientX >= rlay.left && e.clientX < rlay.right) selectZoneAt(e); // a click on a line selects its zone; elsewhere it deselects
+    if (arrowing && layout) {
+      const pt = toArrowPt(e);
+      if (arrowing.x == null) { arrowing = pt; armArrowTimer(); draw(); shareArrowMode(true); return; }
+      const bars = data ? data.candles : [];
+      const arrow = { x1: arrowing.x, p1: arrowing.p, x2: pt.x, p2: pt.p, day: data ? data.day : '', fromI: bars.length ? bars[bars.length - 1].i : 0 };
+      cal = Object.assign({}, cal, { arrows: (cal.arrows || []).concat([arrow]) });
+      arrowing = {}; hoverPt = null; armArrowTimer(); keep(); draw(); shareArrowMode(true); return; // ready for the next one
+    }
+    if (marking && view) {
+      const mx = imageX(e);
+      if (onlyB) { cal = Object.assign({}, cal, { bx: mx }); cancel(); keep(); draw(); return; }
+      if (marking.length && mx <= marking[0] + 5) return; // B goes to the right of A
+      marking.push(mx);
+      if (marking.length === 2) { cal = Object.assign({}, cal, { ax: marking[0], bx: marking[1] }); cancel(); keep(); }
+      draw(); return;
+    }
+    if (!picking || !view || pending) return;
+    const x = (e.clientX - view.x) / view.s, y = (e.clientY - c.getBoundingClientRect().top - view.y) / view.s;
+    if (x < 0 || y < 0 || x > img.width || y > img.height) return;
+    pending = { y: snap(x, y) };
+    ask.style.left = Math.min(e.clientX + 12, innerWidth - 190) + 'px';
+    ask.style.top = Math.min(e.clientY + 12, innerHeight - 50) + 'px';
+    ask.style.display = 'block'; priceBox.value = ''; priceBox.style.borderColor = '#434651';
+    draw(); priceBox.focus();
+  };
+
+  function accept() {
+    if (zoneAsk) {
+      const p = parseFloat(priceBox.value.replace('$', '').replace(',', '.'));
+      if (!(p > 0)) { priceBox.style.borderColor = '#ef5350'; priceBox.focus(); return; }
+      cal = Object.assign({}, cal, { zonesAdd: (cal.zonesAdd || []).concat([{ p, red: zoneAsk.red }]) });
+      zoneAsk = null; ask.style.display = 'none'; keep(); draw(); return;
+    }
+    if (!pending) return;
+    const price = parseFloat(priceBox.value.replace('$', '').replace(',', '.'));
+    const first = picking[0];
+    // the second point: another row, another price, and the higher one above
+    const bad = !(price > 0) || (first && (Math.abs(pending.y - first.y) < 20 || (price - first.price) * (pending.y - first.y) >= 0));
+    if (bad) { priceBox.style.borderColor = '#ef5350'; priceBox.focus(); return; }
+    picking.push({ y: pending.y, price });
+    pending = null; ask.style.display = 'none';
+    if (picking.length === 2) {
+      cal = { y1: picking[0].y, p1: picking[0].price, y2: picking[1].y, p2: picking[1].price,
+              ax: cal ? cal.ax : null, bx: cal ? cal.bx : null, arrows: cal ? cal.arrows : null,
+              zonesAdd: cal ? cal.zonesAdd : null, zonesDel: cal ? cal.zonesDel : null }; // recalibrating the prices keeps the vertical marks
+      picking = null;
+      keep();
+      flashPoints();
+      if (cal.bx == null) { // B: found in the image when it can be, else asked for (A is optional: "Líneas A/B")
+        const b = autoB();
+        if (b != null) { cal = Object.assign({}, cal, { bx: b }); keep(); note('Línea B puesta sola (inicio de la franja oscura de hoy). Si no está bien, corrígela con "Líneas A/B".'); }
+        else { marking = []; onlyB = true; }
+      }
+    }
+    draw();
+  }
+  document.getElementById('ok').onclick = accept;
+  priceBox.onkeydown = e => { if (e.key === 'Enter') accept(); };
+  addEventListener('keydown', e => { if (e.key === 'Escape') { const was = !!arrowing; cancel(); draw(); if (was) shareArrowMode(false); } });
+  addEventListener('resize', () => { ask.style.display = 'none'; pending = null; draw(); });
+  draw();
+</script>
+</body>
+</html>

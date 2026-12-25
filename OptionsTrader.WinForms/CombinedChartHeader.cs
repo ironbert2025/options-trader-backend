@@ -7,6 +7,8 @@ namespace OptionsTrader.WinForms;
 internal static class CombinedChartHeader
 {
     public const int BaseHeight = 22;                          // same as the real header row
+    // A trend word whose text starts with this mark is drawn struck out (white line) — see ChartPanel.TrendHeaderSegments.
+    public const string StrikeMark = "\u0001";
     private static readonly Color Background = Color.FromArgb(19, 23, 34);
     private static readonly Color DashColor  = Color.Silver;
 
@@ -45,11 +47,20 @@ internal static class CombinedChartHeader
         if (trend != null)
         {
             var cursor = x + 6f * scale;
-            foreach (var (text, color) in trend)
+            foreach (var (rawText, color) in trend)
             {
+                var struck = rawText.StartsWith(StrikeMark, StringComparison.Ordinal);
+                var text = struck ? rawText[StrikeMark.Length..] : rawText;
                 using var brush = new SolidBrush(color);
                 g.DrawString(text, bold, brush, cursor, textTop, flags);
-                cursor += g.MeasureString(text, bold, int.MaxValue, flags).Width;
+                var wordWidth = g.MeasureString(text, bold, int.MaxValue, flags).Width;
+                if (struck) // the "tachada" word: a white line through it, like the live header
+                {
+                    using var pen = new Pen(Color.White, Math.Max(1.5f, 1.5f * scale));
+                    var y = textTop + bold.Height / 2f + 1f;
+                    g.DrawLine(pen, cursor, y, cursor + wordWidth, y);
+                }
+                cursor += wordWidth;
             }
         }
     }

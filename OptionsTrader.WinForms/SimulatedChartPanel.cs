@@ -37,18 +37,35 @@ public class SimulatedChartPanel : Panel
         _mode = mode;
         _header = new Label
         {
-            Dock      = DockStyle.Top,
-            Height    = 22,
+            Dock      = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.White,
             BackColor = Color.FromArgb(19, 23, 34),
             Text      = title
         };
 
+        // "Largo - Corto" trend words (Alcista - Alcista, ...) at the left of the title, same as the Charts tab panel
+        // (ChartPanel._trendHost). Hidden until the page reports the first trend_state.
+        _trendHost = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Left, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight,
+            BackColor = Color.FromArgb(19, 23, 34), Margin = Padding.Empty, Padding = new Padding(6, 0, 0, 0), Visible = false
+        };
+        _trendLongLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        var trendDashLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.Silver, BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0), Text = " - " };
+        _trendShortLabel = new Label { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font, FontStyle.Bold), BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 0) };
+        _trendHost.Controls.Add(_trendLongLabel);
+        _trendHost.Controls.Add(trendDashLabel);
+        _trendHost.Controls.Add(_trendShortLabel);
+
+        var headerRow = new Panel { Dock = DockStyle.Top, Height = 22, BackColor = Color.FromArgb(19, 23, 34) };
+        headerRow.Controls.Add(_header);
+        headerRow.Controls.Add(_trendHost);
+
         _webView = new WebView2 { Dock = DockStyle.Fill };
 
         Controls.Add(_webView);
-        Controls.Add(_header);
+        Controls.Add(headerRow);
 
         HandleCreated += async (s, e) => await InitializeAsync();
     }
@@ -91,6 +108,7 @@ public class SimulatedChartPanel : Panel
             else if (_mode == ChartPanelMode.Fifteen_RTH)
             {
                 await _webView.CoreWebView2.ExecuteScriptAsync("configureBollinger(20, 2);");
+                await _webView.CoreWebView2.ExecuteScriptAsync("setHideAxisHours(true);"); // panel 2: only the date at 9:30 on the time axis (hover still shows the hour)
 
                 // White markers over the current upper/lower Bollinger band values, bounded to the
                 // forming candle's width — also enabled on the live chart's own 15m RTH panel.
@@ -141,6 +159,7 @@ public class SimulatedChartPanel : Panel
         if (_webView.CoreWebView2 == null) return;
         await _webView.CoreWebView2.ExecuteScriptAsync("resetViewForNewDay();");
         _visibleDaysSet = false;
+        PLines.Clear();
     }
 
     // Replaces the whole visible candle series with the given list — used instead of the live
@@ -291,11 +310,12 @@ public class SimulatedChartPanel : Panel
         _ = _webView.CoreWebView2.ExecuteScriptAsync("clearOpenRevisit();");
     }
 
-    public async Task MarkStrikeAsync(decimal strike)
+    // dashed: the half-length dashed line of a strike simulated along with the clicked one.
+    public async Task MarkStrikeAsync(decimal strike, bool dashed = false, string? color = null)
     {
         if (_webView.CoreWebView2 == null) return;
         var priceStr = strike.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr});");
+        await _webView.CoreWebView2.ExecuteScriptAsync($"markStrike({priceStr}, null, {(dashed ? "true" : "false")}, {(color == null ? "null" : $"'{color}'")});");
     }
 
     // White line at the underlying spot price the moment a demo trade was opened — panel 3 only,
@@ -316,8 +336,42 @@ public class SimulatedChartPanel : Panel
         var eventSeconds = eventTimeUtc.HasValue ? ToFakeUtcEpochSeconds(eventTimeUtc.Value) : (long?)null;
         var eventArg = eventSeconds.HasValue ? eventSeconds.Value.ToString() : "null";
         await _webView.CoreWebView2.ExecuteScriptAsync($"markEntrySpot({priceStr}, undefined, {JsonSerializer.Serialize(color)}, {isCloseStr}, {isCallStr}, {JsonSerializer.Serialize(pairId)}, {strikeArg}, {eventArg});");
+        if (eventSeconds.HasValue) KeepSpotMark(new TradeSpotMark(price, eventSeconds.Value, color, isClose, isCall, pairId));
         if (eventSeconds.HasValue) OnEntrySpotMarked?.Invoke(price, eventSeconds.Value, isClose);
     }
+
+
+    // The Stk lines this panel is drawing right now (price, anchor chart-seconds, solid / dashed, colour), read from the page itself so the
+    // ToS Imagen window shows exactly what is on screen here (deletes, Reset Stk and practice removals included).
+    // At a trade's close: its entry Ask and PnL% written over the line of its strike.
+    public async Task SetStrikeResultAsync(decimal strike, decimal ask, decimal? pct)
+    {
+        if (_webView.CoreWebView2 == null || pct == null) return;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        await _webView.CoreWebView2.ExecuteScriptAsync($"setStrikeResult({strike.ToString(inv)}, {ask.ToString(inv)}, {pct.Value.ToString(inv)});");
+    }
+
+    internal async Task<IReadOnlyList<StrikeLineMark>> GetStrikeLinesAsync()
+    {
+        try
+        {
+            if (_webView.CoreWebView2 == null) return Array.Empty<StrikeLineMark>();
+            var json = await _webView.CoreWebView2.ExecuteScriptAsync("JSON.stringify(strikeLinesPrimitive._lines.map(l => ({ time: l.time, price: l.price, label: l.label, dashed: !!l.dashed, color: l.color || null, reinforced: !!l.reinforced, result: l.result || null })))");
+            var raw = JsonSerializer.Deserialize<string>(json);
+            return raw == null ? Array.Empty<StrikeLineMark>() : JsonSerializer.Deserialize<List<StrikeLineMark>>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+        }
+        catch { return Array.Empty<StrikeLineMark>(); }
+    }
+
+    // the trade rayitas marked on this chart (for the ToS Imagen window); dropped with their trade
+    private readonly List<TradeSpotMark> _tradeSpotMarks = new();
+    internal IReadOnlyList<TradeSpotMark> TradeSpotMarks => _tradeSpotMarks.ToList();
+    private void KeepSpotMark(TradeSpotMark mark)
+    {
+        if (!_tradeSpotMarks.Any(m => m.Price == mark.Price && m.IsClose == mark.IsClose && Math.Abs(m.ChartSeconds - mark.ChartSeconds) < 900))
+            _tradeSpotMarks.Add(mark);
+    }
+
 
     // Fired when a trade open/close rayita is marked (price, chart seconds, isClose) — see the candle-detail window.
     public event Action<decimal, long, bool>? OnEntrySpotMarked;
@@ -394,6 +448,57 @@ public class SimulatedChartPanel : Panel
     {
         if (_webView.CoreWebView2 == null) return;
         await _webView.CoreWebView2.ExecuteScriptAsync($"removePisoTechoRefLine({period});");
+    }
+
+    // ---- "Saliendo de Bollinger con Volatilidad" on the 15m RTH panel, like the live Charts tab. The replayed day's ticks are fed
+    // up to the simulation clock: a jump forward goes through everything in between, a jump back starts over. Nothing is saved.
+    private IReadOnlyList<CandleData>? _bbVolTicks;
+    private DateOnly _bbVolDay;
+    private int _bbVolNext;            // the first tick not fed yet
+    private DateTime _bbVolUpTo;
+    private bool? _bbVolShown;
+
+    public async Task FeedBbVolAsync(IReadOnlyList<CandleData> ticks, DateOnly day, DateTime uptoUtc)
+    {
+        if (_mode != ChartPanelMode.Fifteen_RTH) return;
+        if (_readyTcs != null) await _readyTcs.Task;
+        if (_webView.CoreWebView2 == null) return;
+
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var script = new System.Text.StringBuilder();
+        var visible = BbVolSettingsStore.Visible;
+        if (!ReferenceEquals(ticks, _bbVolTicks) || day != _bbVolDay || uptoUtc < _bbVolUpTo)
+        {
+            var before = ticks.Where(t => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(t.Time, EasternZone)) < day).ToList();
+            var prior = CandleAggregation.AggregateToInterval(CandleAggregation.FilterSession(before, rthOnly: true), 15, rthOnly: true);
+            _bbVolNext = before.Count;
+            _bbVolTicks = ticks;
+            _bbVolDay = day;
+            _bbVolShown = visible;
+            script.Append($"enableBbVol({(visible ? "true" : "false")}); bbVolSimReset({ToChartJson(prior)});");
+        }
+        else if (_bbVolShown != visible)
+        {
+            _bbVolShown = visible;
+            script.Append($"setBbVolVisible({(visible ? "true" : "false")});");
+        }
+        _bbVolUpTo = uptoUtc;
+
+        var feed = new System.Text.StringBuilder();
+        for (; _bbVolNext < ticks.Count && ticks[_bbVolNext].Time <= uptoUtc; _bbVolNext++)
+        {
+            var t = ticks[_bbVolNext];
+            var eastern = TimeZoneInfo.ConvertTimeFromUtc(t.Time, EasternZone);
+            var minutes = (eastern.TimeOfDay - new TimeSpan(9, 30, 0)).TotalMinutes;
+            if (minutes < 0 || minutes >= 390) continue; // regular session only, like the panel
+            var bucket = ToFakeUtcEpochSeconds(CandleAggregation.FifteenMinRthBucketStartUtc(t.Time));
+            var ts = new DateTimeOffset(DateTime.SpecifyKind(t.Time, DateTimeKind.Utc)).ToUnixTimeSeconds();
+            // a 1-minute candle (days without ticks) gives its four prices; a tick gives one
+            foreach (var price in t.High == t.Low ? new[] { t.Close } : new[] { t.Open, t.High, t.Low, t.Close })
+                feed.Append(string.Create(inv, $"[{bucket},{price},{ts}],"));
+        }
+        if (feed.Length > 0) script.Append($"bbVolSimFeed([{feed}]);");
+        if (script.Length > 0) await _webView.CoreWebView2.ExecuteScriptAsync(script.ToString());
     }
 
     private async Task RunScriptAsync(string jsFunction, List<CandleData> candles)
@@ -896,6 +1001,40 @@ public class SimulatedChartPanel : Panel
         return _tLineArmed;
     }
 
+    // ---- P-Line ("price alert" line), ported from the live ChartPanel: single-click dashed horizontal line, single-shot (the tool disarms itself after one
+    // placement). Each placed line is armed against the simulated spot: it fires OnPLineCrossedEvent once when the price reaches it from the side it was
+    // placed on; the drawn line itself stays. Session-only.
+    public async Task<bool> TogglePLineModeAsync()
+    {
+        if (_webView.CoreWebView2 == null) return false;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("togglePLine();");
+        return result == "true";
+    }
+
+    public event Action? OnPLinePlacedEvent;
+    public event Action<decimal, string>? OnPLineCrossedEvent;
+    internal PLineSet PLines
+    {
+        get
+        {
+            if (_pLineSet != null) return _pLineSet;
+            _pLineSet = new PLineSet();
+            _pLineSet.Changed += async () =>
+            {
+                try { if (_webView.CoreWebView2 != null) await _webView.CoreWebView2.ExecuteScriptAsync($"syncPLines({_pLineSet.Json()});"); }
+                catch { /* the panel is closing */ }
+            };
+            return _pLineSet;
+        }
+    }
+    private PLineSet? _pLineSet;
+
+    // The P-Lines still waiting to be reached (a crossed one leaves this list, its drawing stays) — read by the practice projection table.
+    public List<decimal> PendingPLinePrices() => PLines.PendingPrices();
+
+    // Called by the Simulator with the spot at the chart clock after every render.
+    public void EvaluatePLineCross(decimal price) => PLines.Cross(price, (line, direction) => OnPLineCrossedEvent?.Invoke(line, direction));
+
     public async Task ClearTLineAsync()
     {
         if (_webView.CoreWebView2 == null) return;
@@ -939,6 +1078,14 @@ public class SimulatedChartPanel : Panel
     // SMA20/40 + SMA100/200 trend ("up"/"down"/null each) — see ChartPanel.OnTrendStateChanged.
     public event Action<string?, string?>? OnTrendStateChanged;
 
+    // CSS px per candle at this chart's current zoom (the ToS Imagen window draws its candles with the same width); null while the page is not up.
+    internal async Task<double?> GetBarSpacingAsync()
+    {
+        if (_webView.CoreWebView2 == null) return null;
+        var result = await _webView.CoreWebView2.ExecuteScriptAsync("chart.timeScale().options().barSpacing");
+        return double.TryParse(result, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+    }
+
     // The "1 Min Chart" button: same as a double click on the newest candle shown — the one forming at the
     // replay clock — through the same OnCandleDetailRequested path.
     public async Task RequestLastCandleDetailAsync()
@@ -948,14 +1095,21 @@ public class SimulatedChartPanel : Panel
     }
 
     // Double click on a candle of the 15m RTH chart -> the 15-minute bucket's start (UTC); see SimulatorForm.OpenCandleDetail.
+    // The "Ask/Bid" button (same as ChartPanel's).
+    public event Action<DateTime, bool>? OnAskBidCandlePicked;
+    public async Task<bool> SetAskBidPickAsync(bool on) =>
+        _webView.CoreWebView2 != null && await _webView.CoreWebView2.ExecuteScriptAsync($"setAskBidPick({(on ? "true" : "false")});") == "true";
+
     public event Action<DateTime, double?, double?, double?, string?>? OnCandleDetailRequested;
 
     // The user deleted the "open revisit" line (click + Delete) — the Simulator re-arms the opposite direction.
     public event Action? OnOpenRevisitDeleted;
 
     // Last trend state seen from the page + the header title, for the combined images' header strip
-    // (CombinedChartHeader) — this panel's own header shows only the title, the trend words reach the log.
+    // (CombinedChartHeader); the trend words also show in this panel's own header (_trendHost) and, when both trends agree, the reminder lines go to the log.
     private string? _trendShortDir, _trendLongDir;
+    private readonly FlowLayoutPanel _trendHost;
+    private readonly Label _trendLongLabel, _trendShortLabel;
     internal string HeaderTitle => _header.Text;
     internal IReadOnlyList<(string Text, Color Color)>? TrendHeaderSegments() =>
         CombinedChartHeader.TrendSegments(_trendShortDir, _trendLongDir);
@@ -1158,6 +1312,7 @@ public class SimulatedChartPanel : Panel
             {
                 string? tmPair = root.TryGetProperty("pairId", out var tmp) && tmp.ValueKind == JsonValueKind.String ? tmp.GetString() : null;
                 decimal? tmStrike = root.TryGetProperty("strike", out var tms) && tms.ValueKind == JsonValueKind.Number ? tms.GetDecimal() : null;
+                if (tmPair != null) _tradeSpotMarks.RemoveAll(m => m.PairId == tmPair);
                 OnTradeMarksDeletedEvent?.Invoke(tmPair, tmStrike);
                 return;
             }
@@ -1171,6 +1326,13 @@ public class SimulatedChartPanel : Panel
             if (type == "open_revisit_deleted")
             {
                 OnOpenRevisitDeleted?.Invoke();
+                return;
+            }
+
+            if (type == "askbid_candle")
+            {
+                if (root.TryGetProperty("time", out var abTime) && abTime.TryGetInt64(out var abSeconds) && root.TryGetProperty("up", out var abUp))
+                    OnAskBidCandlePicked?.Invoke(CandleAggregation.FifteenMinRthBucketStartUtc(ChartPanel.UtcFromFakeEpochSeconds(abSeconds)), abUp.GetBoolean());
                 return;
             }
 
@@ -1189,6 +1351,14 @@ public class SimulatedChartPanel : Panel
                 var longDir = root.TryGetProperty("longDir", out var ld) && ld.ValueKind == JsonValueKind.String ? ld.GetString() : null;
                 _trendShortDir = shortDir;
                 _trendLongDir = longDir;
+                var trendSegs = ChartPanel.TrendLogSegments(shortDir, longDir);
+                if (trendSegs == null) _trendHost.Visible = false;
+                else
+                {
+                    _trendLongLabel.Text = trendSegs[0].Text; _trendLongLabel.ForeColor = trendSegs[0].Color ?? Color.White;
+                    _trendShortLabel.Text = trendSegs[2].Text; _trendShortLabel.ForeColor = trendSegs[2].Color ?? Color.White;
+                    _trendHost.Visible = true;
+                }
                 OnTrendStateChanged?.Invoke(shortDir, longDir);
                 return;
             }
@@ -1196,6 +1366,23 @@ public class SimulatedChartPanel : Panel
             if (type == "diagonal_arrow_deleted")
             {
                 HandleDiagonalArrowDeleted(root.GetProperty("red").GetBoolean());
+                return;
+            }
+
+            if (type == "pline_add")
+            {
+                PLines.Add(root.GetProperty("price").GetDecimal(), root.GetProperty("direction").GetString() ?? "above");
+                return;
+            }
+            if (type == "pline_delete")
+            {
+                var deleted = root.GetProperty("price").GetDecimal();
+                PLines.Remove(deleted);
+                return;
+            }
+            if (type == "pline_placed")
+            {
+                OnPLinePlacedEvent?.Invoke(); // the single-shot tool disarmed itself: the button's color resets
                 return;
             }
 

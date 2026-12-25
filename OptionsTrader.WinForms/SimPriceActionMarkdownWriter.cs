@@ -35,7 +35,7 @@ internal static class SimPriceActionMarkdownWriter
         var started = DateTime.Now;
         var runDateStr = started.ToString("yyyy_MM_dd");
         var expPart = exp.HasValue ? $"_exp{exp.Value:yyyyMMdd}" : string.Empty;
-        var fileName = $"{runDateStr}_{Environment.MachineName}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_RTH_PriceAction.md";
+        var fileName = $"{runDateStr}_{NoteNames.PcFor(symbol)}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_RTH_PriceAction.md";
         return new SimPriceActionRun
         {
             Symbol = symbol,
@@ -60,7 +60,7 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = dataDate,
             Started = started,
-            MdPath = Path.Combine(VaultFolder, runDateStr, $"{runDateStr}_{Environment.MachineName}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_BBSetup.md"),
+            MdPath = Path.Combine(VaultFolder, runDateStr, $"{runDateStr}_{NoteNames.PcFor(symbol)}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{expPart}_BBSetup.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\Simulator\BbSetup", symbol, dataDate.ToString("yyyyMMdd"), started.ToString("yyyyMMdd_HHmmss")),
             HeaderLine = $"# {symbol} — Señales PUT/CALL (Bollinger 15m RTH, simulación) — datos {dataDate:yyyy-MM-dd}{(exp.HasValue ? $" · exp {exp.Value:yyyy-MM-dd}" : string.Empty)}"
         };
@@ -84,11 +84,112 @@ internal static class SimPriceActionMarkdownWriter
             Symbol = symbol,
             DataDate = day,
             Started = started,
-            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{Environment.MachineName}_{symbol}_RTH_PriceAction.md"),
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_RTH_PriceAction.md"),
             ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "PriceAction", day.ToString("yyyyMMdd")),
             HeaderLine = $"# {symbol} — Price Action RTH — {day:yyyy-MM-dd}",
             ReloadLabel = "Reinicio"
         };
+    }
+
+    // Live Charts tab, 1-minute note: one entry per minute between 9:30 and 11:00 Eastern ({date}_{PC}_{SYMBOL}_RTH_1Min.md),
+    // with its own image folder so deleting the note can delete exactly its images (see TwoPanelChartsControl).
+    public static SimPriceActionRun CreateOneMinuteRun(string symbol, DateOnly day)
+    {
+        var dayStr = day.ToString("yyyy_MM_dd");
+        return new SimPriceActionRun
+        {
+            Symbol = symbol,
+            DataDate = day,
+            Started = DateTime.Now,
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_RTH_1Min.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, "OneMin", day.ToString("yyyyMMdd")),
+            HeaderLine = $"# {symbol} — 1 minuto 9:30–11:00 — {day:yyyy-MM-dd}",
+            ReloadLabel = "Reinicio"
+        };
+    }
+
+    // Charts tab "practice" note ({date}_{PC}_{SYMBOL}_Practice.md): click an Ask = Open, click the Bid of the same row = Close, each with
+    // its images (charts, options grid, external screen) one below the other. A practice is NOT a trade (nothing reaches history/balance).
+    public static SimPriceActionRun CreatePracticeRun(string symbol, DateOnly day, bool simulation = false)
+    {
+        var dayStr = day.ToString("yyyy_MM_dd");
+        return new SimPriceActionRun
+        {
+            Symbol = symbol,
+            DataDate = day,
+            Started = DateTime.Now,
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_{(simulation ? "Sim_Practice" : "Practice")}.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, simulation ? "SimPractice" : "Practice", day.ToString("yyyyMMdd")),
+            HeaderLine = $"# {symbol} — Práctica — {day:yyyy-MM-dd}",
+            ReloadLabel = "Reinicio"
+        };
+    }
+
+    // Demo / Real trades opened from the Charts tab also get their own note per symbol ({date}_{PC}_{SYMBOL}_Demo.md / _Real.md), with the
+    // layout of the practice note. The _Trades / _Real_Trades diaries are not touched.
+    public static SimPriceActionRun CreateTradeNoteRun(string symbol, DateOnly day, bool real)
+    {
+        var dayStr = day.ToString("yyyy_MM_dd");
+        var kind = real ? "Real" : "Demo";
+        return new SimPriceActionRun
+        {
+            Symbol = symbol,
+            DataDate = day,
+            Started = DateTime.Now,
+            MdPath = Path.Combine(VaultFolder, dayStr, $"{dayStr}_{NoteNames.PcFor(symbol)}_{symbol}_{kind}.md"),
+            ImageFolder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol, $"{kind}Note", day.ToString("yyyyMMdd")),
+            HeaderLine = $"# {symbol} — {kind} — {day:yyyy-MM-dd}",
+            ReloadLabel = "Reinicio"
+        };
+    }
+
+    // The number of the next trade of such a note = its "— Demo #" / "— Real #" sections + 1.
+    public static int NextTradeNoteNumber(SimPriceActionRun run, bool real)
+    {
+        try
+        {
+            if (!File.Exists(run.MdPath)) return 1;
+            var mark = real ? "— Real #" : "— Demo #";
+            using var stream = new FileStream(run.MdPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            var count = 0;
+            for (string? line; (line = reader.ReadLine()) != null;)
+                if (line.StartsWith("### ", StringComparison.Ordinal) && line.Contains(mark, StringComparison.Ordinal)) count++;
+            return count + 1;
+        }
+        catch { return 1; }
+    }
+
+    // The number of the next practice of the day = the "## Práctica" sections already in the note + 1 (survives app restarts).
+    public static int NextPracticeNumber(SimPriceActionRun run)
+    {
+        try
+        {
+            if (!File.Exists(run.MdPath)) return 1;
+            using var stream = new FileStream(run.MdPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            var count = 0;
+            for (string? line; (line = reader.ReadLine()) != null;)
+                if (line.StartsWith("## Práctica", StringComparison.Ordinal) || (line.StartsWith("### ", StringComparison.Ordinal) && line.Contains("— Práctica #", StringComparison.Ordinal))) count++;
+            return count + 1;
+        }
+        catch { return 1; }
+    }
+
+    // heading: the "## Práctica #n — ..." line, only for an Open. Same layout as the 1-minute note: LEFT the charts with the options grid
+    // right below, RIGHT the external screen (any image may be missing).
+    public static void AppendPractice(SimPriceActionRun run, string? heading, string caption, bool closes, string? chartPath, string? optionsPath, string? externalPath, string? projection = null,
+        string? belowExternalPath = null) // belowExternalPath: a picture under the external one (the 1-minute chart of a close)
+    {
+        // projection: the Open's projection table, right under the heading (before the Open line), like the entries of _Sim_Trades.md.
+        var text = (heading != null ? $"{heading}\n\n" : string.Empty) + (!string.IsNullOrWhiteSpace(projection) ? $"{projection.Trim()}\n\n" : string.Empty) + $"{caption}\n\n";
+        var left = string.Join("<br>", new[] { chartPath, optionsPath }.Where(p => p != null).Select(p => ImageMarkdown(p!)));
+        var right = string.Join("<br>", new[] { externalPath, belowExternalPath }.Where(p => p != null).Select(p => ImageMarkdown(p!)));
+        if (left.Length > 0 && right.Length > 0) text += $"| | |\n|---|---|\n| {left} | {right} |\n\n";
+        else if (left.Length > 0) text += $"{left}\n\n";
+        else if (right.Length > 0) text += $"{right.Replace("<br>", "\n\n")}\n\n";
+        if (closes) text += "---\n\n";
+        Append(run, text);
     }
 
     private static string ImageMarkdown(string imagePath) => $"![]({new Uri(imagePath).AbsoluteUri})";
@@ -112,6 +213,47 @@ internal static class SimPriceActionMarkdownWriter
         Append(run, imagePath != null
             ? $"**{timeLabel}**\n\n{ImagesBlock(imagePath, externalImagePath, tradeLogPath)}"
             : $"**{timeLabel}** _({noteWhenNoImage ?? "sin imagen: captura no disponible"})_\n\n{ImagesBlock(null, externalImagePath, tradeLogPath)}");
+
+    // 1-minute note entry: label, then a two-column table — LEFT the combined panel 1 + 2 image with the options-grid image
+    // (Hoy / Próxima tabs) right below it, RIGHT the external screen. Any image may be missing.
+    // When a trade opened/closed since the previous entry, the trades grid as it is at THIS minute (live PnL) goes below the
+    // options grid, with a caption line per event ("Open 10:41:12 · PUT 185").
+    public static void AppendOneMinute(SimPriceActionRun run, string label, string? chartPath, string? optionsPath, string? externalPath, string? noteWhenNoImage,
+        string? tradesPath = null, string? tradeCaption = null, string? optionsHtml = null)
+    {
+        // optionsHtml: the options grid as hand-made HTML tables (Calls above, Puts below). The entry is then ONE HTML table of three cells side
+        // by side — chart | tables | ThinkOrSwim — on a single line (OneMinutePdfExporter reads the note line by line and looks for this exact
+        // opening), and the trade caption + trades grid, when there are, go in a div right under it.
+        if (!string.IsNullOrEmpty(optionsHtml) && chartPath != null)
+        {
+            static string Img(string path) => $"<img src=\"{new Uri(path).AbsoluteUri}\">";
+            var row = $"<table class=\"om\"><tr><td valign=\"top\">{Img(chartPath)}</td><td valign=\"top\">{optionsHtml}</td>" +
+                      (externalPath != null ? $"<td valign=\"top\">{Img(externalPath)}</td>" : string.Empty) + "</tr></table>";
+            var extra = string.Empty;
+            if (tradesPath != null)
+            {
+                var caption = string.IsNullOrEmpty(tradeCaption) ? string.Empty : System.Text.RegularExpressions.Regex.Replace(tradeCaption, "_([^_]+)_", "<i>$1</i>") + "<br>";
+                extra = $"<div class=\"om-extra\">{caption}{Img(tradesPath)}</div>\n\n";
+            }
+            Append(run, $"**{label}**\n\n{row}\n\n{extra}");
+            return;
+        }
+        var parts = new List<string>();
+        if (chartPath != null) parts.Add(ImageMarkdown(chartPath));
+        if (optionsPath != null) parts.Add(ImageMarkdown(optionsPath));
+        if (tradesPath != null)
+        {
+            if (!string.IsNullOrEmpty(tradeCaption)) parts.Add(tradeCaption);
+            parts.Add(ImageMarkdown(tradesPath));
+        }
+        var left = parts.Count > 0 ? string.Join("<br>", parts) : null;
+        var head = chartPath != null ? $"**{label}**" : $"**{label}** _({noteWhenNoImage ?? "sin imagen: captura no disponible"})_";
+        string body;
+        if (left != null && externalPath != null) body = $"| | |\n|---|---|\n| {left} | {ImageMarkdown(externalPath)} |\n\n";
+        else if (left != null) body = $"{left}\n\n";
+        else body = externalPath != null ? $"{ImageMarkdown(externalPath)}\n\n" : string.Empty;
+        Append(run, $"{head}\n\n{body}");
+    }
 
     // Event: label (time + description) + image, indented. note replaces the image when there is none.
     public static void AppendEvent(SimPriceActionRun run, string label, string? imagePath, string? noteWhenNoImage) =>

@@ -26,7 +26,9 @@ file record TradeRowTag(int TradeId, DateTime EntryTime, bool SuppressAutoClose 
     DateOnly ExpirationDate = default, decimal EntrySpotPrice = 0m,
     int? ReinforcementGroupId = null, bool IsReinforcementResult = false,
     string EntrySpotColor = "#ffffff", Guid? LocalId = null, string? EntryImagePath = null,
-    string? EntryExtImagePath = null);
+    string? EntryExtImagePath = null, string? ProjectionMd = null, List<PretendTrade>? RangeTrades = null,
+    bool FromChartsTab = false, decimal? StopLossPct = null, bool StopFired = false,
+    string? NoteOpenChart = null, string? NoteOpenGrid = null);
 
 public partial class Form1 : Form
 {
@@ -93,6 +95,7 @@ public partial class Form1 : Form
     // BtnLiveChart_Click below).
     private readonly Dictionary<string, List<DailyChartForm>> _openDailyChartsBySymbol = new();
     private FourEtfChartsForm? _fourEtfChartsForm;
+    private EtfTosImagesForm? _etfTosImagesForm;
     private TimeframeViewerForm? _timeframeViewerForm;
 
     private decimal _lastSpotPrice;
@@ -157,6 +160,7 @@ public partial class Form1 : Form
     public Form1()
     {
         InitializeComponent();
+        Activated += (s, e) => ToSImageForm.ComeAlongWith(this); // the ToS Imagen windows come to the screen with this one
         // Hidden carrier column — not shown on this grid, only exists so the Demo/Real flag rides
         // along the normal cell-values copy that TwoPanelChartsControl's mirror grid already does
         // (RefreshTradesGrid copies dgvTrades' cells positionally); the mirror is the only place
@@ -165,6 +169,22 @@ public partial class Form1 : Form
         SetupChartsTab();
         FormClosing += async (s, e) =>
         {
+            // Closing before 11:01 ET: today's 1-minute note of this instance's symbol becomes a PDF with what it has. The close is held
+            // until it is done (at most PdfOnCloseSeconds), then repeated. Not when Windows is shutting down.
+            if (!_closePdfDone && e.CloseReason != CloseReason.WindowsShutDown && _selectedTicker != null
+                && OneMinutePdfExporter.NoteToExportOnClose(_selectedTicker.Symbol) is { } note)
+            {
+                e.Cancel = true;
+                if (_closePdfRunning) return; // a second click on the X while it is being made
+                _closePdfRunning = true;
+                Text = "Creando PDF…";
+                try { await OneMinutePdfExporter.ExportOnCloseAsync(note).WaitAsync(TimeSpan.FromSeconds(PdfOnCloseSeconds)); }
+                catch { /* too slow: close anyway, the note stays and the next pass converts it */ }
+                _closePdfDone = true;
+                BeginInvoke(Close);
+                return;
+            }
+
             _csvLogger?.Dispose(); _csvLoggerNext?.Dispose(); _autoCaptureTimer?.Dispose(); _ivHistorialTimer?.Dispose();
             _tokenKeepAliveTimer?.Dispose();
             _balanceWatcher?.Dispose(); _balanceReloadTimer?.Dispose();
@@ -182,22 +202,33 @@ public partial class Form1 : Form
         LoadTickers();
         LoadRadioSelection(grpPositionSize, PositionSizeSettingsStore.Load());
         LoadRadioSelection(grpTarget, TargetSettingsStore.Load());
-        LoadRadioSelection(grpContracts, ContractsSettingsStore.Load());
+        ShowContractsSelection();
         ApplyRadioStyle(grpCounts);
         chkSaveDumps.Checked = DumpSettingsStore.Load();
         chkShowOrderConfirmation.Checked = OrderConfirmationSettingsStore.Load();
         grpOptionsChainNext.Visible = !chkHideNextExpDate.Checked;
+        // The Options Quotes tab no longer shows the option values (performance): the grids stay alive — the Charts tab opens its
+        // trades by replaying a click on their rows, and the Counts / Call-Put filters still shape the lists — but hidden grids are
+        // never painted or formatted. The Charts tab keeps showing the values as before.
+        dgvQuotes.Visible = false;
+        dgvQuotesNext.Visible = false;
         if (BrokerSettingsStore.Load() == BrokerName.Schwab)
             LoadSchwabCredentials();
         LoadAwsSettings();
         LoadCoordsButtons();
         BuildReinvestGroup();
+        BuildOneMinuteGroup();
+        BuildStopPollingAt11Checkbox();
+        BuildAwsTelegramSettingsCheckboxes();
+        BuildStkSettingsGroup();
         LoadBalance();
         StartBalanceWatcher();
         LoadTickerButtons();
         LoadCachedAccounts();
         Load += Form1_Load;
-        StartAutoCaptureScheduler();
+        // Disabled on request (nothing deleted): the 3:55 PM pre-close capture session restarted the polling after the 11:00 AM stop.
+        // To bring it back, uncomment this call.
+        // StartAutoCaptureScheduler();
         StartIvHistorialScheduler();
         StartMarketOpenCloseSnapshotScheduler();
 
@@ -265,6 +296,13 @@ public partial class Form1 : Form
         var tabHistory = new TabPage("History") { Padding = new Padding(8) };
         tabHistory.Controls.Add(new HistoryTabPanel());
         tabControl.TabPages.Add(tabHistory);
+
+        // "Balance" tab — account-balance summary of the closed Demo / Real trades, with a line for every hand-set balance
+        // (see BalanceTabPanel / BalanceLedger / BalanceEventsStore).
+        var tabBalance = new TabPage("Balance") { Padding = new Padding(8) };
+        tabBalance.Controls.Add(new BalanceTabPanel());
+        tabControl.TabPages.Add(tabBalance);
+        WireBalanceEditLog();
     }
 
     private async void BtnDeleteTelegramPushes_Click(object? sender, EventArgs e)
@@ -321,6 +359,7 @@ public partial class Form1 : Form
         // which TradeHistoryStore.Add already treats as "assign a local negative id instead",
         // the exact same fallback path already used when the API is unreachable or "AWS" is off.
         lblStatusUser.Text = "User: (API bypass)";
+        OneMinutePdfExporter.Start(); // one PDF per symbol and day out of the 1-minute note, made by itself after 11:01 ET (see the class)
         CtLogWriter.WireUp(); // regenerates the CT.md whenever CtRecordStore changes, any symbol/panel
         ClaimTickerSlotAndSelect();
         /*
@@ -375,6 +414,58 @@ public partial class Form1 : Form
 
         if (_selectedTicker != null && MarketHours.IsWithinTwoHoursBeforeOpen)
             await AutoStartPollingAndOpenChartsAsync();
+
+        await OpenTosImageOnStartupAsync();
+        await OpenDesktopWindowsOnStartupAsync();
+    }
+
+    // On the desktop, the main instance (the first ticker of the list, AAPL) also opens Block Mov and the ETFs ToS Imagen.
+    private const string DesktopMachineName = "AR_Desktop";
+
+    private async Task OpenDesktopWindowsOnStartupAsync()
+    {
+        try
+        {
+            if (IsDisposed || !string.Equals(Environment.MachineName, DesktopMachineName, StringComparison.OrdinalIgnoreCase) || !IsPrimaryTickerInstance()) return;
+            var creds = SchwabCredentialsStore.Load();
+            if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
+            await EnsureLiveFeedReadyAsync(); // fails here (logged) rather than with a message box from the buttons below
+            BtnFourEtfCharts_Click(this, EventArgs.Empty);
+            ShowEtfTosImages(_chartsTabForm is TwoPanelChartsControl { RthPanel: { } rth } ? rth.GetBarSpacingAsync : null);
+            Activate(); // the main form stays in front
+        }
+        catch (Exception ex)
+        {
+            _liveFeedReadyTask = null;
+            LogLine($"{DateTime.Now:HH:mm:ss} [Startup] No se pudieron abrir Block Mov / ETFs: {ex.Message}", Color.Orange);
+        }
+    }
+
+    // ToS Imagen opens along with the instance. It draws with the Charts tab's candles, so that tab is shown (which connects it) and the
+    // window opens as soon as its panels exist. Without a ticker or Schwab credentials nothing happens.
+    private async Task OpenTosImageOnStartupAsync()
+    {
+        try
+        {
+            var creds = SchwabCredentialsStore.Load();
+            if (_selectedTicker == null || string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
+
+            tabControl.SelectedTab = tabCharts;
+            for (var i = 0; i < 120 && !IsDisposed; i++) // up to a minute for the connection
+            {
+                if (_chartsTabForm is TwoPanelChartsControl { RthPanel: not null } charts)
+                {
+                    charts.ShowTosImage();
+                    return;
+                }
+                await Task.Delay(500);
+            }
+            if (!IsDisposed) LogLine($"{DateTime.Now:HH:mm:ss} [Startup] ToS Imagen no se abrió: el tab Charts no conectó.", Color.Orange);
+        }
+        catch (Exception ex)
+        {
+            LogLine($"{DateTime.Now:HH:mm:ss} [Startup] ToS Imagen no se abrió: {ex.Message}", Color.Orange);
+        }
     }
 
     // Kept alive for the whole process lifetime — the OS releases it if the process dies, freeing
@@ -703,15 +794,75 @@ public partial class Form1 : Form
     private void ContractsRadioButton_CheckedChanged(object? sender, EventArgs e)
     {
         ApplyRadioStyle(grpContracts);
-        if (sender is RadioButton { Checked: true } selected)
-            ContractsSettingsStore.Save(selected.Text);
+        if (_showingContracts || sender is not RadioButton { Checked: true } selected) return;
+        ContractsSettingsStore.Save(ShownContractsMode, selected.Text);
+        RefreshContractCells();
+    }
+
+    // The Contracts box holds two selections, Demo (also Simulation and Practice) and Real: it shows the one of the trade radios, and the
+    // Demo one while a practice of the Charts tab is open (a practice is always sized as Demo, whatever the radio says).
+    private bool _showingContracts; // the box is being filled: not a choice to save
+    private BalanceMode ShownContractsMode => _openPractices.Count > 0 ? BalanceMode.Demo : CurrentBalanceMode;
+
+    private void ShowContractsSelection()
+    {
+        if (grpContracts.IsDisposed) return;
+        _showingContracts = true;
+        try { LoadRadioSelection(grpContracts, ContractsSettingsStore.Load(ShownContractsMode)); }
+        finally { _showingContracts = false; }
+        ApplyRadioStyle(grpContracts);
+        grpContracts.Text = _openPractices.Count > 0 ? "Conts Practice" : CurrentBalanceMode == BalanceMode.Real ? "Conts REAL" : "Conts Demo";
+    }
+
+    // The Conts column follows the trade radios at once, without waiting for the next poll (the Charts tab's grid rebuilds from the event).
+    private void RefreshContractCells()
+    {
+        foreach (var (grid, cols) in new[] { (dgvQuotes, TodayGridColumns), (dgvQuotesNext, NextGridColumns) })
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                if (row.Tag is not ("CALL" or "PUT")) continue;
+                var (_, ask) = ReadRowBidAsk(row, (string)row.Tag, cols);
+                if (ask > 0m) row.Cells[cols.Contracts].Value = GetContractsValue(ask);
+            }
+        if (_selectedTicker != null && _lastAllQuotes.Count > 0) RaiseQuotesUpdated(_selectedTicker.Symbol);
     }
 
     private void CountsRadioButton_CheckedChanged(object? sender, EventArgs e)
     {
         ApplyRadioStyle(grpCounts);
         if (sender is RadioButton { Checked: true } selected)
+        {
             _selectedCounts = selected.Text;
+            if (!_selectingDefaultCounts) _ = ApplyCountsChangeAsync();
+        }
+    }
+
+    // Choosing a ticker sets its Counts: SPX starts on "In Range", every other one on 6. A choice made by hand holds until a ticker is chosen
+    // again. No redraw or fetch here: the grids are reset by the ticker selection and fill with the next poll.
+    private bool _selectingDefaultCounts;
+
+    private void SelectDefaultCountsFor(string? symbol)
+    {
+        var spx = symbol?.TrimStart('$').Equals("SPX", StringComparison.OrdinalIgnoreCase) == true;
+        _selectingDefaultCounts = true;
+        try { (spx ? rbCountsInRange : rbCounts6).Checked = true; }
+        finally { _selectingDefaultCounts = false; }
+    }
+
+    // Counts changed: redraw at once from the cached chain, then do a real fetch.
+    private async Task ApplyCountsChangeAsync()
+    {
+        try
+        {
+            if (_selectedTicker == null) return;
+            if (_lastAllQuotes.Count > 0)
+                CallPutFilter_CheckedChanged(null, EventArgs.Empty);
+            await FetchQuotesNowAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Counts change failed: {ex.Message}");
+        }
     }
 
     private void CallPutFilter_CheckedChanged(object? sender, EventArgs e)
@@ -737,7 +888,8 @@ public partial class Form1 : Form
         var tickers = TickerSettingsStore.Load();
 
         dgvTickers.Rows.Clear();
-        for (int i = 0; i < 6; i++)
+        // every ticker in the file (the grid scrolls), plus a free row for a new one; never fewer than the 6 it shows
+        for (int i = 0; i < Math.Max(6, tickers.Count + 1); i++)
         {
             if (i < tickers.Count)
                 dgvTickers.Rows.Add(tickers[i].Symbol, tickers[i].Low, tickers[i].High, tickers[i].ExpDate);
@@ -746,10 +898,103 @@ public partial class Form1 : Form
         }
     }
 
+    // Settings tab: "Stk Call" / "Stk Put" / "Reset Stk" and the ΔSpot textbox, moved here from the Charts tab (which no longer shows them), per explicit
+    // request. They are still created and wired by the Charts tab's control (TwoPanelChartsControl); this group only hosts them while that control is
+    // connected, and shows a hint otherwise.
+    private GroupBox? _grpStk;
+    private Label? _lblStkHint;
+    private Label? _lblDeltaSpot;
+    private TwoPanelChartsControl? _stkOwner;
+
+    private void BuildStkSettingsGroup()
+    {
+        // To the right of the Target group, in the column nothing else uses (the spot at 525,345 belongs to the "Trade result" group).
+        _grpStk = new GroupBox { Text = "Stk / ΔSpot", Location = new Point(1036, 8), Size = new Size(130, 150) };
+        _lblStkHint = new Label { Text = "Available when the Charts tab is connected.", Location = new Point(10, 24), Size = new Size(112, 60), ForeColor = Color.DimGray };
+        _lblDeltaSpot = new Label { Text = "ΔSpot", Location = new Point(10, 112), AutoSize = true, Visible = false };
+        _grpStk.Controls.Add(_lblStkHint);
+        _grpStk.Controls.Add(_lblDeltaSpot);
+        tabSettings.Controls.Add(_grpStk);
+    }
+
+    private void AttachStkControls(TwoPanelChartsControl charts)
+    {
+        if (_grpStk == null) return;
+        DetachStkControls();
+        _stkOwner = charts;
+        // Stacked (the group is a narrow column): Stk Call, Stk Put, Reset Stk, then the ΔSpot label + textbox.
+        charts.StkCallButton.Location = new Point(10, 22);
+        charts.StkCallButton.Size = new Size(108, 24);
+        charts.StkPutButton.Location = new Point(10, 50);
+        charts.StkPutButton.Size = new Size(108, 24);
+        charts.ResetStkButton.AutoSize = false;
+        charts.ResetStkButton.Location = new Point(10, 78);
+        charts.ResetStkButton.Size = new Size(108, 24);
+        charts.DeltaSpotTextBox.Location = new Point(58, 109);
+        foreach (Control c in new Control[] { charts.StkCallButton, charts.StkPutButton, charts.ResetStkButton, charts.DeltaSpotTextBox })
+        {
+            c.Margin = Padding.Empty;
+            _grpStk.Controls.Add(c);
+        }
+        _lblStkHint!.Visible = false;
+        _lblDeltaSpot!.Visible = true;
+    }
+
+    // The Charts tab was disconnected: its four controls go away with it (they are not children of the disposed control).
+    private void DetachStkControls()
+    {
+        if (_grpStk == null || _stkOwner == null) return;
+        foreach (Control c in new Control[] { _stkOwner.StkCallButton, _stkOwner.StkPutButton, _stkOwner.ResetStkButton, _stkOwner.DeltaSpotTextBox })
+        {
+            _grpStk.Controls.Remove(c);
+            c.Dispose();
+        }
+        _stkOwner = null;
+        _lblStkHint!.Visible = true;
+        _lblDeltaSpot!.Visible = false;
+    }
+
+    // Settings tab: the per-ticker "AWS" and "Telegram" toggles (moved here from the Charts tab), to the right of Save Dumps / Quotes to CSV.
+    // They read / write the selected ticker's flags in tickers.json (IsAwsEnabledFor / SetAwsEnabledFor, IsTelegramEnabledFor / SetTelegramEnabledFor)
+    // and are refreshed whenever the selected ticker changes.
+    private CheckBox? _chkAwsSetting, _chkTelegramSetting;
+    private bool _syncingAwsTelegram;
+
+    private void BuildAwsTelegramSettingsCheckboxes()
+    {
+        _chkAwsSetting = new CheckBox { Text = "AWS", Location = new Point(920, 118), AutoSize = true, Enabled = false };
+        _chkTelegramSetting = new CheckBox { Text = "Telegram", Location = new Point(920, 142), AutoSize = true, Enabled = false };
+        _chkAwsSetting.CheckedChanged += (s, e) =>
+        {
+            if (!_syncingAwsTelegram && _selectedTicker != null) SetAwsEnabledFor(_selectedTicker.Symbol, _chkAwsSetting.Checked);
+        };
+        _chkTelegramSetting.CheckedChanged += (s, e) =>
+        {
+            if (!_syncingAwsTelegram && _selectedTicker != null) SetTelegramEnabledFor(_selectedTicker.Symbol, _chkTelegramSetting.Checked);
+        };
+        tabSettings.Controls.Add(_chkAwsSetting);
+        tabSettings.Controls.Add(_chkTelegramSetting);
+    }
+
+    private void RefreshAwsTelegramSettingsCheckboxes()
+    {
+        if (_chkAwsSetting == null || _chkTelegramSetting == null) return;
+        _syncingAwsTelegram = true;
+        try
+        {
+            var symbol = _selectedTicker?.Symbol;
+            _chkAwsSetting.Enabled = _chkTelegramSetting.Enabled = symbol != null;
+            _chkAwsSetting.Checked = symbol != null && IsAwsEnabledFor(symbol);
+            _chkTelegramSetting.Checked = symbol != null && IsTelegramEnabledFor(symbol);
+        }
+        finally { _syncingAwsTelegram = false; }
+    }
+
     private void LoadTickerButtons()
     {
         flpTickers.Controls.Clear();
         _selectedTicker = null;
+        RefreshAwsTelegramSettingsCheckboxes();
 
         var tickers = TickerSettingsStore.Load()
             .Where(t => !string.IsNullOrWhiteSpace(t.Symbol))
@@ -769,8 +1014,8 @@ public partial class Form1 : Form
         }
     }
 
-    // Per-ticker toggle: only gates "event" Telegram pushes (Piso/Techo, T-Line, Abriendo la
-    // Volatilidad, Demand/Supply Zone, auto-push) — trade open/close pushes are unaffected.
+    // Per-ticker toggle: gates the "event" Telegram pushes (Piso/Techo, T-Line, Abriendo la
+    // Volatilidad, Demand/Supply Zone, auto-push) AND the trade close / simulation-expired pushes.
     // The checkbox itself lives on MultiChartForm (the live chart window), not here — this is
     // just the shared persistence helper both Form1's ticker list and MultiChartForm read/write.
     internal static void SetTelegramEnabledFor(string symbol, bool enabled)
@@ -788,7 +1033,7 @@ public partial class Form1 : Form
     {
         var tickers = TickerSettingsStore.Load();
         var entry = tickers.FirstOrDefault(t => t.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
-        return entry?.TelegramEnabled ?? true;
+        return entry?.TelegramEnabled ?? false;
     }
 
     // Per-ticker toggle: MultiChartForm's "AWS" checkbox — controls whether a trade opened from
@@ -901,11 +1146,17 @@ public partial class Form1 : Form
         TickerSettingsStore.Save(tickers);
     }
 
+    // $SPX only (per explicit request): the grid always shows this many OTM strikes per side when Counts is a number.
+    private const int SpxOtmStrikes = 15;
+    private static bool IsSpx(string symbol) => string.Equals(symbol, "$SPX", StringComparison.OrdinalIgnoreCase);
+
     internal static int GetStrikeCountFor(string symbol)
     {
         var tickers = TickerSettingsStore.Load();
         var entry = tickers.FirstOrDefault(t => t.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
-        return entry?.StrikeCount ?? 40;
+        var count = entry?.StrikeCount ?? 40;
+        // $SPX always asks for enough strikes to have SpxOtmStrikes per side (Schwab splits the count around the money), plus one of margin per side.
+        return IsSpx(symbol) ? Math.Max(count, (SpxOtmStrikes + 1) * 2) : count;
     }
 
     // Startup only (see _isInitialTickerSelection): the saved spot for this ticker if there is one
@@ -933,39 +1184,132 @@ public partial class Form1 : Form
     }
 
     // Applies a just-changed polling interval to the LIVE timer immediately, if it's currently
-    // running for this same symbol — no need to disconnect/reconnect. Skipped while the 11 AM
-    // throttle is active (that fixed 60s override takes priority; the new value still persists and
-    // takes effect on the next natural StartPollingTimer, e.g. tomorrow's session).
+    // running for this same symbol — no need to disconnect/reconnect. The value is persisted either way; while a trade of
+    // the Charts tab is open, or in the 1/min mode after 11 AM, UpdatePollingCadence decides when it takes effect.
     internal void ApplyLivePollingInterval(string symbol, int seconds)
     {
         if (_pollingTimer == null || _selectedTicker?.Symbol != symbol) return;
-        if (!_throttledAfter11) _pollingTimer.Interval = Math.Max(1, seconds) * 1000;
-        UpdatePollingCadence(); // at 1/min with a trade open (or the reverse) the textbox value is applied by this
+        if (_autoCaptureSession) _pollingTimer.Interval = Math.Max(1, seconds) * 1000;
+        else UpdatePollingCadence();
     }
 
-    // After 11 AM the poll used to drop to 1/min for good. Now it depends on the trades: with at least one open trade
-    // (any kind: Demo, Real, Simulation, with or without target) the poll runs at the textbox rhythm so its PnL
-    // keeps refreshing at that pace; with none it sits at 1/min. Before 11 AM, and in the 3:55 PM auto-capture
-    // session, nothing changes. Called on every tick and when a trade opens or closes.
-    private void UpdatePollingCadence()
-    {
-        if (_pollingTimer == null || _autoCaptureSession || !MarketHours.IsPastStopTime) return;
-        var hasOpenTrade = dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
-            r.Tag is TradeRowTag && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
-        var seconds = Math.Max(1, _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6);
+    // While at least one trade opened from the Charts tab (Simulation, Demo or Real) is open, or being opened, the poll runs at
+    // this rhythm (or at the "Poll(s)" value if that one is faster). Nothing is saved to tickers.json: closing the last one
+    // goes back to the configured value by itself.
+    private const int ChartsTradePollSeconds = 4;
+    private int _chartsOpensPending;                        // clicks on the Charts tab whose trade is still being opened (a Real order, its confirmation)
+    private readonly AsyncLocal<bool> _chartsOpenScope = new(); // true inside such an open: RecordEntryAsync marks the row (and its Refuerzo) with it
+    private bool _chartsPollFast;                           // only to log the change once
 
-        if (hasOpenTrade && _throttledAfter11)
+    // Runs a trade open that came from a click on the Charts tab: fast poll from the click, and back if no trade came out of it
+    // (blocked, cancelled or rejected order).
+    private async Task OpenFromChartsTabAsync(Func<Task> open)
+    {
+        _chartsOpensPending++;
+        _chartsOpenScope.Value = true;
+        try
         {
-            _throttledAfter11 = false;
-            _pollingTimer.Interval = seconds * 1000;
+            UpdatePollingCadence();
+            await open();
+        }
+        catch (Exception ex) { LogLine($"{DateTime.Now:HH:mm:ss} [Trade] Error al abrir: {ex.Message}", Color.Red); }
+        finally
+        {
+            _chartsOpensPending--;
+            UpdatePollingCadence();
+        }
+    }
+
+    // The Charts tab controls with a practice open: a practice counts like a trade of that tab for the poll's rhythm.
+    private readonly HashSet<object> _openPractices = new();
+
+    internal void SetPracticeOpen(object owner, bool open)
+    {
+        if (!(open ? _openPractices.Add(owner) : _openPractices.Remove(owner))) return;
+        UpdatePollingCadence();
+        ShowContractsSelection();
+    }
+
+    private bool HasOpenChartsTrade() => _chartsOpensPending > 0 || _openPractices.Count > 0 || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
+        r.Tag is TradeRowTag { FromChartsTab: true } && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
+
+    // The live timer's interval; assigned only when it changes, so the countdown is not restarted on every call.
+    private void SetPollTimerSeconds(int seconds)
+    {
+        if (_pollingTimer != null && _pollingTimer.Interval != seconds * 1000) _pollingTimer.Interval = seconds * 1000;
+    }
+
+    // Decides the poll's rhythm. A trade of the Charts tab open: ChartsTradePollSeconds. Otherwise the "Poll(s)" value; but
+    // after 11 AM it depends on the trades: with at least one open trade (any kind) it runs at that value so its PnL keeps
+    // refreshing, with none it sits at 1/min. The 3:55 PM auto-capture session is not touched. Called on every tick, when a
+    // trade opens or closes and when "Poll(s)" changes.
+    // allowStop (only from the poll's own tick, never from a trade open/close): with the Settings checkbox on and no open trade
+    // it stops the poll. Returns true when it did, so the tick does not fetch once more.
+    private bool UpdatePollingCadence(bool allowStop = false)
+    {
+        var stopped = ApplyPollingCadence(allowStop);
+        NotifyFastPoll();
+        return stopped;
+    }
+
+    // The Charts windows show the fast rhythm in their "Poll(s)" box while it is on: the seconds in effect for that symbol, or null.
+    internal event Action? FastPollChanged;
+    private string _fastPollShown = string.Empty;
+
+    internal int? FastPollSecondsFor(string symbol) =>
+        _pollingTimer != null && !_autoCaptureSession && _selectedTicker?.Symbol == symbol && HasOpenChartsTrade()
+            ? Math.Min(Math.Max(1, GetPollingIntervalFor(symbol)), ChartsTradePollSeconds)
+            : null;
+
+    private void NotifyFastPoll()
+    {
+        var symbol = _selectedTicker?.Symbol ?? string.Empty;
+        var state = FastPollSecondsFor(symbol) is { } s ? $"{symbol}:{s}" : string.Empty;
+        if (state == _fastPollShown) return;
+        _fastPollShown = state;
+        FastPollChanged?.Invoke();
+    }
+
+    private bool ApplyPollingCadence(bool allowStop)
+    {
+        if (_pollingTimer == null || _autoCaptureSession) return false;
+        var chartsTrade = HasOpenChartsTrade();
+        var hasOpenTrade = chartsTrade || dgvTrades.Rows.Cast<DataGridViewRow>().Any(r =>
+            r.Tag is TradeRowTag && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()));
+        var late = MarketHours.IsPastStopTime;
+        if (late && allowStop && _chkStopPollingAt11?.Checked == true && !hasOpenTrade && !_stopAt11Suppressed)
+        {
+            LogLine($"{DateTime.Now:HH:mm:ss} [Polling] 11:00 AM sin trades abiertos: polling detenido", Color.Gray);
+            StopPolling();
+            return true;
+        }
+        if (_offlineSince != null) { SetPollTimerSeconds(OfflineRetrySeconds); return false; }
+        var configured = Math.Max(1, _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6);
+        var seconds = chartsTrade ? Math.Min(configured, ChartsTradePollSeconds) : configured;
+
+        if (late && !hasOpenTrade)
+        {
+            _chartsPollFast = false;
+            if (!_throttledAfter11)
+            {
+                _throttledAfter11 = true;
+                SetPollTimerSeconds(60);
+                LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Sin trades abiertos: polling a 60 s", Color.Gray);
+            }
+            return false;
+        }
+
+        var wasThrottled = late && _throttledAfter11;
+        _throttledAfter11 = false;
+        SetPollTimerSeconds(seconds);
+        if (chartsTrade != _chartsPollFast)
+        {
+            _chartsPollFast = chartsTrade;
+            LogLine($"{DateTime.Now:HH:mm:ss} [Polling] {(chartsTrade ? "Trade abierto desde Charts" : "Trades de Charts cerrados")}: polling a {seconds} s", Color.Gray);
+        }
+        else if (wasThrottled)
             LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Trade abierto: polling a {seconds} s", Color.Gray);
-        }
-        else if (!hasOpenTrade && !_throttledAfter11)
-        {
-            _throttledAfter11 = true;
-            _pollingTimer.Interval = 60000;
-            LogLine($"{DateTime.Now:HH:mm:ss} [Polling] Sin trades abiertos: polling a 60 s", Color.Gray);
-        }
+        return false;
     }
 
     // True only for the VERY FIRST ticker selection of this run — the auto-select
@@ -991,6 +1335,8 @@ public partial class Form1 : Form
         clicked.Font = new Font(clicked.Font, FontStyle.Bold);
 
         _selectedTicker = clicked.Tag as TickerEntry;
+        SelectDefaultCountsFor(_selectedTicker?.Symbol);
+        RefreshAwsTelegramSettingsCheckboxes();
         if (_isInitialTickerSelection)
         {
             _isInitialTickerSelection = false;
@@ -1086,27 +1432,38 @@ public partial class Form1 : Form
     }
 
     // Own state, independent of the Charts tab/popup toolbar's "ATH" checkbox (which only shows
-    // the line when the price is also near it — see chart.html's athNear). This is a plain force
-    // override: bold+green while forced on, regular+gray while off.
-    private bool _athForceVisible;
+    // the line when the price is also near it — see chart.html's athNear). Three modes, one click each step:
+    //   0 Auto     - gray, regular: the checkbox + proximity rule (the default; not remembered between runs),
+    //   1 Armed    - green, bold: the line is always shown,
+    //   2 Disarmed - gray, struck through: the line is always hidden, even close to the ATH.
+    private int _athMode;
 
     private void SetAllTimeHighLabelStyle()
     {
-        lblAllTimeHigh.ForeColor = _athForceVisible ? Color.Green : SystemColors.GrayText;
-        lblAllTimeHigh.Font = new Font(statusStrip1.Font, _athForceVisible ? FontStyle.Bold : FontStyle.Regular);
+        lblAllTimeHigh.ForeColor = _athMode == 1 ? Color.Green : SystemColors.GrayText;
+        lblAllTimeHigh.Font = new Font(statusStrip1.Font, _athMode == 1 ? FontStyle.Bold : _athMode == 2 ? FontStyle.Strikeout : FontStyle.Regular);
     }
 
-    // Clicking "ATH: xxx.xx" in the status bar force-shows/hides the ATH line on whichever of
+    // Clicking "ATH: xxx.xx" in the status bar steps Auto -> Armed -> Disarmed -> Auto on whichever of
     // panel 1/2 (Charts tab) and panel 3 (Live Chart popup) are currently open for this symbol —
-    // independent of the "ATH" checkbox's own on/off + proximity-gated behavior. No-op (state
-    // still flips for next time) if neither is open — nothing to actually push it to yet.
+    // independent of the "ATH" checkbox, which only matters in Auto. No-op (state still steps for
+    // next time) if neither is open — nothing to actually push it to yet.
     private void LblAllTimeHigh_Click(object? sender, EventArgs e)
     {
-        _athForceVisible = !_athForceVisible;
+        _athMode = (_athMode + 1) % 3;
         SetAllTimeHighLabelStyle();
-        if (_chartsTabForm != null) _ = _chartsTabForm.SetAllTimeHighForceVisibleAsync(_athForceVisible);
+        if (_chartsTabForm != null) _ = _chartsTabForm.SetAllTimeHighModeAsync(_athMode);
         if (_selectedTicker != null && _liveChartForms.TryGetValue(_selectedTicker.Symbol, out var liveChart) && !liveChart.IsDisposed)
-            _ = liveChart.SetAllTimeHighForceVisibleAsync(_athForceVisible);
+            _ = liveChart.SetAllTimeHighModeAsync(_athMode);
+    }
+
+    private static void AppendTradeStats(bool isDemo, string symbol, string optionType, int level, decimal? strike, decimal pnlPercent,
+        decimal entrySpot, decimal? exitSpot, DateTime entryTime, TimeSpan duration)
+    {
+        var call = optionType.Equals("CALL", StringComparison.OrdinalIgnoreCase);
+        var itm = strike is { } k && entrySpot > 0m && (call ? k < entrySpot : k > entrySpot);
+        var eastern = TimeZoneInfo.ConvertTime(entryTime, TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time"));
+        TradeStatsCsv.Append(isDemo ? "Demo" : "Real", symbol, optionType, level, itm, pnlPercent, entrySpot, exitSpot, eastern, duration);
     }
 
     private void RestoreOpenTrades(string symbol)
@@ -1140,6 +1497,10 @@ public partial class Form1 : Form
                 var pnlPct    = t.EntryPrice > 0 ? Math.Round(pnl / (t.EntryPrice * decimal.Parse(t.Contracts) * 100) * 100, 1) : 0m;
 
                 OpenTradesStore.Remove(t.TradeId);
+                int.TryParse(t.Level, out var expiredLevel);
+                AppendTradeStats(t.IsDemo, t.Symbol, t.OptionType, expiredLevel,
+                    decimal.TryParse(t.StrikePrice.ToString(), out var expiredStrike) ? expiredStrike : null,
+                    pnlPct, t.EntrySpotPrice, null, entryTime, duration); // closed unattended: no closing spot
                 if (t.TradeId != 0) // 0 == entry never even got a local id (SaveTradeToApiAsync failed outright) — nothing to close
                     _ = CloseTradeInApiAsync(t.TradeId, 0m, pnl, pnlPct, duration);
             }
@@ -1159,7 +1520,7 @@ public partial class Form1 : Form
                     string.Empty, "Close");
 
                 var restoredRow = dgvTrades.Rows[dgvTrades.Rows.Count - 1];
-                restoredRow.Tag = new TradeRowTag(t.TradeId, t.EntryTime, SuppressAutoClose: targetDeleted, ExpirationDate: t.ExpirationDate, EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, EntryExtImagePath: t.EntryExtImagePath);
+                restoredRow.Tag = new TradeRowTag(t.TradeId, t.EntryTime, SuppressAutoClose: targetDeleted, ExpirationDate: t.ExpirationDate, EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, EntryExtImagePath: t.EntryExtImagePath, FromChartsTab: t.FromChartsTab, StopLossPct: t.StopLossPct);
                 restoredRow.Cells["colTradeEntryPrice"].Style.ForeColor = Color.DodgerBlue;
                 restoredRow.Cells["colTradeCBid"].Style.ForeColor       = Color.Orange;
                 restoredRow.Cells["colTradeCBid"].Style.Font            = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -1218,7 +1579,7 @@ public partial class Form1 : Form
 
             var restoredRow = dgvTrades.Rows[dgvTrades.Rows.Count - 1];
             restoredRow.Tag = new TradeRowTag(0, t.EntryTime, ExpirationDate: t.ExpirationDate,
-                EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, LocalId: t.LocalId);
+                EntrySpotPrice: t.EntrySpotPrice, EntrySpotColor: t.EntrySpotColor, LocalId: t.LocalId, FromChartsTab: true, StopLossPct: t.StopLossPct); // Simulation trades only come from the Charts tab
             restoredRow.Cells["colTradeEntryPrice"].Style.ForeColor = Color.DodgerBlue;
             restoredRow.Cells["colTradeCBid"].Style.ForeColor       = Color.Orange;
             restoredRow.Cells["colTradeCBid"].Style.Font            = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -1281,6 +1642,8 @@ public partial class Form1 : Form
         if (CurrentBalanceMode == mode) return;
         CurrentBalanceMode = mode;
         LoadBalance();
+        ShowContractsSelection();
+        RefreshContractCells();
     }
 
     // Other instances (and this one, when a demo trade closes) rewrite balance_demo.json: an instance that
@@ -1294,16 +1657,37 @@ public partial class Form1 : Form
             _balanceReloadTimer.Tick += (s, e) =>
             {
                 _balanceReloadTimer!.Stop();
-                if (CurrentBalanceMode == BalanceMode.Demo) LoadBalance();
+                LoadBalance(); // the balance (and fund) of the mode this instance works in
             };
 
-            _balanceWatcher = new FileSystemWatcher(BalanceStore.DirectoryPath, "*_demo.json") // balance_demo.json and premium_demo.json
+            _balanceWatcher = new FileSystemWatcher(BalanceStore.DirectoryPath, "*.json") // balance_*.json and premium_*.json (the handler below only reloads for this mode's files)
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
                 EnableRaisingEvents = true
             };
             FileSystemEventHandler onChange = (s, e) =>
             {
+                // Settings > BB Vol changed (also by another instance): panel 2's arrows show or hide.
+                if (e.Name != null && e.Name.Equals("bbvol.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(() =>
+                    {
+                        var visible = BbVolSettingsStore.Visible;
+                        if (_chkBbVol != null && _chkBbVol.Checked != visible) { _syncingBbVol = true; _chkBbVol.Checked = visible; _syncingBbVol = false; }
+                        _chartsTabForm?.ApplyBbVolVisibility(visible);
+                    });
+                    return;
+                }
+                // The Contracts selection changed (also by another instance): the box and the Conts column must show what will be sent.
+                if (e.Name != null && e.Name.StartsWith("contracts_", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { ShowContractsSelection(); RefreshContractCells(); });
+                    return;
+                }
+                // Only this mode's balance / fund files matter (balance_demo.json, premium_demo.json | ..._real.json).
+                var suffix = CurrentBalanceMode == BalanceMode.Demo ? "_demo.json" : "_real.json";
+                if (e.Name == null || !e.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    || !(e.Name.StartsWith("balance_", StringComparison.OrdinalIgnoreCase) || e.Name.StartsWith("premium_", StringComparison.OrdinalIgnoreCase))) return;
                 // Several events per write — debounce on the UI thread.
                 if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { _balanceReloadTimer?.Stop(); _balanceReloadTimer?.Start(); });
             };
@@ -1315,6 +1699,30 @@ public partial class Form1 : Form
         {
             // No live sync if the watcher cannot start — the balance still loads at startup and on mode change.
         }
+    }
+
+    // The Balance box writes the file on every keystroke, so a hand edit is logged for the Balance tab ONCE, when the user finishes
+    // (leaves the box or presses Enter) and only if the value changed since they entered it. What the box loads from the file
+    // (mode change, another instance) never counts: that fills it with _loadingBalance on.
+    private decimal? _balanceAtEnter;
+
+    private void WireBalanceEditLog()
+    {
+        txtBalance.Enter += (s, e) => _balanceAtEnter = decimal.TryParse(txtBalance.Text, out var v) ? v : null;
+        txtBalance.Leave += (s, e) => CommitBalanceEdit();
+        txtBalance.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            CommitBalanceEdit();
+            e.SuppressKeyPress = true;
+        };
+    }
+
+    private void CommitBalanceEdit()
+    {
+        if (_loadingBalance || !decimal.TryParse(txtBalance.Text, out var value) || value == _balanceAtEnter) return;
+        _balanceAtEnter = value;
+        BalanceEventsStore.Add(CurrentBalanceMode == BalanceMode.Demo ? "Demo" : "Real", DateTime.Now, value);
     }
 
     private void TxtBalance_TextChanged(object? sender, EventArgs e)
@@ -1332,7 +1740,7 @@ public partial class Form1 : Form
 
     private void BuildReinvestGroup()
     {
-        var grp = new GroupBox { Text = "Demo trade result", Location = new Point(525, 345), Size = new Size(265, 125) };
+        var grp = new GroupBox { Text = "Trade result (Demo / Real)", Location = new Point(525, 345), Size = new Size(265, 125) };
         _rbReinvestBalance = new RadioButton { Text = "Add to balance", Location = new Point(10, 20), AutoSize = true };
         _rbReinvestPremium = new RadioButton { Text = "Add to premium (reinvest)", Location = new Point(10, 42), AutoSize = true };
         _lblPremiumFund = new Label { Location = new Point(10, 66), AutoSize = true };
@@ -1354,14 +1762,74 @@ public partial class Form1 : Form
         };
         _rbReinvestBalance.CheckedChanged += onMode;
         _rbReinvestPremium.CheckedChanged += onMode;
-        btnReset.Click += (s, e) => { BalanceStore.ResetPremiumFund(); UpdatePositionAmount(); };
-        btnMove.Click += (s, e) => { BalanceStore.MovePremiumFundToBalance(); LoadBalance(); };
+        btnReset.Click += (s, e) => { BalanceStore.ResetPremiumFund(CurrentBalanceMode); UpdatePositionAmount(); };
+        btnMove.Click += (s, e) => { BalanceStore.MovePremiumFundToBalance(CurrentBalanceMode); LoadBalance(); };
+    }
+
+    // Settings tab: stop the polling for good at 11:00 AM ET when no trade is open (instead of only slowing it to 1/min).
+    // Checked by default (every run starts with it on) and not remembered between runs. It never stops a poll with an open trade, never the 3:55 PM
+    // auto-capture session, and not a poll the user started by hand after 11:00 (that one runs until the market closes).
+    private CheckBox? _chkStopPollingAt11;
+    private CheckBox? _chkBbVol;
+    private bool _syncingBbVol;
+    private bool _stopAt11Suppressed;
+
+    private void BuildStopPollingAt11Checkbox()
+    {
+        _chkStopPollingAt11 = new CheckBox { Text = "Stop polling at 11:00 AM (no open trades)", Location = new Point(800, 478), AutoSize = true, Checked = false }; // off by default: after 11:00 AM with no open trade the poll sits at 1/min (still saving the CSVs) until the close
+        tabSettings.Controls.Add(_chkStopPollingAt11);
+
+        // right under it: the external images from this app's ToS Imagen window instead of the screen coordinates (on by default)
+        var chkToSImageCapture = new CheckBox
+        {
+            Text = "Captura de ToS Imagen (no coordenadas)", AutoSize = true, Location = new Point(800, 478 + 24),
+            Checked = ToSImageCaptureSettingsStore.Enabled
+        };
+        new ToolTip().SetToolTip(chkToSImageCapture, "Las imágenes externas salen de la ventana ToS Imagen, no de las coordenadas de pantalla");
+        chkToSImageCapture.CheckedChanged += (s, e) => ToSImageCaptureSettingsStore.Save(chkToSImageCapture.Checked);
+        tabSettings.Controls.Add(chkToSImageCapture);
+
+        // and under it: today's 1-minute PDF of each symbol of this PC sent to Telegram once it is made, after 11:00 ET (on by default)
+        var chkPdfTelegram = new CheckBox
+        {
+            Text = "Enviar PDF de 1 min a Telegram (11 AM)", AutoSize = true, Location = new Point(800, 478 + 48),
+            Checked = PdfTelegramSettingsStore.Enabled
+        };
+        new ToolTip().SetToolTip(chkPdfTelegram, "Después de las 11:00 ET envía el PDF de hoy de cada símbolo de esta PC, una sola vez");
+        chkPdfTelegram.CheckedChanged += (s, e) => PdfTelegramSettingsStore.Save(chkPdfTelegram.Checked);
+        tabSettings.Controls.Add(chkPdfTelegram);
+
+        // "Saliendo de Bollinger con Volatilidad": shows the arrows of panel 2 of the Charts tab (on by default; the analysis and the saving go on either way)
+        _chkBbVol = new CheckBox { Text = "BB Vol (flechas panel 2)", AutoSize = true, Location = new Point(800, 478 + 72), Checked = BbVolSettingsStore.Visible };
+        new ToolTip().SetToolTip(_chkBbVol, "Saliendo de Bollinger con Volatilidad: flecha en la vela de 15 min cuando las 3 condiciones coinciden");
+        _chkBbVol.CheckedChanged += (s, e) =>
+        {
+            if (_syncingBbVol) return;
+            BbVolSettingsStore.Save(_chkBbVol.Checked);
+            _chartsTabForm?.ApplyBbVolVisibility(_chkBbVol.Checked);
+        };
+        tabSettings.Controls.Add(_chkBbVol);
+    }
+
+    // Settings tab: the 1-minute price-action note of the Charts tab (9:30-11:00 ET) — on/off (global, starts on) and delete today's.
+    private void BuildOneMinuteGroup()
+    {
+        var grp = new GroupBox { Text = "1-minute note (9:30-11:00 ET)", Location = new Point(800, 390), Size = new Size(310, 80) };
+        var chk = new CheckBox { Text = "Create 1m MD", Location = new Point(10, 22), AutoSize = true, Checked = TwoPanelChartsControl.OneMinEnabled };
+        chk.CheckedChanged += (s, e) => TwoPanelChartsControl.OneMinEnabled = chk.Checked;
+        var btn = new Button { Text = "Delete today's 1m MD + images", Location = new Point(10, 46), Size = new Size(220, 26) };
+        btn.Click += (s, e) =>
+        {
+            if (_selectedTicker != null) TwoPanelChartsControl.DeleteOneMinuteNoteToday(this, _selectedTicker.Symbol); // selected symbol only, no confirmation
+        };
+        grp.Controls.AddRange(new Control[] { chk, btn });
+        tabSettings.Controls.Add(grp);
     }
 
     private void RefreshReinvestUi()
     {
         if (_lblPremiumFund == null) return;
-        _lblPremiumFund.Text = $"Reinvested fund: {BalanceStore.LoadPremiumFund():N2}";
+        _lblPremiumFund.Text = $"Reinvested fund: {BalanceStore.LoadPremiumFund(CurrentBalanceMode):N2}";
     }
 
     private void UpdatePositionAmount()
@@ -1656,7 +2124,10 @@ public partial class Form1 : Form
 
         _ = RenewAccessTokenIfNeededAsync();
 
-        _tokenKeepAliveTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+        // every 5 min, renewing ahead of time (see RenewAccessTokenIfNeededAsync): a token checked only every 30 min — its own
+        // lifetime — expired between two checks, and once this instance stopped polling (11:00) nothing renewed it right away, so
+        // the other instances found an expired one on disk for a few seconds every half hour.
+        _tokenKeepAliveTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
         _tokenKeepAliveTimer.Tick += async (s, e) =>
         {
             if (MarketHours.NowEst.TimeOfDay >= new TimeSpan(16, 0, 0))
@@ -1705,6 +2176,8 @@ public partial class Form1 : Form
         }
     }
 
+    private static readonly TimeSpan TokenRenewAhead = TimeSpan.FromMinutes(5);
+
     private async Task RenewAccessTokenIfNeededAsync()
     {
         try
@@ -1713,13 +2186,17 @@ public partial class Form1 : Form
             var tokens = SchwabTokenStore.Load();
             if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return;
 
+            // renewed while it still has up to 5 min left, so the token on disk is never expired for the other instances
+            var expiresAt = tokens?.AccessTokenExpiresAt ?? DateTime.MinValue;
+            if (!string.IsNullOrEmpty(tokens?.AccessToken) && expiresAt - DateTime.UtcNow > TokenRenewAhead) return; // plenty left: nothing to do
+
             var isAuthority = IsTokenAuthority();
             LogTokenAuthorityState(isAuthority, tokens?.AccessTokenExpiresAt);
 
             await _schwabAuth.GetAccessTokenAsync(
                 creds.ApiKey, creds.ApiSecret,
                 tokens?.AccessToken ?? string.Empty,
-                tokens?.AccessTokenExpiresAt ?? DateTime.MinValue,
+                isAuthority ? DateTime.MinValue : expiresAt, // the authority renews now; any other just reloads from disk
                 tokens?.RefreshToken ?? string.Empty,
                 OnSchwabTokenRenewed,
                 isAuthority, ReloadTokenFromDisk);
@@ -1735,9 +2212,12 @@ public partial class Form1 : Form
         // Fetch immediately then every N seconds — per-symbol, configurable (default 6), see
         // GetPollingIntervalFor/SetPollingIntervalFor. The 11 AM throttle below still always drops
         // to a fixed 60s regardless of this base interval.
+        _stopAt11Suppressed = MarketHours.IsPastStopTime; // started by hand after 11:00: it runs until the market closes
         _ = FetchAndUpdateQuotesAsync();
 
         var intervalSeconds = _selectedTicker != null ? GetPollingIntervalFor(_selectedTicker.Symbol) : 6;
+        if (HasOpenChartsTrade()) intervalSeconds = Math.Min(intervalSeconds, ChartsTradePollSeconds);
+        _chartsPollFast = HasOpenChartsTrade();
         _pollingTimer = new System.Windows.Forms.Timer { Interval = Math.Max(1, intervalSeconds) * 1000 };
         _pollingTimer.Tick += async (s, e) =>
         {
@@ -1747,23 +2227,26 @@ public partial class Form1 : Form
                 return;
             }
 
-            // After 11 AM, downshift from 6s to 1-minute polling (still saving to CSV) instead of
-            // stopping — applies whether "Stop at 11:00 AM" is checked or not. The 3:55 PM
+            // After 11 AM, downshift from 6s to 1-minute polling (still saving to CSV) — or, with the Settings
+            // checkbox "Stop polling at 11:00 AM" on and no open trade, stop it altogether. The 3:55 PM
             // auto-capture session is exempt so it keeps running at full cadence to close.
-            UpdatePollingCadence();
+            if (UpdatePollingCadence(allowStop: true)) return;
 
             await FetchAndUpdateQuotesAsync();
         };
         _pollingTimer.Start();
+        NotifyFastPoll();
     }
 
     private void StopPolling()
     {
+        _stopAt11Suppressed = false;
         _isPolling = false;
         _autoCaptureSession = false;
         _pollingTimer?.Stop();
         _pollingTimer?.Dispose();
         _pollingTimer = null;
+        NotifyFastPoll();
         _marketOpenTimer?.Stop();
         _marketOpenTimer?.Dispose();
         _marketOpenTimer = null;
@@ -1774,6 +2257,7 @@ public partial class Form1 : Form
         _csvLogger = null;
         _csvLoggerNext?.Close();
         _csvLoggerNext = null;
+        ClearOfflineState(); // nothing is retrying any more
     }
 
     // Trims a polling cycle's full chain down to what's actually ever read back from the CSV: the
@@ -1781,16 +2265,18 @@ public partial class Form1 : Form
     // ITM strikes except a trade's own forced one, IvHistorialWriter only needs the single ATM
     // strike (always the closest strike overall, so always included here), and the Simulator
     // replays through the same grid filter — none of them need the full StrikeCount*2 chain that
-    // used to get written every cycle. Per side (Call/Put) independently: the 5 closest ITM strikes
+    // used to get written every cycle. Per side (Call/Put) independently: the 6 closest ITM strikes
     // + 6 closest OTM strikes to spot. Does NOT affect allQuotes/allQuotesNext themselves — those
     // still feed the grid and UpdateTradesPnL's full-chain PnL lookup, unchanged.
-    private static List<OptionQuoteDto> TrimQuotesForCsv(List<OptionQuoteDto> quotes)
+    private static List<OptionQuoteDto> TrimQuotesForCsv(List<OptionQuoteDto> quotes, string? symbol = null)
     {
+        // $SPX only (per explicit request): the whole fetched chain (StrikeCount per side) is saved, so the Simulator can replay any strike of the In Range filter.
+        if (string.Equals(symbol, "$SPX", StringComparison.OrdinalIgnoreCase)) return quotes;
         var result = new List<OptionQuoteDto>();
         foreach (var optionType in new[] { OptionType.Call, OptionType.Put })
         {
             var sideQuotes = quotes.Where(q => q.OptionType == optionType).ToList();
-            result.AddRange(sideQuotes.Where(q => q.InTheMoney).OrderBy(q => Math.Abs(q.StrikePrice - q.SpotPrice)).Take(5));
+            result.AddRange(sideQuotes.Where(q => q.InTheMoney).OrderBy(q => Math.Abs(q.StrikePrice - q.SpotPrice)).Take(6));
             result.AddRange(sideQuotes.Where(q => !q.InTheMoney).OrderBy(q => Math.Abs(q.StrikePrice - q.SpotPrice)).Take(6));
         }
         return result;
@@ -1802,7 +2288,7 @@ public partial class Form1 : Form
 
     private async Task FetchAndUpdateQuotesAsync()
     {
-        if (!await _fetchGate.WaitAsync(0)) return;
+        if (!await _fetchGate.WaitAsync(0)) { LogPollingEvent(_selectedTicker?.Symbol, "tick skipped: a request is still in flight"); return; }
         try { await FetchAndUpdateQuotesCoreAsync(); }
         finally { _fetchGate.Release(); }
     }
@@ -1821,14 +2307,170 @@ public partial class Form1 : Form
         finally { _fetchGate.Release(); }
     }
 
+    // The spot reached a P-Line: every open Demo / Simulation trade of this symbol closes right there (Real ones never), whatever its target — the
+    // first event wins, target or P-Line. A fresh chain request first (or waiting for the one in flight) so the exit Bids are current; the white
+    // close mark takes the spot of the instant of the cross (spotAtCross), not the one after the request.
+    internal async Task ClosePLineTradesAsync(string symbol, decimal pLine, decimal? spotAtCross)
+    {
+        if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return;
+        bool IsOpenPaperTrade(DataGridViewRow r) =>
+            string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()) && r.Tag is TradeRowTag &&
+            (string.Equals(r.Cells["colTradeDemoReal"].Value?.ToString(), "Demo", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(r.Cells["colTradeDemoReal"].Value?.ToString(), "Simulation", StringComparison.OrdinalIgnoreCase));
+        if (!dgvTrades.Rows.Cast<DataGridViewRow>().Any(IsOpenPaperTrade)) return;
+
+        try { await EnsureFreshQuotesAsync(); } catch { /* the last Bids stay */ }
+        LogLine($"{DateTime.Now:HH:mm:ss} [P-Line] {symbol}: precio cruzó {pLine:F2} — se cierran los trades demo / simulación abiertos", Color.Orange);
+
+        var groupsDone = new HashSet<int>();
+        foreach (var row in dgvTrades.Rows.Cast<DataGridViewRow>().Where(IsOpenPaperTrade).ToList())
+        {
+            if (!string.IsNullOrEmpty(row.Cells["colTradeExitTime"].Value?.ToString())) continue; // closed meanwhile (e.g. by its target during the request)
+            decimal? bid = decimal.TryParse(row.Cells["colTradeCBid"].Value?.ToString(), out var b) ? b : null;
+            if (row.Tag is TradeRowTag { ReinforcementGroupId: { } groupId })
+            {
+                if (!groupsDone.Add(groupId)) continue;
+                var groupRows = dgvTrades.Rows.Cast<DataGridViewRow>()
+                    .Where(r => r.Tag is TradeRowTag t && t.ReinforcementGroupId == groupId && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()))
+                    .ToList();
+                foreach (var groupRow in groupRows) await CloseTradeRowAsync(groupRow, "PLINE", bid, spotAtCross);
+            }
+            else await CloseTradeRowAsync(row, "PLINE", bid, spotAtCross);
+        }
+    }
+
+    // Before a demo / simulated trade (or a practice) is opened from the Charts tab: make sure the grids hold a chain that is as fresh as
+    // possible. Nothing in flight -> one request right now. A request ALREADY in flight (polling or manual) -> no new one: wait for that one to
+    // finish, its answer refreshes the grids. Returns true when fresh data arrived; false when it could not (no ticker / credentials, or the
+    // wait ran out) — the caller then goes on with the last data it has.
+    internal async Task<bool> EnsureFreshQuotesAsync(int maxWaitMs = 4000)
+    {
+        if (_selectedTicker == null) return false;
+        var creds = SchwabCredentialsStore.Load();
+        if (string.IsNullOrEmpty(creds.ApiKey) || string.IsNullOrEmpty(creds.ApiSecret)) return false;
+        if (await _fetchGate.WaitAsync(0))
+        {
+            try { await FetchAndUpdateQuotesCoreAsync(); return true; }
+            catch { return false; }
+            finally { _fetchGate.Release(); }
+        }
+        if (!await _fetchGate.WaitAsync(maxWaitMs)) return false;
+        _fetchGate.Release(); // the one in flight has finished: its answer is already in the grids
+        return true;
+    }
+
+    // Duration of every chain request, for the question "how long does a fetch to Schwab take": one line per request.
+    private static void LogFetchDuration(string symbol, long ms)
+    {
+        try
+        {
+            Directory.CreateDirectory(@"C:\OptionsData\Logs");
+            File.AppendAllText(@"C:\OptionsData\Logs\fetch_times.log", $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},{symbol},{ms}{Environment.NewLine}");
+        }
+        catch { /* best effort */ }
+    }
+
+    // Persistent trace of everything that pauses / skips / stops the polling (429, token waits, skipped ticks, errors), so a gap in the grid can be explained afterwards.
+    private static void LogPollingEvent(string? symbol, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(@"C:\OptionsData\Logs");
+            File.AppendAllText(@"C:\OptionsData\Logs\polling_events.log", $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},{symbol},{text}{Environment.NewLine}");
+        }
+        catch { /* best effort */ }
+    }
+
+    // ----- Internet connection lost -----
+    // A network failure no longer stops the polling: it retries every OfflineRetrySeconds until a request goes through, the time label
+    // turns into a red "SIN CONEXIÓN desde hh:mm:ss" (no sound) and polling_events.log keeps when it fell, when it came back and for how long.
+    private const int ChainTimeoutSeconds = 15;  // a hung request is given up after this (HttpClient alone waits 100 s)
+    private const int OfflineRetrySeconds = 5;
+    private DateTime? _offlineSince;
+    private int _offlineFailures;
+    private Color _lblColorBeforeOffline;
+
+    // Transport failures, timeouts and server errors (5xx / 408): worth retrying. Anything else (bad credentials, a bug) is not.
+    private static bool IsConnectionError(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is TimeoutException || e is TaskCanceledException || e is System.Net.Sockets.SocketException) return true;
+            if (e is HttpRequestException http)
+                return http.StatusCode is null || (int)http.StatusCode >= 500 || http.StatusCode == System.Net.HttpStatusCode.RequestTimeout;
+        }
+        return false;
+    }
+
+    private void OnConnectionFailed(Exception ex, DateTime requestStarted)
+    {
+        _offlineFailures++;
+        if (_liveFeedReadyTask is { IsFaulted: true }) _liveFeedReadyTask = null; // first connection of the day made while offline: try it again
+        if (_offlineSince == null)
+        {
+            _offlineSince = requestStarted;
+            _lblColorBeforeOffline = lblLastUpdate.ForeColor;
+            LogPollingEvent(_selectedTicker?.Symbol, $"SIN CONEXION desde {requestStarted:HH:mm:ss}: {ex.GetType().Name}: {ex.Message}");
+            LogLine($"{DateTime.Now:HH:mm:ss} [Red] SIN CONEXIÓN desde {requestStarted:HH:mm:ss}. Se reintenta cada {OfflineRetrySeconds} s ({ex.Message})", Color.Red);
+        }
+        if (!_autoCaptureSession) SetPollTimerSeconds(OfflineRetrySeconds);
+        ShowOfflineState();
+    }
+
+    private void OnConnectionOk()
+    {
+        if (_offlineSince is not { } since) return;
+        var lasted = DateTime.Now - since;
+        var text = $"conexión recuperada: sin conexión desde {since:HH:mm:ss}, duración {(int)lasted.TotalMinutes:00}:{lasted.Seconds:00} ({_offlineFailures} intentos fallidos)";
+        LogPollingEvent(_selectedTicker?.Symbol, text);
+        LogLine($"{DateTime.Now:HH:mm:ss} [Red] {char.ToUpper(text[0])}{text[1..]}", Color.LimeGreen);
+        ClearOfflineState();
+        _throttledAfter11 = false; // let the cadence be decided again (after 11 AM with no trade it goes back to 1/min)
+        UpdatePollingCadence();
+    }
+
+    private void ClearOfflineState()
+    {
+        if (_offlineSince == null) return;
+        _offlineSince = null;
+        _offlineFailures = 0;
+        lblLastUpdate.ForeColor = _lblColorBeforeOffline;
+        lblLastUpdate.Text = DateTime.Now.ToString("hh:mm:ss tt");
+        if (_lblChartsPollingTime is { } label)
+        {
+            label.BackColor = Color.Transparent;
+            label.ForeColor = Color.DarkGoldenrod;
+            label.Padding = new Padding(14, 2, 0, 0);
+            label.Text = lblLastUpdate.Text;
+        }
+    }
+
+    private void ShowOfflineState()
+    {
+        if (_offlineSince is not { } since) return;
+        lblLastUpdate.ForeColor = Color.Red;
+        lblLastUpdate.Text = $"SIN CONEXIÓN desde {since:HH:mm:ss}";
+        if (_lblChartsPollingTime is { } label)
+        {
+            label.BackColor = Color.Red;
+            label.ForeColor = Color.White;
+            label.Padding = new Padding(4, 0, 0, 0);
+            label.Text = $"SIN CONEXIÓN\ndesde {since:HH:mm:ss}";
+        }
+    }
+
     private async Task FetchAndUpdateQuotesCoreAsync()
     {
         if (_selectedTicker == null) return;
 
         var expDate = ExpirationDateResolver.Resolve(_selectedTicker.ExpDate);
         lblExpDate.Text = $"ExpDate: {expDate:yyyy-MM-dd}";
-        lblLastUpdate.Text = DateTime.Now.ToString("hh:mm:ss tt");
-        if (_lblChartsPollingTime != null) _lblChartsPollingTime.Text = lblLastUpdate.Text;
+        var requestStarted = DateTime.Now;
+        if (_offlineSince == null) // while offline the label keeps saying so until a request goes through
+        {
+            lblLastUpdate.Text = requestStarted.ToString("hh:mm:ss tt");
+            if (_lblChartsPollingTime != null) _lblChartsPollingTime.Text = lblLastUpdate.Text;
+        }
 
         try
         {
@@ -1848,7 +2490,11 @@ public partial class Form1 : Form
             // Single call covering today → nextExpDate, so both grids share one underlying (spot) snapshot.
             var fromDate  = DateOnly.FromDateTime(MarketHours.NowEst);
             var strikeCount = GetStrikeCountFor(_selectedTicker.Symbol);
-            var fullChain = (await service.GetOptionsChainAsync(_selectedTicker.Symbol, fromDate, nextExpDate, strikeCount)).ToList();
+            var fetchWatch = System.Diagnostics.Stopwatch.StartNew();
+            var fullChain = (await service.GetOptionsChainAsync(_selectedTicker.Symbol, fromDate, nextExpDate, strikeCount)
+                .WaitAsync(TimeSpan.FromSeconds(ChainTimeoutSeconds))).ToList();
+            OnConnectionOk();
+            LogFetchDuration(_selectedTicker.Symbol, fetchWatch.ElapsedMilliseconds);
             _hubTokenWaitCycles = 0; // got data — any earlier wait for the hub's token is over
             // The time shown is the one of this response (the label was first set when the request left).
             lblLastUpdate.Text = DateTime.Now.ToString("hh:mm:ss tt");
@@ -1870,7 +2516,7 @@ public partial class Form1 : Form
             // Primary chain (current ExpDate)
             if (chkSaveToCsv.Checked)
             {
-                _csvLogger?.AppendRows(TrimQuotesForCsv(allQuotes));
+                _csvLogger?.AppendRows(TrimQuotesForCsv(allQuotes, _selectedTicker.Symbol));
                 // Try right away (not just on the 5-min scheduler tick) so the IVR/IVP opening
                 // snapshot is captured on the very poll where the 9:30-9:35 window fills in.
                 TryAppendIvHistorialSnapshot();
@@ -1905,7 +2551,7 @@ public partial class Form1 : Form
             if (!chkHideNextExpDate.Checked)
             {
                 if (chkSaveToCsv.Checked)
-                    _csvLoggerNext?.AppendRows(TrimQuotesForCsv(allQuotesNext));
+                    _csvLoggerNext?.AppendRows(TrimQuotesForCsv(allQuotesNext, _selectedTicker.Symbol));
 
                 _lastAllQuotesNext = allQuotesNext;
                 // Same filter as "Hoy" (applyCountsFilter/selectedCounts/Call-Put toggle) — per
@@ -1929,9 +2575,11 @@ public partial class Form1 : Form
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
         {
             _pollingTimer?.Stop();
-            lblLastUpdate.Text = "Rate limited — resuming in 60s...";
-            await Task.Delay(60000);
+            LogPollingEvent(_selectedTicker?.Symbol, "429 TooManyRequests: polling paused 10s");
+            lblLastUpdate.Text = "Rate limited — resuming in 10s...";
+            await Task.Delay(10000); // short pause (was 60 s): a new 429 just pauses again
             if (_isPolling) _pollingTimer?.Start();
+            LogPollingEvent(_selectedTicker?.Symbol, "polling resumed after 429");
         }
         catch (HubTokenNotRenewedException ex)
         {
@@ -1940,6 +2588,7 @@ public partial class Form1 : Form
             // the rest of the day). Keep polling: pause the timer, show it, and try again shortly.
             // Gives up (the old behaviour: stop + log) only after ~15 minutes of continuous waiting.
             _hubTokenWaitCycles++;
+            LogPollingEvent(_selectedTicker?.Symbol, $"waiting for the hub's token (cycle {_hubTokenWaitCycles})");
             if (_hubTokenWaitCycles == 1) LogPollingException(ex, stopped: false);
             if (_hubTokenWaitCycles > MaxHubTokenWaitCycles)
             {
@@ -1952,8 +2601,13 @@ public partial class Form1 : Form
             await Task.Delay(5000);
             if (_isPolling) _pollingTimer?.Start();
         }
+        catch (Exception ex) when (IsConnectionError(ex))
+        {
+            OnConnectionFailed(ex, requestStarted);
+        }
         catch (Exception ex)
         {
+            LogPollingEvent(_selectedTicker?.Symbol, $"polling STOPPED by error: {ex.GetType().Name}: {ex.Message}");
             StopPolling();
             // No popup, per explicit request — this used to block with a MessageBox, which just
             // sat there unattended if nobody was looking at the screen. Logged to disk instead
@@ -2336,11 +2990,11 @@ public partial class Form1 : Form
 
             var nextExpDate = ExpirationDateResolver.ResolveNext(_selectedTicker.ExpDate);
             if (isSimulation)
-                _ = OpenSimulationTradeFromRow(row, NextGridColumns, nextExpDate);
+                _ = OpenFromChartsTabAsync(() => OpenSimulationTradeFromRow(row, NextGridColumns, nextExpDate));
             else if (useRealTrade)
-                _ = PlaceRealTradeFromRowAsync(row, NextGridColumns, withTarget: true, sendToApi, nextExpDate);
+                _ = OpenFromChartsTabAsync(() => PlaceRealTradeFromRowAsync(row, NextGridColumns, withTarget: true, sendToApi, nextExpDate));
             else
-                _ = OpenSimulatedTradeFromRow(row, NextGridColumns, sendToApi, nextExpDate);
+                _ = OpenFromChartsTabAsync(() => OpenSimulatedTradeFromRow(row, NextGridColumns, sendToApi, nextExpDate));
             return;
         }
     }
@@ -2379,6 +3033,75 @@ public partial class Form1 : Form
     // emptied and the trade no longer closes by target (it runs until closed by hand, like a trade opened without
     // target). Persisted, so the trade comes back the same after a restart. Real trades (their LIMIT order rests at
     // the broker), Simulation trades, closed ones and ones without target are left alone. Returns true if it applied.
+    // ---- StopLoss% of a trade: when its PnL% falls to -StopLoss% or lower it closes by itself, with everything a normal close does. A real
+    // trade sends a MARKET sell to Schwab. The app watches it: with the app closed or offline there is no stop.
+    internal static string GetTradeStopLossText(DataGridViewRow row) =>
+        row.Tag is TradeRowTag { StopLossPct: { } stop } ? stop.ToString("0.##") : string.Empty;
+
+    // value null removes the stop. Returns why it was not accepted, or null.
+    internal string? SetTradeStopLoss(string symbol, int rowIndex, decimal? value)
+    {
+        if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return null;
+        if (rowIndex < 0 || rowIndex >= dgvTrades.Rows.Count) return null;
+        var row = dgvTrades.Rows[rowIndex];
+        if (row.Tag is not TradeRowTag tag || !string.IsNullOrEmpty(row.Cells["colTradeExitTime"].Value?.ToString())) return null;
+        if (tag.StopLossPct == value && !tag.StopFired) return null;
+
+        var type = row.Cells["colTradeType"].Value?.ToString() ?? string.Empty;
+        var strike = row.Cells["colTradeStrike"].Value?.ToString() ?? string.Empty;
+        if (value is { } stop)
+        {
+            if (IsRealWithoutOrderData(row))
+                return $"StopLoss rechazado: {type} {strike} es REAL y la app ya no tiene los datos de la orden (se reinició). Ponlo en Schwab.";
+            if (decimal.TryParse(row.Cells["colTradePnLPercent"].Value?.ToString(), out var pnl) && pnl <= -stop)
+                return $"StopLoss {stop:0.##}% rechazado: {type} {strike} ya va en {pnl:0.0}%.";
+        }
+
+        row.Tag = tag with { StopLossPct = value, StopFired = false };
+        try
+        {
+            if (tag.TradeId != 0 && OpenTradesStore.Load().FirstOrDefault(t => t.TradeId == tag.TradeId) is { } saved)
+                OpenTradesStore.Add(saved with { StopLossPct = value });
+            else if (tag.LocalId is { } localId && SimulationTradesStore.Load().FirstOrDefault(t => t.LocalId == localId) is { } sim)
+                SimulationTradesStore.Add(sim with { StopLossPct = value });
+        }
+        catch { /* the in-memory stop already applies; persistence is best-effort */ }
+
+        LogLine($"{DateTime.Now:HH:mm:ss} [StopLoss] {type} {strike}: {(value is { } v ? $"-{v:0.##}%" : "eliminado")}", Color.Orange);
+        OnTradesUpdatedEvent?.Invoke(symbol);
+        return null;
+    }
+
+    private static bool IsRealWithoutOrderData(DataGridViewRow row) =>
+        string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Real", StringComparison.OrdinalIgnoreCase)
+        && row.Tag is TradeRowTag { IsReinforcementResult: false } tag && (tag.AccountHash == null || tag.OccSymbol == null || tag.Quantity <= 0);
+
+    // Fires once per stop: a sell that fails leaves the trade open with its error on screen, it is not retried on every poll.
+    private void FireStopLoss(DataGridViewRow row)
+    {
+        if (row.Tag is not TradeRowTag { StopFired: false } tag || !string.IsNullOrEmpty(row.Cells["colTradeExitTime"].Value?.ToString())) return;
+        var rows = tag.ReinforcementGroupId is { } groupId
+            ? dgvTrades.Rows.Cast<DataGridViewRow>()
+                .Where(r => r.Tag is TradeRowTag t && t.ReinforcementGroupId == groupId && string.IsNullOrEmpty(r.Cells["colTradeExitTime"].Value?.ToString()))
+                .ToList()
+            : new List<DataGridViewRow> { row };
+        foreach (var r in rows)
+            if (r.Tag is TradeRowTag t) r.Tag = t with { StopFired = true };
+
+        foreach (var r in rows)
+        {
+            if (IsRealWithoutOrderData(r))
+            {
+                // Marking it closed here would leave the position alive at the broker.
+                var text = $"StopLoss alcanzado en un trade REAL ({r.Cells["colTradeType"].Value} {r.Cells["colTradeStrike"].Value}) y la app no puede enviar la orden. Ciérralo en Schwab.";
+                LogLine($"{DateTime.Now:HH:mm:ss} [StopLoss] {text}", Color.Red);
+                BeginInvoke(() => MessageBox.Show(text, "StopLoss", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                continue;
+            }
+            _ = CloseTradeRowAsync(r, "STOPLOSS");
+        }
+    }
+
     internal bool RemoveTradeTarget(string symbol, int rowIndex)
     {
         if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return false;
@@ -2486,7 +3209,43 @@ public partial class Form1 : Form
         return isCall ? itm.Max() : itm.Min();
     }
 
-    // Looks of the two toggles: green "+1C" / red "+1P" like the Strike buttons; armed = thick gold border.
+    // "+1C" / "+1P" are now ADD buttons: every click adds one more in-the-money strike of that side to the grid. The ITM strikes of a side, nearest to the
+    // spot first: Calls from the highest strike below spot downwards, Puts from the lowest strike above spot upwards. `count` of them are returned
+    // (fewer when the chain has fewer). Looked up in the FULL chain, so they exist even when the OTM filter dropped them. A "Reset" button sets the counts to 0.
+    internal static List<decimal> ItmStrikes(IEnumerable<OptionQuoteDto> allQuotes, bool isCall, int count)
+    {
+        if (count <= 0) return new List<decimal>();
+        var side = isCall ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var itm = allQuotes.Where(q => q.OptionType == side && q.InTheMoney).Select(q => q.StrikePrice).Distinct();
+        return (isCall ? itm.OrderByDescending(k => k) : itm.OrderBy(k => k)).Take(count).ToList();
+    }
+
+    // The "ATM" strike for the practice / simulator ranges: the strike on the in-the-money side of the spot, the one just next to it — for a Put the
+    // lowest strike at or above the spot, for a Call the highest strike at or below it (a strike equal to the spot is both). The strikes between it
+    // and the clicked one are then the "level 1, 2, ..." ones. When the spot is outside the chain, the nearest strike.
+    // The strikes of a "Range" click: the clicked one and every strike of that side between it and the ATM (the ATM itself left out), highest first.
+    internal static List<decimal> RangeStrikes(IEnumerable<decimal> sideStrikes, decimal spot, bool isCall, decimal clicked)
+    {
+        var all = sideStrikes.Distinct().OrderBy(k => k).ToList();
+        if (all.Count == 0) return new List<decimal> { clicked };
+        var atm = AtmStrike(all, spot, isCall);
+        var lo = Math.Min(atm, clicked);
+        var hi = Math.Max(atm, clicked);
+        var list = all.Where(k => k > lo && k < hi).ToList();
+        if (!list.Contains(clicked)) list.Add(clicked);
+        return list.OrderByDescending(k => k).ToList();
+    }
+
+    internal static decimal AtmStrike(IEnumerable<decimal> strikes, decimal spot, bool isCall)
+    {
+        var list = strikes.Distinct().OrderBy(k => k).ToList();
+        if (list.Count == 0) return spot;
+        if (isCall) { var below = list.Where(k => k <= spot).ToList(); if (below.Count > 0) return below.Max(); }
+        else { var above = list.Where(k => k >= spot).ToList(); if (above.Count > 0) return above.Min(); }
+        return list.OrderBy(k => Math.Abs(k - spot)).First();
+    }
+
+    // Looks of the "+1C" / "+1P" buttons: green "+1C" / red "+1P" like the Strike buttons; "armed" (gold thick border) = at least one ITM strike added.
     internal static void StyleFirstItmToggle(Button button, bool isCall, bool armed)
     {
         button.FlatStyle = FlatStyle.Flat;
@@ -2496,6 +3255,33 @@ public partial class Form1 : Form
         button.UseVisualStyleBackColor = false;
         button.FlatAppearance.BorderColor = armed ? Color.Gold : Color.DimGray;
         button.FlatAppearance.BorderSize = armed ? 3 : 1;
+    }
+
+    private static (List<decimal> calls, List<decimal> puts) ItmRanks(IEnumerable<OptionQuoteDto> allQuotes)
+    {
+        var list = allQuotes as IList<OptionQuoteDto> ?? allQuotes.ToList();
+        var calls = list.Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Call && q.InTheMoney)
+            .Select(q => q.StrikePrice).Distinct().OrderByDescending(k => k).ToList();
+        var puts = list.Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Put && q.InTheMoney)
+            .Select(q => q.StrikePrice).Distinct().OrderBy(k => k).ToList();
+        return (calls, puts);
+    }
+
+    // Level text of a row: OTM rank for OTM rows; ITM rank (flagged, painted green) for ITM rows.
+    private static (string text, bool itm) LevelText(OptionQuoteDto q, List<decimal> otmRank, List<decimal> itmRank)
+    {
+        if (q.InTheMoney)
+        {
+            var i = itmRank.IndexOf(q.StrikePrice);
+            return ((i + 1).ToString(), i >= 0);
+        }
+        return ((otmRank.IndexOf(q.StrikePrice) + 1).ToString(), false);
+    }
+
+    private static void StyleItmLevel(DataGridViewCell cell)
+    {
+        cell.Style.ForeColor = Color.Green;
+        cell.Style.Font = new Font(cell.DataGridView?.Font ?? SystemFonts.DefaultFont, FontStyle.Bold);
     }
 
     internal static (List<OptionQuoteDto> otmCalls, List<OptionQuoteDto> otmPuts) PopulateQuotesGrid(
@@ -2521,12 +3307,16 @@ public partial class Form1 : Form
             .Select(q => q.StrikePrice)
             .ToList();
 
+        // ITM rank (1 = the ITM strike closest to the spot): Calls from the highest strike below spot down, Puts from the lowest strike above spot up
+        var (allItmCallStrikes, allItmPutStrikes) = ItmRanks(allQuotes);
+
         List<OptionQuoteDto> otmCalls;
         List<OptionQuoteDto> otmPuts;
 
         if (applyCountsFilter && int.TryParse(selectedCounts, out var count))
         {
             // Show the N closest OTM strikes regardless of the Ask price range.
+            if (IsSpx(ticker.Symbol)) count = SpxOtmStrikes;
             var callStrikeSet = allOtmCallStrikes.Take(count).ToHashSet();
             var putStrikeSet  = allOtmPutStrikes.Take(count).ToHashSet();
 
@@ -2542,17 +3332,15 @@ public partial class Form1 : Form
         }
         else
         {
-            // Filter OTM options within range (range = Ask price Low-High)
+            // Options (OTM or ITM) whose Ask is within the range Low-High
             otmCalls = allQuotes
                 .Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Call
-                         && !q.InTheMoney
                          && q.Ask >= rangeLow && q.Ask <= rangeHigh)
                 .OrderByDescending(q => q.StrikePrice)
                 .ToList();
 
             otmPuts = allQuotes
                 .Where(q => q.OptionType == OptionsTrader.Domain.Enums.OptionType.Put
-                         && !q.InTheMoney
                          && q.Ask >= rangeLow && q.Ask <= rangeHigh)
                 .OrderByDescending(q => q.StrikePrice)
                 .ToList();
@@ -2591,6 +3379,7 @@ public partial class Form1 : Form
             if (putOnly)  otmCalls = new List<OptionQuoteDto>();
         }
 
+
         // Always rebuild rows so strikes that move ITM/OTM are reflected immediately — but
         // Rows.Clear() resets the grid's scroll position to the top, so every poll cycle (every
         // ~6s) was yanking the view back up if the user had scrolled down. Save it here and
@@ -2602,8 +3391,7 @@ public partial class Form1 : Form
         {
             var sprd      = FormatSprd(call.Ask - call.Bid);
             var contracts = GetContractsValue(call.Ask);
-            var levelIdx  = allOtmCallStrikes.IndexOf(call.StrikePrice);
-            var level     = (levelIdx + 1).ToString();
+            var (level, levelItm) = LevelText(call, allOtmCallStrikes, allItmCallStrikes);
             grid.Rows.Add(
                 ticker.Symbol, rangeText,
                 sprd, call.Bid.ToString("F2"), call.Ask.ToString("F2"),
@@ -2613,6 +3401,7 @@ public partial class Form1 : Form
                 contracts, level);
             var newCallRow = grid.Rows[grid.Rows.Count - 1];
             newCallRow.Tag = "CALL";
+            if (levelItm) StyleItmLevel(newCallRow.Cells[grid.Columns.Count - 1]);
             if (highlightedStrikes != null && highlightedStrikes.Contains(("CALL", call.StrikePrice)))
                 HighlightQuoteRow(newCallRow, call.InTheMoney);
         }
@@ -2621,8 +3410,7 @@ public partial class Form1 : Form
         {
             var sprd      = FormatSprd(put.Ask - put.Bid);
             var contracts = GetContractsValue(put.Ask);
-            var levelIdx  = allOtmPutStrikes.IndexOf(put.StrikePrice);
-            var level     = (levelIdx + 1).ToString();
+            var (level, levelItm) = LevelText(put, allOtmPutStrikes, allItmPutStrikes);
             grid.Rows.Add(
                 ticker.Symbol, rangeText,
                 string.Empty, string.Empty, string.Empty,
@@ -2632,6 +3420,7 @@ public partial class Form1 : Form
                 contracts, level);
             var newPutRow = grid.Rows[grid.Rows.Count - 1];
             newPutRow.Tag = "PUT";
+            if (levelItm) StyleItmLevel(newPutRow.Cells[grid.Columns.Count - 1]);
             if (highlightedStrikes != null && highlightedStrikes.Contains(("PUT", put.StrikePrice)))
                 HighlightQuoteRow(newPutRow, put.InTheMoney);
         }
@@ -2669,6 +3458,8 @@ public partial class Form1 : Form
             .OrderByDescending(q => q.StrikePrice)
             .Select(q => q.StrikePrice)
             .ToList();
+
+        var (itmCallRank, itmPutRank) = ItmRanks(allQuotes);
 
         var scrollRowToRestore = grid.Rows.Count > 0 ? grid.FirstDisplayedScrollingRowIndex : -1;
         grid.Rows.Clear();
@@ -2720,14 +3511,14 @@ public partial class Form1 : Form
 
             var sprd      = FormatSprd(quote.Ask - quote.Bid);
             var contracts = GetContractsValue(quote.Ask);
-            var levelIdx  = isCall ? allOtmCallStrikes.IndexOf(quote.StrikePrice) : allOtmPutStrikes.IndexOf(quote.StrikePrice);
-            var level     = (levelIdx + 1).ToString();
+            var (level, levelItm) = LevelText(quote, isCall ? allOtmCallStrikes : allOtmPutStrikes, isCall ? itmCallRank : itmPutRank);
             grid.Rows.Add(
                 FormatStrike(quote.StrikePrice),
                 quote.Bid.ToString("F2"), quote.Ask.ToString("F2"), sprd,
                 contracts, level, rangeText);
             var newLiveRow = grid.Rows[grid.Rows.Count - 1];
             newLiveRow.Tag = isCall ? "CALL" : "PUT";
+            if (levelItm) StyleItmLevel(newLiveRow.Cells["colLevelLive"]);
             // Read by CellFormatting to color a highlighted strike's row gray (OTM) or light green
             // (ITM) — see _chartsTabHighlightedStrikes' own comment. Stashed on the Strike cell
             // (not row.Tag, which callers already read as the plain "CALL"/"PUT" type string).
@@ -2928,15 +3719,15 @@ public partial class Form1 : Form
         // carries target — bypasses the 4-way Options-Quotes radios below entirely for this one click.
         if (chartsIsSimulation)
         {
-            _ = OpenSimulationTrade(e.RowIndex);
+            _ = OpenFromChartsTabAsync(() => OpenSimulationTrade(e.RowIndex));
             return;
         }
         if (chartsOverride.HasValue)
         {
             if (chartsOverride.Value)
-                _ = PlaceRealTradeAsync(e.RowIndex, withTarget: true, sendToApi);
+                _ = OpenFromChartsTabAsync(() => PlaceRealTradeAsync(e.RowIndex, withTarget: true, sendToApi));
             else
-                OpenSimulatedTrade(e.RowIndex, sendToApi);
+                _ = OpenFromChartsTabAsync(() => OpenSimulatedTradeFromRow(dgvQuotes.Rows[e.RowIndex], TodayGridColumns, sendToApi, expDateOverride: null));
             return;
         }
 
@@ -2985,6 +3776,7 @@ public partial class Form1 : Form
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
         if (ask <= 0) return;
+        contracts = GetContractsValue(ask, BalanceMode.Demo);
 
         var (_, newRow) = await RecordEntryAsync(symbol, rowType, strike, level, bid, ask, contracts, "Trade Simulation", isDemo: true,
             suppressAutoClose: false, sendToApi: false, expDateOverride: expDateOverride, isSimulation: true);
@@ -3001,6 +3793,7 @@ public partial class Form1 : Form
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
         if (ask <= 0) return;
+        contracts = GetContractsValue(ask, BalanceMode.Demo);
 
         var (_, newRow) = await RecordEntryAsync(symbol, rowType, strike, level, bid, ask, contracts, "Trade Manual", isDemo: true, suppressAutoClose: false, sendToApi: sendToApi, expDateOverride: expDateOverride);
         await TryCreateReinforcementAsync(newRow, symbol, rowType, strike, suppressAutoClose: false, sendToApi, expDateOverride);
@@ -3021,6 +3814,7 @@ public partial class Form1 : Form
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
         if (ask <= 0) return;
+        contracts = GetContractsValue(ask, BalanceMode.Demo);
 
         var (_, newRow) = await RecordEntryAsync(symbol, rowType, strike, level, bid, ask, contracts, "Trade Manual", isDemo: true, suppressAutoClose: true, sendToApi: sendToApi, expDateOverride: expDateOverride);
         await TryCreateReinforcementAsync(newRow, symbol, rowType, strike, suppressAutoClose: true, sendToApi, expDateOverride);
@@ -3070,7 +3864,10 @@ public partial class Form1 : Form
             expDateOverride: expDateOverride, isSimulation: isSimulation);
 
         if (reinforcementRow.Tag is TradeRowTag rTag)
-            reinforcementRow.Tag = rTag with { ReinforcementGroupId = reinforcementId, IsReinforcementResult = true };
+        {
+            var srcTag = sourceRow.Tag as TradeRowTag; // the first leg's Open projection and pretend trades go to the combined row (the legs do not write them)
+            reinforcementRow.Tag = rTag with { ReinforcementGroupId = reinforcementId, IsReinforcementResult = true, ProjectionMd = srcTag?.ProjectionMd, RangeTrades = srcTag?.RangeTrades };
+        }
         // The 2 original legs stop auto-closing on their OWN (now-stale) target once they're part
         // of a group — per explicit request, only the combined reinforcement row's target drives
         // the auto-close from here on (UpdateTradesPnL already skips SuppressAutoClose rows). They
@@ -3126,10 +3923,51 @@ public partial class Form1 : Form
 
     // Records an opened position in the Trades grid + backend API + local persistence + entry screenshot.
     // Shared by simulated trades and real (broker) trades. Returns the API trade id and the new grid row.
+    // The trades of the grid (Demo, Real and Simulation; open or closed) of this symbol, for the strike graphs: entry and exit as seconds of the
+    // Eastern day. A Refuerzo's combined result row is left out (its two legs are there).
+    internal List<GraphTradeMark> GetTradeMarks(string symbol)
+    {
+        var marks = new List<GraphTradeMark>();
+        if (_selectedTicker == null || _selectedTicker.Symbol != symbol) return marks;
+        var eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+        foreach (DataGridViewRow row in dgvTrades.Rows)
+        {
+            try
+            {
+                if (row.Tag is not TradeRowTag tag || tag.IsReinforcementResult) continue;
+                var type = row.Cells["colTradeType"].Value?.ToString();
+                if (!decimal.TryParse(row.Cells["colTradeStrike"].Value?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var strike)) continue;
+                var entryEt = TimeZoneInfo.ConvertTime(tag.EntryTime, eastern);
+                int? exitSec = null;
+                if (TimeSpan.TryParse(row.Cells["colTradeExitTime"].Value?.ToString(), out var exitClock))
+                {
+                    var exitLocal = tag.EntryTime.Date + exitClock;
+                    if (exitLocal >= tag.EntryTime) exitSec = (int)TimeZoneInfo.ConvertTime(exitLocal, eastern).TimeOfDay.TotalSeconds;
+                }
+                marks.Add(new GraphTradeMark(string.Equals(type, "CALL", StringComparison.OrdinalIgnoreCase), strike, (int)entryEt.TimeOfDay.TotalSeconds, exitSec,
+                    tag.ExpirationDate == default ? null : tag.ExpirationDate));
+            }
+            catch { /* a row that cannot be read is left out */ }
+        }
+        return marks;
+    }
+
+    // Open projection table and pretend trades of a trade's note; nothing when the Charts tab is not on this symbol. Never throws.
+    private (string? ProjectionMd, List<PretendTrade>? Trades) BuildNoteOpenInfo(string symbol, string rowType, string strike, decimal bid, decimal ask,
+        string contracts, DateTime entryTime)
+    {
+        if (_chartsTabForm == null || _chartsTabForm.Symbol != symbol
+            || !decimal.TryParse(strike, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var infoStrike))
+            return (null, null);
+        int.TryParse(contracts, out var infoContracts);
+        var (projection, trades) = _chartsTabForm.BuildDemoOpenInfo(rowType.ToUpperInvariant(), infoStrike, ask, bid, infoContracts, entryTime);
+        return (projection, trades);
+    }
+
     private async Task<(int TradeId, DataGridViewRow Row)> RecordEntryAsync(string symbol, string rowType, string strike, string level,
         decimal bid, decimal ask, string contracts, string entryLabel, bool isDemo, bool suppressAutoClose = false,
         string? accountHash = null, string? occSymbol = null, int quantity = 0, decimal? overrideTargetPct = null, bool sendToApi = true,
-        DateOnly? expDateOverride = null, bool isSimulation = false)
+        DateOnly? expDateOverride = null, bool isSimulation = false, (string? ProjectionMd, List<PretendTrade>? Trades)? noteInfo = null)
     {
         decimal targetPct;
         if (overrideTargetPct.HasValue) targetPct = overrideTargetPct.Value;
@@ -3164,6 +4002,20 @@ public partial class Form1 : Form
             SetMoneyness(newRow, rowType, strikeForMoneyness, _lastSpotPrice);
         newRow.Cells["colTradeDemoReal"].Value = isSimulation ? "Simulation" : (isDemo ? "Demo" : "Real");
 
+        // PnL from the very first moment: entry is the ask, the exit value is the bid, so a new trade starts at the spread (negative),
+        // not at 0.00 until the next poll (UpdateTradesPnL, same formula). Min starts there too. Closing is still decided only by the polls.
+        if (decimal.TryParse(contracts, out var initContracts) && ask > 0)
+        {
+            var initPnl = Math.Round((bid - ask) * initContracts * 100, 2);
+            var initPct = Math.Round((bid - ask) / ask * 100, 1);
+            newRow.Cells["colTradePnL"].Value        = initPnl.ToString("F2");
+            newRow.Cells["colTradePnLPercent"].Value = initPct.ToString("F1");
+            newRow.Cells["colTradePnL"].Style.ForeColor        = initPnl >= 0 ? Color.Green : Color.Red;
+            newRow.Cells["colTradePnLPercent"].Style.ForeColor = initPct >= 0 ? Color.DarkGreen : Color.Red;
+            newRow.Cells["colTradePnLPercent"].Style.Font      = new Font(dgvTrades.Font, FontStyle.Bold);
+            UpdatePnLMinMax(newRow, initPct, now);
+        }
+
         // Pin this strike so it keeps showing in dgvQuotes for the rest of the session, regardless
         // of the "Counts"/"In Range" filter or OTM/ITM — same mechanism DgvTrades_CellClick already
         // triggers manually on an existing trade's Strike cell, now applied automatically the
@@ -3175,6 +4027,7 @@ public partial class Form1 : Form
         // highlighted there (gray/light-green row) for the rest of the session, even after this
         // trade closes — see _chartsTabHighlightedStrikes' own comment. Read-and-reset, same
         // pattern as the other Charts-tab-origin flags above.
+        var openedFromChartsTab = _lastTradeOpenFromChartsTab; // read before the reset below: the Open projection / pretend trades are for trades opened from this tab
         if (_lastTradeOpenFromChartsTab && strikeForMoneyness > 0)
         {
             var highlightExpiration = expDateOverride ?? ExpirationDateResolver.Resolve(_selectedTicker?.ExpDate ?? string.Empty);
@@ -3193,6 +4046,12 @@ public partial class Form1 : Form
         // reused below for the white/yellow entry-spot marker line.
         var entrySpot = _lastLiveSpotPrice ?? _lastSpotPrice;
         decimal? tradeStrike = decimal.TryParse(strike, out var tradeStrikeParsed) ? tradeStrikeParsed : null;
+        // Trades opened from the Charts tab, Demo / Simulation / Real (not a Refuerzo's combined row — that one takes them from its source leg):
+        // the Open projection table (with the pending P-Line) and the pretend trades, both for the markdown note.
+        // Built HERE, before DoEvents / any await: a poll landing meanwhile would give the other strikes newer quotes than the clicked one.
+        // A Real trade brings them already built (noteInfo): taken before the order was sent, so they match the clicked Bid / Ask.
+        var (projectionMd, rangeTrades) = noteInfo
+            ?? (openedFromChartsTab && entryLabel != "Trade Refuerzo" ? BuildNoteOpenInfo(symbol, rowType, strike, bid, ask, contracts, entryTime) : (null, null));
         LogLine($"{now} {entryLabel} ({rowType})  SpotPrice: {entrySpot:F2}  StrikePrice: {strike}  Ask: {ask:F2}  Contracts: {contracts}  Level: {level}  Premium={premium:F2}", Color.White);
         LogLine($"{now} EntryPrice: {entryStr}", Color.LimeGreen);
         LogLine($"{now} Set Target: {tBid:F2}", Color.Orange);
@@ -3218,10 +4077,11 @@ public partial class Form1 : Form
         // own comment.
         var simulationLocalId = isSimulation ? Guid.NewGuid() : (Guid?)null;
         // Screenshot of the symbol's external screen region at the moment of the Open (null without saved coordinates).
-        var openExtPath = ExternalScreenCapture.CaptureForTrade(symbol, rowType, "OpenExt");
+        var openExtPath = await ExternalScreenCapture.CaptureForTradeAsync(symbol, rowType, "OpenExt");
         newRow.Tag = new TradeRowTag(tradeId, entryTime, suppressAutoClose, accountHash, occSymbol, quantity,
             ExpirationDate: expDate, EntrySpotPrice: entrySpot, EntrySpotColor: entrySpotColor,
-            LocalId: simulationLocalId, EntryExtImagePath: openExtPath);
+            LocalId: simulationLocalId, EntryExtImagePath: openExtPath, ProjectionMd: projectionMd, RangeTrades: rangeTrades,
+            FromChartsTab: _chartsOpenScope.Value);
         PadWithBlankRows(dgvTrades, 4);
 
         if (!isSimulation)
@@ -3239,7 +4099,8 @@ public partial class Form1 : Form
                 EntrySpotPrice: entrySpot,
                 IsDemo:         isDemo,
                 EntrySpotColor: entrySpotColor,
-                EntryExtImagePath: openExtPath));
+                EntryExtImagePath: openExtPath,
+                FromChartsTab: _chartsOpenScope.Value));
         else
             // Per explicit request: unlike Real/Demo trades, "Trade Simulation" trades still
             // don't touch TradeHistoryStore/the API/screenshots — but DO persist locally now, so
@@ -3266,8 +4127,8 @@ public partial class Form1 : Form
         // Obsidian daily note) without the line ever having been drawn on it.
         if (decimal.TryParse(strike, out var strikeVal) && _liveChartForms.TryGetValue(symbol, out var chartFormForStrike) && !chartFormForStrike.IsDisposed)
         {
-            await chartFormForStrike.MarkStrikeOnOvernightChartAsync(strikeVal);
-            await chartFormForStrike.MarkEntrySpotOnOvernightChartAsync(entrySpot, entrySpotColor, pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
+            await chartFormForStrike.MarkStrikeOnOvernightChartAsync(strikeVal, isSimulation ? "#ffa500" : null); // simulation: orange; Demo / Real: green
+            await chartFormForStrike.MarkEntrySpotOnOvernightChartAsync(entrySpot, entrySpotColor, isCall: rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase), pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
             await Task.Delay(100); // let the WebView2 repaint before capturing it
         }
 
@@ -3278,10 +4139,27 @@ public partial class Form1 : Form
         {
             await _chartsTabForm.ClearClosedTradeMarksOnRthChartAsync(); // before the new marks: panel 2 loses the closed trades' ones
             if (decimal.TryParse(strike, out var strikeValForChartsTab))
-                await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab);
-            await _chartsTabForm.MarkEntrySpotOnRthChartAsync(entrySpot, entrySpotColor, pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
+            {
+                var lineColor = isSimulation ? "#ffa500" : null; // simulation: orange; Demo / Real: green
+                await _chartsTabForm.MarkStrikeOnRthChartAsync(strikeValForChartsTab, color: lineColor);
+                // the other strikes of its range (pretend trades): dashed, visual information that stays after the close; the real trade is the solid line
+                if (entryLabel != "Trade Refuerzo" && rangeTrades != null)
+                    foreach (var rt in rangeTrades.Where(x => !x.IsClicked))
+                        await _chartsTabForm.MarkStrikeOnRthChartAsync(rt.Strike, dashed: true, color: lineColor);
+            }
+            await _chartsTabForm.MarkEntrySpotOnRthChartAsync(entrySpot, entrySpotColor, isCall: rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase), pairId: entryTime.Ticks.ToString(), strike: tradeStrike);
             // RTH_PriceAction note: the Open of this trade (a Refuerzo's combined row is not a new open — its 2nd leg already was).
-            if (entryLabel != "Trade Refuerzo") _chartsTabForm.RecordTradeInPriceAction(isOpen: true, entryTime);
+            if (entryLabel != "Trade Refuerzo")
+            {
+                _chartsTabForm.RecordTradeInPriceAction(isOpen: true, entryTime);
+                if (!isSimulation) _chartsTabForm.NoteTradeForOneMinute(isOpen: true, entryTime, rowType, strike); // 1-minute note: Demo / Real only
+                // The pictures of the trade's own Demo / Real note; kept on the row until the Close writes the entry.
+                if (!isSimulation && newRow.Tag is TradeRowTag { FromChartsTab: true })
+                {
+                    var (noteChart, noteGrid) = await _chartsTabForm.CaptureTradeNoteImagesAsync(!isDemo, entryTime, "open");
+                    if (newRow.Tag is TradeRowTag current) newRow.Tag = current with { NoteOpenChart = noteChart, NoteOpenGrid = noteGrid };
+                }
+            }
         }
 
         if (!isSimulation)
@@ -3477,10 +4355,13 @@ public partial class Form1 : Form
     // with TopLevel=false" hack could not do. No panel 3/side grids ever exist here at all, so
     // there's nothing to hide post-construction anymore.
     // ==================================================================================
+    private const int PdfOnCloseSeconds = 15;
+    private bool _closePdfRunning, _closePdfDone;
+
     private TwoPanelChartsControl? _chartsTabForm;
     private Button? _btnChartsConnect;
     private Panel? _chartsHost;
-    private Label? _lblChartsPollingTime;
+    private Label? _lblChartsPollingTime => _chartsTabForm?.PollingTimeLabel; // under the Charts tab's "Fetch Quotes" button
 
     // Top-docked strip for the Connect/Disconnect button (always visible, own row — never
     // overlapped by the charts) + a separate Fill-docked host panel dedicated to the embedded
@@ -3507,35 +4388,24 @@ public partial class Form1 : Form
         btn.Click += (s, e) => _ = ConnectChartsTabAsync();
         btn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
-        // Polling time, same format/style as this tab's own lblLastUpdate ("hh:mm:ss tt", bold
-        // DarkGoldenrod) — floats next to the Connect/Disconnect button (same Anchor/no-Dock
-        // convention as that button), per explicit request to see it here too. Updated wherever
-        // lblLastUpdate itself is (see StartPollingTimer/PollQuotesOnceAsync).
-        var lblPolling = new Label
-        {
-            AutoSize  = true,
-            Font      = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold),
-            ForeColor = Color.DarkGoldenrod,
-            Anchor    = AnchorStyles.Top | AnchorStyles.Left // positioned manually in RepositionChartsConnectButton
-        };
-        _lblChartsPollingTime = lblPolling;
+        // "Start Polling" / "Stop Polling" lives here, under Connect / Disconnect (moved from the Options Quotes tab, per explicit
+        // request). Same control, so its click, text and color keep working as before.
+        var polling = btnStartPolling;
+        polling.Parent?.Controls.Remove(polling);
+        polling.Size = new Size(btn.Width, 22); // a bit lower than Connect, so it covers less of the chart area
+        polling.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
         void RepositionChartsConnectButton()
         {
             btn.Location = new Point(tabCharts.ClientSize.Width - btn.Width - 8, 3);
-            // PreferredSize, not Width: TextChanged fires before AutoSize applies the new width, so
-            // Width was stale (0/old) and the label landed past the right edge, clipped.
-            lblPolling.Location = new Point(btn.Right - lblPolling.PreferredSize.Width, btn.Bottom + 4);
+            polling.Location = new Point(btn.Left, btn.Bottom + 3);
         }
         RepositionChartsConnectButton();
         tabCharts.Resize += (s, e) => RepositionChartsConnectButton();
-        // AutoSize means lblPolling.Width changes with its own text — reposition on every text
-        // change too, or a longer/shorter timestamp would drift away from (or overlap) the button.
-        lblPolling.TextChanged += (s, e) => RepositionChartsConnectButton();
-        tabCharts.Controls.Add(lblPolling);
         tabCharts.Controls.Add(btn);
-        lblPolling.BringToFront();
+        tabCharts.Controls.Add(polling);
         btn.BringToFront();
+        polling.BringToFront();
         _btnChartsConnect = btn;
 
         tabControl.SelectedIndexChanged += (s, e) =>
@@ -3551,6 +4421,7 @@ public partial class Form1 : Form
         // the button (auto-connect above only fires while _chartsTabForm is still null).
         if (_chartsTabForm != null)
         {
+            DetachStkControls();
             _chartsHost!.Controls.Remove(_chartsTabForm);
             _chartsTabForm.Dispose();
             _chartsTabForm = null;
@@ -3586,12 +4457,16 @@ public partial class Form1 : Form
         try
         {
             var symbol = _selectedTicker.Symbol;
-            var chartsControl = new TwoPanelChartsControl(symbol, _historyClient!, _liveFeed!, this)
+            var chartsControl = new TwoPanelChartsControl(symbol, _historyClient!, _liveFeed!, this, stkControlsInToolbar: false)
             {
                 Dock = DockStyle.Fill
             };
             _chartsTabForm = chartsControl;
             _chartsHost!.Controls.Add(chartsControl);
+            chartsControl.PollingTimeLabel.Text = lblLastUpdate.Text; // the last fetch, without waiting for the next one
+            if (ChainStale) chartsControl.PollingTimeLabel.ForeColor = Color.Red;
+            ShowOfflineState(); // connected while the internet is down
+            AttachStkControls(chartsControl); // Stk Call / Stk Put / Reset Stk / ΔSpot live in the Settings tab
 
             // Currently-open trades (Real/Demo/Simulation) for this symbol never got their
             // strike/entry-spot markers drawn on THIS control — RecordEntryAsync only draws them
@@ -3623,9 +4498,40 @@ public partial class Form1 : Form
             if (row.Tag is not TradeRowTag tag) continue;
             if (!decimal.TryParse(row.Cells["colTradeStrike"].Value?.ToString(), out var strike)) continue;
 
-            await chartsControl.MarkStrikeOnRthChartAsync(strike);
+            await chartsControl.MarkStrikeOnRthChartAsync(strike, color: string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Simulation", StringComparison.OrdinalIgnoreCase) ? "#ffa500" : null);
             if (tag.EntrySpotPrice > 0)
-                await chartsControl.MarkEntrySpotOnRthChartAsync(tag.EntrySpotPrice, tag.EntrySpotColor, pairId: tag.EntryTime.Ticks.ToString(), strike: strike);
+                await chartsControl.MarkEntrySpotOnRthChartAsync(tag.EntrySpotPrice, tag.EntrySpotColor,
+                    isCall: string.Equals(row.Cells["colTradeType"].Value?.ToString(), "CALL", StringComparison.OrdinalIgnoreCase),
+                    pairId: tag.EntryTime.Ticks.ToString(), strike: strike);
+        }
+    }
+
+    // The "ETFs" button of a ToS Imagen window: the SPY / QQQ / IWM / DIA ToS Imagen window (one; a second click brings it up).
+    internal async void ShowEtfTosImages(Func<Task<double?>>? barSpacing = null)
+    {
+        try
+        {
+            if (_etfTosImagesForm is not { IsDisposed: false })
+            {
+                await EnsureLiveFeedReadyAsync();
+                if (_etfTosImagesForm is not { IsDisposed: false }) // a second click while the connection was awaited
+                {
+                    _etfTosImagesForm = new EtfTosImagesForm(_historyClient!, _liveFeed!);
+                    _etfTosImagesForm.BarSpacing = barSpacing;
+                    // the price action note adds the Block Mov charts under the four ETFs, when that window is open
+                    _etfTosImagesForm.BlockImage = async () => _fourEtfChartsForm is { IsDisposed: false } block ? await block.CaptureChartsPngAsync() : null;
+                    WindowPlacement.Remember(_etfTosImagesForm, "etf_tos_window"); // a new key: the maximized one saved before is not taken
+                    _etfTosImagesForm.Show();
+                    return;
+                }
+            }
+            if (barSpacing != null) _etfTosImagesForm.BarSpacing = barSpacing; // the panel 2 that asked last
+            if (_etfTosImagesForm.WindowState == FormWindowState.Minimized) _etfTosImagesForm.WindowState = FormWindowState.Normal;
+            _etfTosImagesForm.Activate();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"No se pudo abrir ToS Imagen ETFs:\n\n{ex.Message}", "ToS Imagen", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -3658,9 +4564,14 @@ public partial class Form1 : Form
             return;
         }
 
-        var form = new FourEtfChartsForm(_historyClient!, _liveFeed!);
+        var form = new FourEtfChartsForm(_historyClient!, _liveFeed!, symbol =>
+        {
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            return CreateSchwabMarketDataService(enableDumps: false).GetOptionsChainAsync(symbol, today, today.AddDays(7), 40);
+        });
         form.FormClosed += (s, e2) => _fourEtfChartsForm = null;
         _fourEtfChartsForm = form;
+        WindowPlacement.Remember(form, "block_mov");
         form.Show();
     }
 
@@ -3951,10 +4862,11 @@ public partial class Form1 : Form
     {
         var rowType      = row.Tag?.ToString() ?? "CALL";
         var strikeStr    = row.Cells[cols.Strike].Value?.ToString() ?? string.Empty;
-        var contractsStr = row.Cells[cols.Contracts].Value?.ToString() ?? "0";
         var level        = row.Cells[cols.Level].Value?.ToString() ?? string.Empty;
 
         var (bid, ask) = ReadRowBidAsk(row, rowType, cols);
+        // A real order is always sized with the Real selection, whatever the box or the grid show at this moment.
+        var contractsStr = GetContractsValue(ask, BalanceMode.Real);
         if (!decimal.TryParse(strikeStr, out var strike)) return;
 
         await PlaceRealTradeCoreAsync(rowType, strike, contractsStr, level, bid, ask, withTarget, sendToApi, expDateOverride);
@@ -3980,6 +4892,10 @@ public partial class Form1 : Form
         var strikeStr = FormatStrike(strike);
 
         if (ask <= 0) return;
+        // The note's tables of a trade from the Charts tab: from the chain of the click, before the confirmation dialog and the order (informative only).
+        var noteInfo = _lastTradeOpenFromChartsTab
+            ? BuildNoteOpenInfo(symbol, rowType, strikeStr, bid, ask, contractsStr, DateTime.Now)
+            : (null, null);
         if (!int.TryParse(contractsStr, out var qty) || qty <= 0)
         {
             MessageBox.Show("Invalid contract quantity.", "Order", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -4022,7 +4938,7 @@ public partial class Form1 : Form
             // Trade-Target rows still auto-close in the log (mirrors the real LIMIT order closing
             // on the server); plain Trade rows are manual-close only.
             var (_, tradeRow) = await RecordEntryAsync(symbol, rowType, strikeStr, level, bid, ask, contractsStr, "Trade REAL (Schwab)", isDemo: false, suppressAutoClose: !withTarget,
-                accountHash: account.HashValue, occSymbol: occ, quantity: qty, sendToApi: sendToApi, expDateOverride: expDateOverride);
+                accountHash: account.HashValue, occSymbol: occ, quantity: qty, sendToApi: sendToApi, expDateOverride: expDateOverride, noteInfo: noteInfo);
 
             // Poll for the real fill, sync it into the log, then (if Trade-Target) send the LIMIT exit.
             _ = FinalizeRealEntryAsync(trading, account.HashValue, occ, qty, entryOrderId, targetPct, withTarget, tradeRow);
@@ -4238,7 +5154,9 @@ public partial class Form1 : Form
     // group makes them all close at the price that's actually true for all of them (same underlying
     // quote), matching exactly what the MANUAL group-close path already does correctly (see
     // DgvTrades_CellClick's own comment: "each at its own current C_Bid").
-    private async Task CloseTradeRowAsync(DataGridViewRow row, string closeType, decimal? exitPriceOverride = null)
+    private readonly HashSet<DataGridViewRow> _sellingRows = new();
+
+    private async Task CloseTradeRowAsync(DataGridViewRow row, string closeType, decimal? exitPriceOverride = null, decimal? closeSpotOverride = null)
     {
         var now       = DateTime.Now;
         var nowStr    = now.ToString("HH:mm:ss");
@@ -4258,8 +5176,10 @@ public partial class Form1 : Form
         // stayed open at the broker). "TARGET" closes are exempt: that path only fires for
         // Trade-Target, where the LIMIT exit already resting at the broker is what's actually
         // closing the position, so sending another order here would just double-sell it.
-        if (closeType == "MANUAL" && row.Tag is TradeRowTag { AccountHash: not null, OccSymbol: not null, Quantity: > 0 } realTag)
+        if (closeType is "MANUAL" or "STOPLOSS" && row.Tag is TradeRowTag { AccountHash: not null, OccSymbol: not null, Quantity: > 0 } realTag)
         {
+            if (!_sellingRows.Add(row)) return; // a sell for this trade is already on its way (stop and click at once): never sell twice
+
             try
             {
                 var trading = CreateTradingService();
@@ -4294,6 +5214,7 @@ public partial class Form1 : Form
                 MessageBox.Show(
                     $"The position could NOT be closed at the broker:\n\n{ex.Message}\n\nThe trade stays open here — close it manually in Schwab and try again, or retry Close.",
                     "Close Order Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _sellingRows.Remove(row);
                 return; // leave the row open — don't lie in the log about the position being closed
             }
         }
@@ -4304,7 +5225,7 @@ public partial class Form1 : Form
         // Live websocket price at close time (see WireLiveSpotTracking) — the real spot the trade
         // closed against, not the last ~6s poll (_lastSpotPrice), per explicit request. Also reused
         // below for the ΔS and white/yellow close-spot marker lines.
-        var closeSpot = _lastLiveSpotPrice ?? _lastSpotPrice;
+        var closeSpot = closeSpotOverride ?? _lastLiveSpotPrice ?? _lastSpotPrice; // closeSpotOverride: the P-Line close passes the spot of the instant of the cross
         decimal? closeTradeStrike = decimal.TryParse(strike, out var closeTradeStrikeParsed) ? closeTradeStrikeParsed : null;
         var spotPrice = closeSpot > 0 ? closeSpot.ToString("F2") : string.Empty;
         var symbol    = _selectedTicker?.Symbol ?? "UNK";
@@ -4349,19 +5270,20 @@ public partial class Form1 : Form
         // low/high the live ticks never saw.
         UpdatePnLMinMax(row, pnlPctVal, nowStr);
 
-        // A DEMO (or Simulation) trade closing moves the demo balance by its PnL — every instance working in
-        // Demo mode picks the new value up through the file watcher. Real trades leave the balances alone.
-        // Demo trades also pay the broker commission (1.30 x contracts, win or lose); Simulation ones do not. A Refuerzo's
-        // combined result row is bookkeeping only — its two legs already moved the balance by the same PnL — so it moves nothing.
+        // A DEMO or REAL trade closing moves the balance of its own mode by its net PnL (or feeds that mode's reinvestment fund) —
+        // every instance working in that mode picks the new value up through the file watcher. Both pay the broker commission
+        // (1.30 x contracts, win or lose). Simulation trades leave every balance alone (a simulation affects nothing else).
+        // A Refuerzo's combined result row is bookkeeping only — its two legs already moved the balance by the same PnL — so it moves nothing.
         var tradeKind = row.Cells["colTradeDemoReal"].Value?.ToString();
         decimal commission = 0m;
         int commissionContracts = 0;
         decimal? netPnl = null;
-        if (!string.Equals(tradeKind, "Real", StringComparison.OrdinalIgnoreCase)
+        var isDemoKind = string.Equals(tradeKind, "Demo", StringComparison.OrdinalIgnoreCase);
+        if ((isDemoKind || string.Equals(tradeKind, "Real", StringComparison.OrdinalIgnoreCase))
             && !(row.Tag is TradeRowTag { IsReinforcementResult: true }))
         {
-            if (string.Equals(tradeKind, "Demo", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(row.Cells["colTradeContracts"].Value?.ToString(), out commissionContracts))
+            var balanceMode = isDemoKind ? BalanceMode.Demo : BalanceMode.Real;
+            if (int.TryParse(row.Cells["colTradeContracts"].Value?.ToString(), out commissionContracts))
             {
                 commission = Math.Round(BrokerCommissionPerContract * commissionContracts, 2);
                 netPnl = pnlVal - commission;
@@ -4369,11 +5291,23 @@ public partial class Form1 : Form
             try
             {
                 // Net result: into the balance, or (Premium mode) into the reinvestment fund that grows the position amount.
-                if (ReinvestModeStore.Load() == ReinvestMode.Premium) BalanceStore.AddToPremiumFund(pnlVal - commission);
-                else BalanceStore.AddToDemo(pnlVal - commission);
+                // Demo trades of $SPX leave the demo balance and fund alone (per explicit request).
+                if (isDemoKind && IsSpx(_selectedTicker?.Symbol ?? string.Empty)) { /* the note still shows commission and net */ }
+                else if (ReinvestModeStore.Load() == ReinvestMode.Premium) BalanceStore.AddToPremiumFund(balanceMode, pnlVal - commission);
+                else BalanceStore.AddToBalance(balanceMode, pnlVal - commission);
             }
             catch { /* balance bookkeeping must never get in the way of closing a trade */ }
         }
+        // Statistics CSV: Demo and Real only (a Refuerzo's combined row is bookkeeping, its legs are the positions).
+        if ((isDemoKind || string.Equals(tradeKind, "Real", StringComparison.OrdinalIgnoreCase))
+            && tag is { IsReinforcementResult: false })
+        {
+            var record = tradeId != 0 ? TradeHistoryStore.Load().FirstOrDefault(r => r.Id == tradeId) : null;
+            var entrySpotForStats = tag.EntrySpotPrice > 0 ? tag.EntrySpotPrice : record?.SpotPrice ?? 0m;
+            AppendTradeStats(isDemoKind, symbol, type, record?.Level ?? 0, closeTradeStrike, pnlPctVal,
+                entrySpotForStats, closeType == "EXPIRED" && closeSpot <= 0 ? null : closeSpot, tag.EntryTime, duration);
+        }
+
         row.Cells["colTradeExitTime"].Value   = nowStr;
         row.Cells["colTradeClose"].Value      = "Closed";
         row.DefaultCellStyle.ForeColor        = Color.Gray;
@@ -4443,6 +5377,17 @@ public partial class Form1 : Form
 
         // White (or yellow, per that trade's assigned color — see NextEntrySpotColor) spot-price
         // line at close — same marker drawn on entry, mirrors the Simulator.
+        // Entry Ask and PnL% over the Stk line of the trade and of each strike of its range (a Refuerzo's two source legs do not write them)
+        if (_chartsTabForm != null && _chartsTabForm.Symbol == symbol && tag != null && !(tag.ReinforcementGroupId != null && !tag.IsReinforcementResult)
+            && decimal.TryParse(strike, out var resultStrike))
+        {
+            var results = new List<(decimal Strike, decimal Ask, decimal? Pct)>();
+            foreach (var rt in (tag.RangeTrades ?? new List<PretendTrade>()).Where(x => !x.IsClicked && x.Ask > 0m && x.CurrentBid != null))
+                results.Add((rt.Strike, rt.Ask, Math.Round((rt.CurrentBid!.Value - rt.Ask) / rt.Ask * 100m, 1)));
+            results.Add((resultStrike, entryPrice, pnlPctVal));
+            await _chartsTabForm.MarkStrikeResultsOnRthChartAsync(results);
+        }
+
         var closeSpotColor = tag?.EntrySpotColor ?? "#ffffff";
         var closeIsCall = type.Equals("CALL", StringComparison.OrdinalIgnoreCase);
         if (closeSpot > 0 && _liveChartForms.TryGetValue(symbol, out var chartFormCloseSpot) && !chartFormCloseSpot.IsDisposed)
@@ -4466,7 +5411,7 @@ public partial class Form1 : Form
         // though they skip everything after the isSimulation gate further down.
         var closeChartPath = await SaveTradeChartSnapshotAsync(symbol, type, "Close");
         // Same moment, the symbol's external screen region (null without saved coordinates).
-        var closeExtPath = ExternalScreenCapture.CaptureForTrade(symbol, type, "CloseExt");
+        var closeExtPath = await ExternalScreenCapture.CaptureForTradeAsync(symbol, type, "CloseExt");
 
         // Telegram push: the 3-chart snapshot + a caption describing the close (symbol, PnL%, etc).
         // Was gated on tradeId > 0 ("this trade reached the API") — but SendTradeCloseTelegramPushAsync
@@ -4484,6 +5429,7 @@ public partial class Form1 : Form
         // Refuerzo group: only the combined result row pushes to Telegram — the 2 source legs
         // close in the same instant with the same chart and would just triple the messages.
         var isReinforcementSourceLeg = tag is { ReinforcementGroupId: not null, IsReinforcementResult: false };
+        var sendClosePush = false;
         if (isReinforcementSourceLeg)
         {
             // no push — covered by the group's result row
@@ -4493,7 +5439,7 @@ public partial class Form1 : Form
                 // Refuerzo result: close photo only — it already shows the result trade's open line.
                 tag!.IsReinforcementResult ? null : tag.EntryImagePath, closeChartPath);
         else
-            _ = SendTradeCloseTelegramPushAsync(symbol, tradeId, type, strike, closeType, entryPrice, exitBid, pnlVal, pnlPctVal, duration, closeChartPath);
+            sendClosePush = true; // after the trades-grid picture below: it goes with the charts and the ToS Imagen
 
         // Screenshot TradeLog (Trades + Logger section of the form) — scroll the just-closed row
         // into view first, per explicit request, so it's actually visible in the capture even if
@@ -4508,13 +5454,19 @@ public partial class Form1 : Form
         }
         await Task.Delay(100); // let UI settle
         var tradeLogPath = CaptureTradeLogScreenshot(symbol, type);
+        if (sendClosePush)
+            _ = SendTradeCloseTelegramPushAsync(symbol, tradeId, type, strike, closeType, entryPrice, exitBid, pnlVal, pnlPctVal, duration, closeChartPath, tradeLogPath);
 
         // RTH_PriceAction note: the Close of this trade, labeled with the moment it closed, with the TradeLog screenshot
         // (taken just above) under the charts. A Refuerzo group closes 3 rows together — only the combined result row
         // writes the entry, not its 2 source legs.
         if (_chartsTabForm != null && _chartsTabForm.Symbol == symbol
             && !(tag is { ReinforcementGroupId: not null, IsReinforcementResult: false }))
+        {
             _chartsTabForm.RecordTradeInPriceAction(isOpen: false, now, tradeLogPath);
+            if (!string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Simulation", StringComparison.OrdinalIgnoreCase))
+                _chartsTabForm.NoteTradeForOneMinute(isOpen: false, now, type, strike); // 1-minute note: Demo / Real only
+        }
         // LogLine($"{nowStr} Screenshot: {tradeLogPath}", Color.DimGray);
 
         // Simulation trades stop here for S3/TradeHistoryStore — the Telegram push above is one
@@ -4522,21 +5474,47 @@ public partial class Form1 : Form
         // explicit request) — writes straight to its own "_Sim_Trades.md" using the LOCAL entry/
         // close/trade-log snapshot paths already captured, no S3 URL needed. The upload below
         // stays real/demo-only — see RecordEntryAsync's matching isSimulation skip on the entry side.
+        // The note's extras: the Open projection (start of the entry) and the pretend trades table at this close. A Refuerzo's two source legs do not
+        // write them — the combined row does.
+        string? noteProjection = null, noteTable = null;
+        if (tag != null && !tag.IsReinforcementResult && tag.ReinforcementGroupId != null) { /* a source leg */ }
+        else if (tag != null)
+        {
+            noteProjection = tag.ProjectionMd;
+            // The 1-minute chart, when its window is open, goes to the right of the trades table (alone when the trade has no table)
+            var oneMinutePath = _chartsTabForm != null && _chartsTabForm.Symbol == symbol ? await _chartsTabForm.CaptureOneMinuteWindowAsync() : null;
+            var closingTrades = tag.RangeTrades ?? new List<PretendTrade>();
+            foreach (var ct in closingTrades.Where(x => x.IsClicked)) ct.ApplyBid(exitBid); // the clicked trade closes at this exit Bid
+            var table = PretendTrades.Table(type.ToUpperInvariant(), closingTrades, oneMinutePath);
+            if (table.Length > 0) noteTable = table;
+        }
+        // The trade's own Demo / Real note (same layout as the practice one), besides the diary below.
+        if (!isSimulation && tag is { FromChartsTab: true } && _chartsTabForm != null && _chartsTabForm.Symbol == symbol
+            && !(tag is { ReinforcementGroupId: not null, IsReinforcementResult: false }))
+        {
+            var real = string.Equals(row.Cells["colTradeDemoReal"].Value?.ToString(), "Real", StringComparison.OrdinalIgnoreCase);
+            var closedLocal = DateTime.Now;
+            var (noteChart, noteGrid) = await _chartsTabForm.CaptureTradeNoteImagesAsync(real, closedLocal, "close");
+            decimal.TryParse(row.Cells["colTradeEntryPrice"].Value?.ToString(), out var noteAsk);
+            _chartsTabForm.WriteTradeNote(real, type.ToUpperInvariant(), strike, tag.ExpirationDate, tag.EntryTime, noteAsk, tag.EntrySpotPrice,
+                noteProjection, tag.NoteOpenChart, tag.NoteOpenGrid, tag.EntryExtImagePath, closedLocal, exitBid, closeType,
+                noteTable, noteChart, noteGrid, closeExtPath);
+        }
         if (isSimulation)
         {
             DailyTradeLogWriter.AppendSimTrade(symbol, type, tag?.EntryTime ?? now, tag?.EntryImagePath, closeChartPath, tradeLogPath,
-                tag?.EntryExtImagePath, closeExtPath);
+                tag?.EntryExtImagePath, closeExtPath, noteProjection, noteTable);
             return;
         }
 
         // Uploads Close + TradeLog (fire-and-forget, doesn't block the row from showing "Closed"),
         // then appends today's Obsidian daily-trade-log entry once both S3 URLs are actually known
         // — EntryImageUrl is already set from when the trade opened.
-        _ = UploadCloseTradeLogAndAppendDailyAsync(closeChartPath, tradeLogPath, symbol, type, tradeId, nowStr, tag?.EntryExtImagePath, closeExtPath);
+        _ = UploadCloseTradeLogAndAppendDailyAsync(closeChartPath, tradeLogPath, symbol, type, tradeId, nowStr, tag?.EntryExtImagePath, closeExtPath, noteProjection, noteTable);
     }
 
     private async Task UploadCloseTradeLogAndAppendDailyAsync(string? closeChartPath, string tradeLogPath,
-        string symbol, string type, int tradeId, string nowStr, string? openExtPath = null, string? closeExtPath = null)
+        string symbol, string type, int tradeId, string nowStr, string? openExtPath = null, string? closeExtPath = null, string? projectionMd = null, string? tradesTableMd = null)
     {
         if (closeChartPath != null)
             await UploadScreenshotAsync(closeChartPath, symbol, type, tradeId, nowStr, TradeImageKind.Close);
@@ -4544,7 +5522,7 @@ public partial class Form1 : Form
 
         if (tradeId == 0) return;
         var trade = TradeHistoryStore.Load().FirstOrDefault(t => t.Id == tradeId);
-        if (trade != null) DailyTradeLogWriter.AppendTrade(trade, openExtPath, closeExtPath);
+        if (trade != null) DailyTradeLogWriter.AppendTrade(trade, openExtPath, closeExtPath, projectionMd, tradesTableMd);
     }
 
     // Combined snapshot of the 3 live charts (1h / 15m RTH / 15m RTH+Overnight) rendered via the
@@ -4622,14 +5600,11 @@ public partial class Form1 : Form
     private async Task SendTradeCloseTelegramPushAsync(
         string symbol, int tradeId, string optionType, string strike, string closeType,
         decimal entryPrice, decimal exitPrice, decimal pnl, decimal pnlPercent, TimeSpan duration,
-        string? imagePath)
+        string? imagePath, string? tradeLogPath)
     {
         try
         {
-            if (imagePath == null) return; // no Live Chart open for this symbol — nothing to attach
-
-            var (botToken, chatId) = TelegramSettingsStore.Load();
-            if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
+            if (!IsTelegramEnabledFor(symbol)) return; // the symbol's Telegram checkbox is off: no pushes at all
 
             var pnlSign = pnl >= 0 ? "+" : string.Empty;
             var caption =
@@ -4638,9 +5613,13 @@ public partial class Form1 : Form
                 $"PnL: {pnlSign}{pnl:F2} ({pnlSign}{pnlPercent:F1}%)\n" +
                 $"Duration: {duration:hh\\:mm\\:ss}";
 
-            var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, imagePath, caption);
-            if (ok && messageId.HasValue)
-                TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "TradeClose", DateTime.Now));
+            // One message after the other: the charts (panels 1 + 2), the trades grid and the ToS Imagen of the symbol (when its window is open).
+            var images = new List<(string Path, string Label)>();
+            if (imagePath != null) images.Add((imagePath, "Charts 1h / 15m"));
+            if (tradeLogPath != null) images.Add((tradeLogPath, "Grid de trades"));
+            if (_chartsTabForm != null && _chartsTabForm.Symbol == symbol && await _chartsTabForm.CaptureTosImageFileAsync() is { } tosPath)
+                images.Add((tosPath, "ToS Imagen"));
+            await SendClosePhotosAsync(symbol, caption, images);
         }
         catch
         {
@@ -4648,10 +5627,41 @@ public partial class Form1 : Form
         }
     }
 
+    // The photos of a closed trade or practice, one message after the other (the caption of the result, then the label of each picture).
+    // The symbol's Telegram checkbox gates it. Never throws.
+    internal static async Task SendClosePhotosAsync(string symbol, string caption, List<(string Path, string Label)> images)
+    {
+        try
+        {
+            if (images.Count == 0 || !IsTelegramEnabledFor(symbol)) return;
+            var (botToken, chatId) = TelegramSettingsStore.Load();
+            if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
+            await SendDescriptionAndPhotosAsync(botToken, chatId, symbol, "TradeClose", caption, images.Select(i => i.Path));
+        }
+        catch { /* best-effort: a Telegram / network failure never touches the closed trade */ }
+    }
+
+    // The description once, as its own text message, and then each picture with no caption. Every message id is kept so
+    // "Eliminar pushes de Telegram" removes them all.
+    private static async Task SendDescriptionAndPhotosAsync(string botToken, string chatId, string symbol, string kind, string description, IEnumerable<string> paths)
+    {
+        void Keep(bool ok, long? messageId)
+        {
+            if (ok && messageId.HasValue) TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, kind, DateTime.Now));
+        }
+        var (sent, _, textId) = await TelegramNotifier.SendAsync(botToken, chatId, description, symbol);
+        Keep(sent, textId);
+        foreach (var path in paths)
+        {
+            var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path);
+            Keep(ok, messageId);
+        }
+    }
+
     // Same-day (0DTE) Simulation trade that expired unattended (never manually closed) — per
     // explicit request, pushes BOTH the entry and close chart snapshots (Telegram has no
-    // multi-photo caption API, so this sends two separate photo messages, entry first) with a
-    // caption that's explicit about this being a Simulation-only expiration, not a real/demo trade.
+    // multi-photo caption API, so this sends the description and then two photo messages, entry first), with a
+    // description that's explicit about this being a Simulation-only expiration, not a real/demo trade.
     private async Task SendSimulationExpiredTelegramPushAsync(
         string symbol, string optionType, string strike, decimal entryPrice, decimal exitPrice,
         decimal pnl, decimal pnlPercent, string? entryImagePath, string? closeImagePath)
@@ -4659,6 +5669,7 @@ public partial class Form1 : Form
         try
         {
             if (entryImagePath == null && closeImagePath == null) return; // nothing to attach
+            if (!IsTelegramEnabledFor(symbol)) return; // the symbol's Telegram checkbox is off: no pushes at all
 
             var (botToken, chatId) = TelegramSettingsStore.Load();
             if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId)) return;
@@ -4669,18 +5680,8 @@ public partial class Form1 : Form
                 $"Entry: {entryPrice:F2}  Exit: {exitPrice:F2}\n" +
                 $"PnL: {pnlSign}{pnl:F2} ({pnlSign}{pnlPercent:F1}%)";
 
-            if (entryImagePath != null)
-            {
-                var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, entryImagePath, caption);
-                if (ok && messageId.HasValue)
-                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "SimulationExpired", DateTime.Now));
-            }
-            if (closeImagePath != null)
-            {
-                var (ok, _, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, closeImagePath, caption);
-                if (ok && messageId.HasValue)
-                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, symbol, "SimulationExpired", DateTime.Now));
-            }
+            await SendDescriptionAndPhotosAsync(botToken, chatId, symbol, "SimulationExpired", caption,
+                new[] { entryImagePath, closeImagePath }.OfType<string>());
         }
         catch
         {
@@ -5090,6 +6091,7 @@ public partial class Form1 : Form
                                   Dictionary<(string, decimal, DateOnly), OptionQuoteDto> putMap)
     {
         var rowsToClose = new List<(DataGridViewRow Row, decimal CurrentBid)>();
+        var stopRows = new List<DataGridViewRow>();
 
         foreach (DataGridViewRow row in dgvTrades.Rows)
         {
@@ -5116,6 +6118,13 @@ public partial class Form1 : Form
             var pnl        = Math.Round((currentBid - entryPrice) * contracts * 100, 2);
             var pnlPct     = entryPrice > 0 ? Math.Round((currentBid - entryPrice) / entryPrice * 100, 1) : 0;
 
+            if (tag.RangeTrades is { Count: > 0 } pretend)
+            {
+                var pretendMap = type == "CALL" ? callMap : putMap;
+                foreach (var pt in pretend)
+                    if (pretendMap.TryGetValue((type, pt.Strike, tag.ExpirationDate), out var pq)) pt.ApplyBid(pq.Bid, pq.SpotPrice);
+            }
+
             row.Cells["colTradeCBid"].Value                  = currentBid.ToString("F2");
             row.Cells["colTradeCBid"].Style.ForeColor        = Color.Orange;
             row.Cells["colTradeCBid"].Style.Font             = new Font(dgvTrades.Font, FontStyle.Bold);
@@ -5124,7 +6133,7 @@ public partial class Form1 : Form
 
             // Color PnL
             row.Cells["colTradePnL"].Style.ForeColor        = pnl >= 0 ? Color.Green : Color.Red;
-            row.Cells["colTradePnLPercent"].Style.ForeColor = pnlPct >= 0 ? Color.Green : Color.Red;
+            row.Cells["colTradePnLPercent"].Style.ForeColor = pnlPct >= 0 ? Color.DarkGreen : Color.Red;
             row.Cells["colTradePnLPercent"].Style.Font      = new Font(dgvTrades.Font, FontStyle.Bold);
 
             UpdatePnLMinMax(row, pnlPct, DateTime.Now.ToString("HH:mm:ss"));
@@ -5134,7 +6143,12 @@ public partial class Form1 : Form
             // Plain real trades (no target order) are manual-close only; Trade-Target rows still
             // auto-close here to mirror the real LIMIT order closing on the server.
             var suppressAutoClose = row.Tag is TradeRowTag { SuppressAutoClose: true };
-            if (!suppressAutoClose
+            // StopLoss% (typed in the Charts tab) works for every trade, with or without a target.
+            if (!ChainStale && row.Tag is TradeRowTag { StopLossPct: { } stop, StopFired: false } && currentBid > 0 && pnlPct <= -stop)
+            {
+                stopRows.Add(row);
+            }
+            else if (!suppressAutoClose
                 && !ChainStale // a frozen chain must not close trades at the first fresh poll (seen 19-oct 10:18:19)
                 && decimal.TryParse(row.Cells["colTradeTBid"].Value?.ToString(), out var targetBid)
                 && targetBid > 0 && currentBid >= targetBid)
@@ -5142,6 +6156,8 @@ public partial class Form1 : Form
                 rowsToClose.Add((row, currentBid));
             }
         }
+
+        foreach (var row in stopRows) FireStopLoss(row);
 
         // Fire target closes after iterating so the loop isn't re-entered mid-enumeration.
         // Refuerzo groups: all 3 linked rows share the same (Type, Strike) quote, so they can all
@@ -5209,11 +6225,11 @@ public partial class Form1 : Form
         }
     }
 
-    private static decimal GetPositionSize()
+    private static decimal GetPositionSize(BalanceMode mode)
     {
-        var balance = BalanceStore.Load(CurrentBalanceMode);
+        var balance = BalanceStore.Load(mode);
         if (!decimal.TryParse(PositionSizeSettingsStore.Load(), out var pct)) return 0;
-        return BalanceStore.PositionAmount(CurrentBalanceMode, balance, pct);
+        return BalanceStore.PositionAmount(mode, balance, pct);
     }
 
     /// Formats spread: removes "0." prefix and leading zeros.
@@ -5221,7 +6237,7 @@ public partial class Form1 : Form
     private static string FormatStrike(decimal value) =>
         value % 1 == 0 ? value.ToString("F0") : value.ToString("F2");
 
-    private static string FormatSprd(decimal value)
+    internal static string FormatSprd(decimal value)
     {
         // Round to 2 decimals first to avoid floating point issues (e.g. 0.36-0.35 = 0.009999...)
         var rounded = Math.Round(value, 2);
@@ -5239,26 +6255,35 @@ public partial class Form1 : Form
         return contracts.ToString("F0");
     }
 
-    internal static string GetContractsValue(decimal ask)
+    // Without a mode: the one of the trade radios (the Conts column).
+    internal static string GetContractsValue(decimal ask) => GetContractsValue(ask, CurrentBalanceMode);
+
+    internal static string GetContractsValue(decimal ask, BalanceMode mode)
     {
-        var selected = ContractsSettingsStore.Load();
+        var selected = ContractsSettingsStore.Load(mode);
         if (selected != "PositionSize" && int.TryParse(selected, out var fixedCount))
             return fixedCount.ToString();
-        return CalcContracts(GetPositionSize(), ask);
+        return CalcContracts(GetPositionSize(mode), ask);
     }
 
     private void BtnSaveTickers_Click(object? sender, EventArgs e)
     {
-        var tickers = dgvTickers.Rows
-            .Cast<DataGridViewRow>()
-            .Select(r => new TickerEntry(
-                r.Cells["colSymbol"].Value?.ToString() ?? string.Empty,
-                r.Cells["colLow"].Value?.ToString() ?? string.Empty,
-                r.Cells["colHigh"].Value?.ToString() ?? string.Empty,
-                r.Cells["colExpDate"].Value?.ToString() ?? string.Empty))
-            .ToList();
+        dgvTickers.EndEdit();
+        // the grid only shows 4 of a ticker's settings: the others (polling, strike count, AWS, Telegram, daily lines) are kept from the file
+        var saved = TickerSettingsStore.Load();
+        var tickers = new List<TickerEntry>();
+        foreach (DataGridViewRow r in dgvTickers.Rows)
+        {
+            string Cell(string name) => r.Cells[name].Value?.ToString()?.Trim() ?? string.Empty;
+            var symbol = Cell("colSymbol");
+            if (symbol.Length == 0) continue; // an empty row (or a ticker being removed by clearing its symbol)
+            var entry = saved.FirstOrDefault(t => t.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase))
+                        ?? new TickerEntry(symbol, string.Empty, string.Empty, string.Empty);
+            tickers.Add(entry with { Symbol = symbol, Low = Cell("colLow"), High = Cell("colHigh"), ExpDate = Cell("colExpDate") });
+        }
 
         TickerSettingsStore.Save(tickers);
+        LoadTickers();
         LoadTickerButtons();
         LoadCoordsButtons();
     }

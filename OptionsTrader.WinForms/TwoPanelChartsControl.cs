@@ -27,6 +27,145 @@ namespace OptionsTrader.WinForms;
 // panel 1/2 — see AthCheckBox/HLineButton/TextButton/ChartTextTextBox/OnTextPlaced below.
 public class TwoPanelChartsControl : UserControl
 {
+    // "ToS Imagen": one window per instance; a second click brings it to the front. It goes with this control.
+    private ToSImageForm? _tosImage;
+
+    internal void ShowTosImage()
+    {
+        if (_rthPanel is not { } panel) return;
+        if (_tosImage is { IsDisposed: false } open)
+        {
+            if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+            open.Activate();
+            return;
+        }
+        var window = new ToSImageForm(_symbol, panel.GetMinuteCandles, panel.GetBarSpacingAsync, tradeMarks: () => panel.TradeSpotMarks, strikeLines: panel.GetStrikeLinesAsync);
+        _tosImage = window;
+        window.AttachPLines(panel.PLines);
+        window.ZoneFired += row => _ = SendZoneSignalAsync(window, row);
+        window.EtfsRequested += () => _form1.ShowEtfTosImages(panel.GetBarSpacingAsync); // the ETFs window draws its candles as wide as this panel 2's
+        void CloseWithCharts(object? s, EventArgs e) { if (!window.IsDisposed) window.Close(); }
+        Disposed += CloseWithCharts;
+        window.FormClosed += (s, e) => Disposed -= CloseWithCharts;
+        window.Show();
+    }
+
+    // A rebound signal at one of the user's zones: the options grid scrolls to the side that trades it (Supply -> Puts below, Demand -> Calls
+    // above) and then three images go to Telegram: ToS Imagen, panels 1 + 2 together and the options grid. Sent every time, whatever the
+    // ticker's Telegram toggle says. An image that cannot be taken does not hold back the others.
+    private async Task SendZoneSignalAsync(ToSImageForm window, ZoneJournal.Row row)
+    {
+        try
+        {
+            if (IsDisposed) return;
+            var supply = row.Kind == "SZ";
+            ScrollOptionsGridToSide(supply);
+            await Task.Delay(800); // the grid and the signal arrow are on screen by now
+
+            var (botToken, chatId) = TelegramSettingsStore.Load();
+            if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId))
+            {
+                LogTelegramPushFailure("Bot Token o Chat ID vacío");
+                return;
+            }
+
+            var folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var stem = Path.Combine(folder, $"{_symbol.TrimStart('$')}_Zona_{DateTime.Now:yyyyMMdd_HHmmss}");
+            var images = new List<(string Path, string Label)>();
+
+            try // the grid first: right after the scroll, before a refresh can move it
+            {
+                if (_tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+                {
+                    using var bmp = new Bitmap(tabs.Width, tabs.Height);
+                    tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
+                    bmp.Save(stem + "_opts.png", System.Drawing.Imaging.ImageFormat.Png);
+                    images.Add((stem + "_opts.png", supply ? "Opciones (Puts)" : "Opciones (Calls)"));
+                }
+            }
+            catch (Exception ex) { LogTelegramPushFailure($"grid de opciones: {ex.Message}"); }
+
+            try
+            {
+                if (!window.IsDisposed && await window.CaptureChartPngAsync() is { } png)
+                {
+                    await File.WriteAllBytesAsync(stem + "_tos.png", png);
+                    images.Insert(0, (stem + "_tos.png", "ToS Imagen"));
+                }
+                else LogTelegramPushFailure("ToS Imagen no se pudo capturar (¿minimizada?)");
+            }
+            catch (Exception ex) { LogTelegramPushFailure($"ToS Imagen: {ex.Message}"); }
+
+            try
+            {
+                using var combined = await CaptureCombinedChartImageAsync();
+                if (combined != null)
+                {
+                    combined.Save(stem + "_charts.png", System.Drawing.Imaging.ImageFormat.Png);
+                    images.Insert(Math.Min(1, images.Count), (stem + "_charts.png", "Charts 1h / 15m"));
+                }
+                else LogTelegramPushFailure("No se pudo capturar el snapshot combinado de los charts.");
+            }
+            catch (Exception ex) { LogTelegramPushFailure($"charts: {ex.Message}"); }
+
+            var caption = $"{_symbol} — Rebote en {(supply ? "Supply" : "Demand")} {row.Proximal:F2} / {row.Distal:F2} · vela {row.FiredBar}";
+            foreach (var (path, label) in images)
+            {
+                var (ok, detail, messageId) = await TelegramNotifier.SendPhotoAsync(botToken, chatId, path, $"{caption}\n{label}");
+                if (ok && messageId.HasValue)
+                    TelegramPushStore.Append(new TelegramPush(messageId.Value, chatId, _symbol, "ZoneSignal", DateTime.Now));
+                if (!ok) LogTelegramPushFailure(detail);
+            }
+        }
+        catch (Exception ex) { LogTelegramPushFailure(ex.Message); }
+    }
+
+    // The ToS Imagen window's picture as a file (for Telegram), or null when that window is not open or cannot be captured (minimized). Never throws.
+    // Settings > BB Vol: shows or hides the arrows of panel 2.
+    internal void ApplyBbVolVisibility(bool visible) { if (_rthPanel != null) _ = _rthPanel.SetBbVolVisibleAsync(visible); }
+
+    internal async Task<string?> CaptureTosImageFileAsync()
+    {
+        try
+        {
+            if (_tosImage is not { IsDisposed: false } window) { LogTelegramPushFailure("ToS Imagen cerrada: se envía sin ella"); return null; }
+            if (await window.CaptureChartPngAsync() is not { } png) { LogTelegramPushFailure("ToS Imagen no se pudo capturar (¿minimizada?)"); return null; }
+            var folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{_symbol.TrimStart('$')}_Close_{DateTime.Now:yyyyMMdd_HHmmss_fff}_tos.png");
+            await File.WriteAllBytesAsync(path, png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    // The trades grid of this control (where the practices live) as a file for Telegram. Null when it cannot be drawn.
+    private string? SaveTradesGridPicture()
+    {
+        try
+        {
+            if (_dgvTrades is not { IsHandleCreated: true, Width: > 0, Height: > 0 } grid) return null;
+            var folder = @"C:\OptionsTraderPush";
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{_symbol.TrimStart('$')}_Close_{DateTime.Now:yyyyMMdd_HHmmss_fff}_trades.png");
+            using var bmp = new Bitmap(grid.Width, grid.Height);
+            grid.DrawToBitmap(bmp, new Rectangle(Point.Empty, grid.Size));
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    internal Label PollingTimeLabel { get; } = new()
+    {
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.TopLeft,
+        Padding = new Padding(14, 2, 0, 0),
+        Font = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold),
+        ForeColor = Color.DarkGoldenrod
+    };
+
     private readonly SchwabStreamerClient _historyClient;
     private readonly ICandleFeed _liveFeed;
     private readonly string _symbol;
@@ -296,17 +435,30 @@ public class TwoPanelChartsControl : UserControl
     // GetQuoteSnapshot) — clicking Strike forwards into Form1.TriggerQuoteStrikeClick, which runs
     // the exact same click handler Form1's own grid would (same currently-selected trade mode).
     // +1C / +1P state and the strikes they currently show (per grid: Hoy and Próxima have their own chain).
-    private bool _showFirstItmCall, _showFirstItmPut;
+    private int _itmCallCount, _itmPutCount; // how many ITM strikes of each side the "+1C" / "+1P" buttons have added (Reset sets both to 0)
     private HashSet<(string Type, decimal Strike)> _firstItmToday = new();
     private HashSet<(string Type, decimal Strike)> _firstItmNext = new();
     // Expiration of each options grid (from its latest snapshot) — the strike highlight is per expiration.
     private DateOnly? _todayExpiration, _nextExpiration;
 
-    private HashSet<(string Type, decimal Strike)> FirstItmStrikes(IEnumerable<OptionQuoteDto> allQuotes)
+    private readonly AutoItmStrikes _autoItm = new();
+
+    // The ITM strikes a grid shows: those asked with the 1st ITM buttons, plus the ones it shows by itself (see AutoItmStrikes).
+    private HashSet<(string Type, decimal Strike)> FirstItmStrikes(IReadOnlyCollection<OptionQuoteDto> allQuotes,
+        IEnumerable<OptionQuoteDto> otmCalls, IEnumerable<OptionQuoteDto> otmPuts, TickerEntry ticker)
     {
         var shown = new HashSet<(string Type, decimal Strike)>();
-        if (_showFirstItmCall && Form1.FirstItmStrike(allQuotes, isCall: true) is { } call) shown.Add(("CALL", call));
-        if (_showFirstItmPut && Form1.FirstItmStrike(allQuotes, isCall: false) is { } put) shown.Add(("PUT", put));
+        foreach (var k in Form1.ItmStrikes(allQuotes, isCall: true, _itmCallCount)) shown.Add(("CALL", k));
+        foreach (var k in Form1.ItmStrikes(allQuotes, isCall: false, _itmPutCount)) shown.Add(("PUT", k));
+        foreach (var (type, isCall, otm) in new[] { ("CALL", true, otmCalls), ("PUT", false, otmPuts) })
+        {
+            var side = isCall ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var expiration = allQuotes.FirstOrDefault()?.ExpirationDate;
+            foreach (var k in _autoItm.Pick($"{_symbol}|{expiration:yyyyMMdd}|{type}",
+                Form1.ItmStrikes(allQuotes, isCall, 2).ToList(), otm.Select(q => q.Ask).ToList(),
+                strike => allQuotes.FirstOrDefault(q => q.OptionType == side && q.StrikePrice == strike)?.Ask, ticker.Low, ticker.High))
+                shown.Add((type, k));
+        }
         return shown;
     }
 
@@ -432,10 +584,21 @@ public class TwoPanelChartsControl : UserControl
 
     // Green "Stk=xxx" line at trade open — panel 2 (15m RTH) only, same pattern as
     // MarkEntrySpotOnRthChartAsync above.
-    public async Task MarkStrikeOnRthChartAsync(decimal strike)
+    public async Task MarkStrikeOnRthChartAsync(decimal strike, bool dashed = false, string? color = null)
     {
-        if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike);
+        if (_rthPanel != null) await _rthPanel.MarkStrikeAsync(strike, dashed, color);
     }
+
+    // At a trade's close: entry Ask and PnL% over the Stk line of each strike (the clicked one and, as visual information, its range).
+    public async Task MarkStrikeResultsOnRthChartAsync(IEnumerable<(decimal Strike, decimal Ask, decimal? Pct)> results)
+    {
+        if (_rthPanel == null) return;
+        foreach (var r in results) await _rthPanel.SetStrikeResultAsync(r.Strike, r.Ask, r.Pct);
+    }
+
+    // A practice's lines: orange, the colour its Ask cell takes. The clicked strike solid, the others of its range dashed (half length).
+    private const string PracticeLineColor = "#ffa500";
+
 
     // "ΔS=value" label at trade close — panel 2 (15m RTH) only, same pattern as
     // MarkEntrySpotOnRthChartAsync above.
@@ -477,6 +640,283 @@ public class TwoPanelChartsControl : UserControl
 
     private sealed record PrLiveRequest(DateOnly Day, string Label, string FileName, bool IsEvent, string? TradeLogPath = null);
 
+    // ===== 1-minute note (Charts tab): the same two images as the candle closes (combined panel 1 + 2 and the external screen),
+    // once per minute from 9:30 to 11:00 Eastern, while the "1m MD" checkbox of the Settings tab is checked (global: every symbol, every control).
+    // Only the symbol on screen is captured — CapturePreview needs the chart composited — and the others write nothing.
+    private static readonly TimeOnly OneMinStart = new(9, 30);
+    private static readonly TimeOnly OneMinEnd = new(11, 0);
+    internal static bool OneMinEnabled { get; set; } = true; // Settings tab checkbox; not persisted: every launch starts checked
+    private SimPriceActionRun? _omRun;
+    private DateOnly _omRunDay;
+    private TabControl? _tabOptions; // the Hoy / Próxima options grid, written as HTML tables in the 1-minute note
+    private readonly Dictionary<DataGridView, DataGridViewCellFormattingEventHandler> _optionsFormatters = new(); // each options grid's own cell styling
+
+    // The form's polling time of the data now in the options grid (the label under "Fetch Quotes"), for the tables' CALLS header.
+    private string? _gridPollTime;
+    private bool _newPollData;
+
+    // The options grid of the selected tab (Hoy / Próxima) as two HTML tables, Calls above and Puts below, one line (the note is
+    // read line by line). Same rows, text and colors as the grid: every cell's style comes from the grid's own CellFormatting
+    // handler; the Strike button is drawn like its CellPainting. Null when there is nothing to show.
+    private string? BuildOptionsHtml()
+    {
+        try
+        {
+            if (_tabOptions?.SelectedTab?.Controls.OfType<DataGridView>().FirstOrDefault() is not { } grid || !_optionsFormatters.TryGetValue(grid, out var format)) return null;
+            if (grid.Rows.Count == 0) return null;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string Hex(Color c) => $"#{c.R:x2}{c.G:x2}{c.B:x2}";
+            var expiration = grid == _dgvOptions ? _todayExpiration : _nextExpiration;
+            var tabName = _tabOptions.SelectedTab.Text;
+            var cols = new[] { "colStrikeLive", "colBidLive", "colAskLive", "colSprdLive", "colContsLive", "colLevelLive", "colRangeLive" };
+            const string headStyle = "background:#f0f0f0;color:#111111;white-space:nowrap;border:1px solid #bbb;padding:1px 3px;text-align:center";
+            const string cellBorder = "border:1px solid #ddd;padding:1px 3px;text-align:center;white-space:nowrap"; // "0.45 - 0.95" stays on one line
+
+            // the form's polling time, in its own color (red while the chain is frozen)
+            var pollHtml = string.IsNullOrEmpty(_gridPollTime) ? string.Empty
+                : $" · <span style=\"color:{(Form1.ChainStale ? "#ff0000" : Hex(Color.DarkGoldenrod))}\">{System.Net.WebUtility.HtmlEncode(_gridPollTime)}</span>";
+
+            string Table(string title, string type, string titleExtra = "")
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append("<table style=\"border-collapse:collapse;font-size:12px;margin-bottom:3px\"><tr><th colspan=\"7\" style=\"background:#e6f4ff;color:#111111;text-align:left;padding:1px 4px\">")
+                  .Append(System.Net.WebUtility.HtmlEncode(title)).Append(titleExtra).Append("</th></tr><tr>");
+                foreach (var name in cols) sb.Append("<th style=\"").Append(headStyle).Append("\">").Append(System.Net.WebUtility.HtmlEncode(grid.Columns[name]!.HeaderText)).Append("</th>");
+                sb.Append("</tr>");
+                var any = false;
+                for (var r = 0; r < grid.Rows.Count; r++)
+                {
+                    var row = grid.Rows[r];
+                    if (!string.Equals(row.Tag as string, type, StringComparison.Ordinal)) continue;
+                    any = true;
+                    sb.Append("<tr>");
+                    foreach (var name in cols)
+                    {
+                        var cell = row.Cells[name];
+                        var text = System.Net.WebUtility.HtmlEncode(cell.Value?.ToString() ?? string.Empty);
+                        if (name == "colStrikeLive")
+                        {
+                            // the button, same rule as the CellPainting: green Call / red Put, light gray when blocked
+                            var disabled = !decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid) || bid == 0m
+                                || !int.TryParse(row.Cells["colContsLive"].Value?.ToString(), out var conts) || conts == 0 || Form1.ChainStale;
+                            var btn = disabled ? Color.LightGray : (type == "PUT" ? Color.Red : Color.DarkGreen);
+                            sb.Append("<td style=\"background:#ffffff;border:1px solid #ddd;padding:2px;text-align:center\"><span style=\"display:block;background:").Append(Hex(btn)).Append(";color:")
+                              .Append(disabled ? "#808080" : "#ffffff").Append(";font-weight:bold;padding:1px 0;border:1px solid ").Append(Hex(ControlPaint.Dark(btn, 0.2f))).Append("\">").Append(text).Append("</span></td>");
+                            continue;
+                        }
+                        var style = cell.InheritedStyle.Clone();
+                        format(grid, new DataGridViewCellFormattingEventArgs(cell.ColumnIndex, r, cell.Value, typeof(string), style));
+                        var css = string.Create(inv, $"{cellBorder};background:{Hex(style.BackColor)};color:{Hex(style.ForeColor)}");
+                        if (style.Font is { } f)
+                        {
+                            if (f.Bold) css += ";font-weight:bold";
+                            if (f.Size > grid.Font.Size + 0.5f) css += ";font-size:1.2em";
+                        }
+                        sb.Append("<td style=\"").Append(css).Append("\">").Append(text).Append("</td>");
+                    }
+                    sb.Append("</tr>");
+                }
+                sb.Append("</table>");
+                return any ? sb.ToString() : string.Empty;
+            }
+
+            var title = string.Create(inv, $"{tabName}{(expiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty)}");
+            var html = Table($"{title} · CALLS", "CALL", pollHtml) + Table("PUTS", "PUT");
+            return html.Length == 0 ? null : html;
+        }
+        catch { return null; } // best effort: the note then has no options table
+    }
+    // Practice / Demo / Real positions opened or closed since the last 1-minute entry (their caption goes on that entry).
+    private readonly List<(bool IsOpen, DateTime LocalTime, string Type, string Strike)> _omPendingTrades = new();
+
+    // Called when a Demo / Real trade of this symbol (from Form1; Simulation never calls it) or a practice opens or closes. Only while
+    // the 1-minute note is on and inside its 9:30-11:00 window; the grid itself is photographed by the next minute entry, not now.
+    public void NoteTradeForOneMinute(bool isOpen, DateTime localTime, string type, string strike)
+    {
+        if (!OneMinEnabled || IsDisposed || !EnsurePriceActionClaim()) return;
+        var t = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
+        if (t < OneMinStart || t >= OneMinEnd.AddMinutes(1)) return;
+        _omPendingTrades.Add((isOpen, localTime, type, strike));
+    }
+    private (DateOnly Day, int Minute) _omLastKey;
+
+    // The picture of the trades grid for the 1-minute note: the header and only the open positions (Practice / Demo / Real), plus those
+    // just closed — drawn on a copy of the grid, so none is left out for being scrolled out of view. Null when there is nothing to show.
+    private Bitmap? CaptureTradesForOneMinute()
+    {
+        string Cell(DataGridViewRow r, string name) => r.Cells[name].Value?.ToString() ?? string.Empty;
+        var justClosed = _omPendingTrades.Where(p => !p.IsOpen).Select(p => p.LocalTime.ToString("HH:mm:ss")).ToHashSet();
+        var rows = _dgvTrades.Rows.Cast<DataGridViewRow>().Where(r =>
+            Cell(r, "colTradeTimeLive").Length > 0 && Cell(r, "colTradeDemoRealLive") is "Practice" or "Demo" or "Real"
+            && (Cell(r, "colTradeExitTimeLive") is var exit && (exit.Length == 0 || justClosed.Contains(exit)))).ToList();
+        if (rows.Count == 0) return null;
+
+        using var copy = new DataGridView
+        {
+            Font = _dgvTrades.Font, RowHeadersVisible = false, AllowUserToAddRows = false, ScrollBars = ScrollBars.None,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing, ColumnHeadersHeight = _dgvTrades.ColumnHeadersHeight,
+            DefaultCellStyle = _dgvTrades.DefaultCellStyle.Clone(), BackgroundColor = _dgvTrades.BackgroundColor, GridColor = _dgvTrades.GridColor
+        };
+        foreach (DataGridViewColumn column in _dgvTrades.Columns) copy.Columns.Add((DataGridViewColumn)column.Clone());
+        foreach (var source in rows)
+        {
+            var row = copy.Rows[copy.Rows.Add(source.Cells.Cast<DataGridViewCell>().Select(c => c.Value).ToArray())];
+            row.DefaultCellStyle = source.DefaultCellStyle.Clone();
+            for (var i = 0; i < source.Cells.Count; i++)
+                if (source.Cells[i].HasStyle) row.Cells[i].Style = source.Cells[i].Style.Clone();
+        }
+        copy.Size = new Size(copy.Columns.GetColumnsWidth(DataGridViewElementStates.Visible) + 2,
+            copy.ColumnHeadersHeight + copy.Rows.GetRowsHeight(DataGridViewElementStates.Visible) + 2);
+        _ = copy.Handle;
+        copy.CurrentCell = null;
+        copy.ClearSelection();
+        var image = new Bitmap(copy.Width, copy.Height);
+        copy.DrawToBitmap(image, new Rectangle(Point.Empty, copy.Size));
+        return image;
+    }
+    private int _omRunGeneration;
+    private bool _omWorking;
+    private static int _omGeneration; // bumped by the Settings delete button so a capture already in flight does not recreate the note
+
+    // Trend CSVs (see TrendDayRecorder): from 9:29:45 to 9:30:30 ET, with live ticks, the initial state of the day is taken (once).
+    private static readonly TimeOnly TrendSnapshotAt = new(9, 29, 45);
+
+    private void TrendDayTick()
+    {
+        if (IsDisposed || _hourlyPanel == null || _rthPanel == null) return;
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        if (now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
+        var t = TimeOnly.FromDateTime(now);
+        if (t < TrendSnapshotAt || t >= new TimeOnly(9, 30, 30)) return;
+        if (!EnsurePriceActionClaim()) return;               // one control per symbol records
+        if (_lastLiveSpotPrice is not { } price) return;      // no price yet
+        if (DateTime.UtcNow - _rthPanel.LastTickUtc > LateCandleTolerance) return; // no ticks: market closed
+        if (_hourlyPanel.CurrentTrendWords() is not { } words) return;
+        var exposed = _rthPanel.GetBollingerDirection(price) != BollingerDirection.None; // outside the 15m RTH Bollinger(20,2)
+        TrendDayRecorder.TakeSnapshot(_symbol, words.Long, words.Short, exposed, TrendLog);
+    }
+
+    private void TrendLog(string message)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(() => AppendLog($"{DateTime.Now:HH:mm:ss}  {message}{Environment.NewLine}")); } catch { /* closing */ }
+    }
+
+    private void OneMinuteTick()
+    {
+        if (!OneMinEnabled || IsDisposed || _omWorking) return;
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        if (now.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return;
+        var t = TimeOnly.FromDateTime(now);
+        if (t >= OneMinEnd.AddMinutes(1)) _omPendingTrades.Clear(); // no later entry to carry them
+        if (t < OneMinStart || t >= OneMinEnd.AddMinutes(1)) return;
+        var key = (DateOnly.FromDateTime(now), (int)t.ToTimeSpan().TotalMinutes);
+        if (key == _omLastKey) return;
+        if (!IsPriceActionVisible() || !EnsurePriceActionClaim()) return; // not the symbol on screen: nothing, not even a note
+        _omLastKey = key;
+        // "1 - 1/15": the 15-minute candle of the day (1 = 9:30-9:45) and the minute inside it of the 1-minute candle that has JUST
+        // CLOSED at this time (9:31:00 = the 9:30 candle = 1/15, 9:45:00 = the 9:44 candle = 15/15 of candle 1). The 9:30:00 entry has no
+        // closed candle yet: just the time.
+        var closedMinute = key.Item2 - (int)OneMinStart.ToTimeSpan().TotalMinutes - 1; // 0-based minute of the closed candle; -1 at 9:30
+        var label = closedMinute < 0 ? $"{now:HH:mm:00}" : $"{now:HH:mm:00} · {closedMinute / 15 + 1} - {closedMinute % 15 + 1}/15";
+        _ = CaptureOneMinuteAsync(key.Item1, label, $"{now:HHmm}.png");
+    }
+
+    private async Task CaptureOneMinuteAsync(DateOnly day, string label, string fileName)
+    {
+        _omWorking = true;
+        var generation = _omGeneration;
+        try
+        {
+            if (_omRun == null || _omRunDay != day || _omRunGeneration != generation)
+            {
+                _omRun = SimPriceActionMarkdownWriter.CreateOneMinuteRun(_symbol, day); // fresh run = the note gets its header again
+                _omRunDay = day;
+                _omRunGeneration = generation;
+            }
+            var run = _omRun;
+            string? imagePath = null, externalPath = null, optionsPath = null, optionsHtml = null, tradesPath = null, tradeCaption = null, note = null;
+            try
+            {
+                await Task.Delay(PriceActionPaintDelay);
+                if (IsDisposed) return;
+                if (DateTime.UtcNow - (_rthPanel?.LastTickUtc ?? DateTime.UtcNow) > LateCandleTolerance)
+                    note = "sin imagen: sin ticks";
+                else
+                {
+                    externalPath = await ExternalScreenCapture.CaptureToFileAsync(_symbol,
+                        Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_ext.png"));
+                    if (!IsPriceActionVisible()) note = "sin imagen: chart no visible";
+                    else
+                    {
+                        using var img = await CaptureCombinedChartImageAsync();
+                        if (img != null)
+                        {
+                            Directory.CreateDirectory(run.ImageFolder);
+                            imagePath = Path.Combine(run.ImageFolder, fileName);
+                            img.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        // The options grid exactly as on screen (the selected Hoy / Próxima tab); best-effort, never blocks the rest.
+                        optionsHtml = BuildOptionsHtml(); // hand-made tables (Calls above, Puts below); the picture is only the fallback
+                        try
+                        {
+                            if (optionsHtml == null && _tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+                            {
+                                using var bmp = new Bitmap(tabs.Width, tabs.Height);
+                                tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
+                                Directory.CreateDirectory(run.ImageFolder);
+                                optionsPath = Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_opts.png");
+                                bmp.Save(optionsPath, System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                        }
+                        catch { optionsPath = null; }
+                        // The trades grid right now (its live PnL): every minute while a Practice / Demo / Real position is open, and once more
+                        // after its Close; one caption per Open / Close since the last entry.
+                        try
+                        {
+                            using var bmp = CaptureTradesForOneMinute();
+                            if (bmp != null)
+                            {
+                                Directory.CreateDirectory(run.ImageFolder);
+                                tradesPath = Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(fileName) + "_trades.png");
+                                bmp.Save(tradesPath, System.Drawing.Imaging.ImageFormat.Png);
+                                if (_omPendingTrades.Count > 0)
+                                    tradeCaption = string.Join("<br>", _omPendingTrades.Select(p =>
+                                        $"_{(p.IsOpen ? "Open" : "Close")} {TimeZoneInfo.ConvertTime(p.LocalTime, EasternZone):HH:mm:ss} · {p.Type} {p.Strike}_"));
+                                _omPendingTrades.Clear();
+                            }
+                        }
+                        catch { tradesPath = null; tradeCaption = null; }
+                    }
+                }
+            }
+            catch { imagePath = null; }
+            if (generation != _omGeneration) return; // deleted meanwhile
+            SimPriceActionMarkdownWriter.AppendOneMinute(run, label, imagePath, optionsPath, externalPath, note, tradesPath, tradeCaption, optionsHtml);
+        }
+        finally { _omWorking = false; }
+    }
+
+    // Settings tab "Delete 1m MD": today's 1-minute note of the selected symbol and its images (the image folder is exclusive
+    // to the note) and the PDF made from it, no confirmation and permanently (not to the Recycle Bin).
+    internal static void DeleteOneMinuteNoteToday(IWin32Window owner, string symbol)
+    {
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone));
+        var run = SimPriceActionMarkdownWriter.CreateOneMinuteRun(symbol, day);
+        _omGeneration++; // a capture in flight will not write, and the next entry starts a fresh note (with its header)
+        try
+        {
+            if (File.Exists(run.MdPath)) File.Delete(run.MdPath);
+            var pdfPath = Path.ChangeExtension(run.MdPath, ".pdf");
+            if (File.Exists(pdfPath)) File.Delete(pdfPath); // the PDF made from that note goes too
+            if (Directory.Exists(run.ImageFolder)) Directory.Delete(run.ImageFolder, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(owner, "Could not delete everything: " + ex.Message, "1m MD", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void ClaimPriceAction()
     {
         lock (PriceActionClaims) _recordsPriceAction = PriceActionClaims.Add(_symbol);
@@ -510,6 +950,718 @@ public class TwoPanelChartsControl : UserControl
 
     private bool IsPriceActionVisible() =>
         IsHandleCreated && Visible && FindForm() is { Visible: true, WindowState: not FormWindowState.Minimized };
+
+    // ---- Practice (Hoy options grid only): click an Ask = Open of a pretend trade (that Ask turns orange), click the Bid of the SAME row =
+    // Close. Each click saves charts + options grid + external screen (one under the other) to the "_Practice.md" note of the symbol.
+    // It is not a trade: nothing reaches history, balance, Premium or Telegram. One practice at a time; the pending one lives in memory only
+    // (its Open stays in the note if the Close never comes).
+    private sealed class PracticeState
+    {
+        public required string Type { get; init; }
+        public required decimal Strike { get; init; }
+        public required decimal Ask { get; init; }          // entry Ask (the Ask clicked)
+        public required decimal EntryBid { get; init; }     // the row's Bid at that moment
+        public required SimPriceActionRun Run { get; init; }
+        public required int Number { get; init; }
+        public decimal? StopLossPct { get; set; }            // typed in the trades grid
+        public decimal? TargetPct { get; set; }              // Settings' Target % at the Open (as a Demo trade); null once deleted
+        public decimal? TBid { get; set; }                   // the Bid that closes it: Round(Ask * (1 + Target%/100) + commission, 2)
+        public DateTime OpenedLocal { get; } = DateTime.Now; // the Time shown in the trades grid
+        public int Level { get; init; }                      // position from the ATM at the Open (statistics CSV)
+        public bool Itm { get; init; }
+        public decimal? EntrySpot { get; init; }
+        public DateTime OpenedUtc { get; init; } = DateTime.UtcNow; // the first click, for the Duration written at the Close
+        public List<PracticeMark> Marks { get; } = new();           // its trades on the strike graphs
+        public List<PretendTrade> Trades { get; init; } = new(); // the pretend trades (memory only): the strikes between the ATM and the clicked one + the clicked one
+        public decimal? CurrentBid, CurrentPct, MinPct, MaxPct; // live: refreshed with every options-grid update
+    }
+
+    // PnL% of the pretend position, same formula as a trade ((Bid - entry Ask) / entry Ask), and the Min / Max with the trades-grid rule:
+    // Min only keeps negative values, Max only positive ones.
+    private static void ApplyPracticeBid(PracticeState p, decimal bid)
+    {
+        p.CurrentBid = bid;
+        var pct = p.Ask > 0m ? Math.Round((bid - p.Ask) / p.Ask * 100m, 1) : 0m;
+        p.CurrentPct = pct;
+        if (pct < 0m && (p.MinPct == null || pct < p.MinPct)) p.MinPct = pct;
+        if (pct > 0m && (p.MaxPct == null || pct > p.MaxPct)) p.MaxPct = pct;
+    }
+
+    // The strike's Level as the options grid numbers it (1 = nearest to the ATM, counted apart for OTM and ITM). 0 when there is no chain.
+    private (int Level, bool Itm, decimal? Spot) StrikeLevel(string type, decimal strike)
+    {
+        var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var quotes = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes.Where(q => q.OptionType == side).ToList();
+        if (quotes?.FirstOrDefault(q => q.StrikePrice == strike) is not { } clicked) return (0, false, null);
+        var level = quotes.Where(q => q.InTheMoney == clicked.InTheMoney)
+            .Where(q => Math.Abs(q.StrikePrice - clicked.SpotPrice) <= Math.Abs(strike - clicked.SpotPrice))
+            .Select(q => q.StrikePrice).Distinct().Count();
+        return (level, clicked.InTheMoney, clicked.SpotPrice);
+    }
+
+    // The pretend trades of a practice, created at the Open (see PretendTrades.AtOpen): contracts from the settings.
+    private List<PretendTrade> PracticeTradesAtOpen(string type, decimal clicked, decimal clickedAsk, decimal clickedBid, DateTime entryEt)
+    {
+        // a practice is sized as Demo. $SPX only: when the position size does not reach one contract it still counts 1, to test the hypothetical trade
+        var minimum = _symbol.TrimStart('$').Equals("SPX", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        int ContractsFor(decimal ask) => Math.Max(minimum, int.TryParse(Form1.GetContractsValue(ask, BalanceMode.Demo), out var n) ? n : 0);
+        var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+        var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
+        if (all == null || all.Count == 0 || spot is not { } sp)
+            return new List<PretendTrade> { new() { Strike = clicked, EntryBid = clickedBid, Ask = clickedAsk, Contracts = ContractsFor(clickedAsk), EntryTime = entryEt, IsClicked = true } };
+        return PretendTrades.AtOpen(all, sp, type, clicked, clickedAsk, clickedBid, ContractsFor(clickedAsk), entryEt, ContractsFor);
+    }
+
+    // The strike graph windows ("Graph Call" / "Graph Put" of the 1-minute window and the "Ask/Bid" button); they live on if the former closes.
+    private LiveStrikeGraphs? _strikeGraphs;
+    private LiveStrikeGraphs StrikeGraphs()
+    {
+        if (_strikeGraphs == null)
+        {
+            _strikeGraphs = new LiveStrikeGraphs(_form1, _symbol, () => FindForm(), TradeMarksForGraphs);
+            Disposed += (s, e) => _strikeGraphs?.Dispose();
+        }
+        return _strikeGraphs;
+    }
+
+    // The trades the strike graphs mark: those of the trades grid plus the practices (a click on an Ask), also the finished ones of the day.
+    private sealed class PracticeMark { public bool Calls; public decimal Strike; public int EntrySec; public int? ExitSec; }
+    private readonly List<PracticeMark> _practiceMarks = new();
+
+    private List<GraphTradeMark> TradeMarksForGraphs()
+    {
+        var marks = _form1.GetTradeMarks(_symbol);
+        marks.AddRange(_practiceMarks.Select(m => new GraphTradeMark(m.Calls, m.Strike, m.EntrySec, m.ExitSec)));
+        return marks;
+    }
+
+    private Func<CandleDetailForm?>? _openCandleDetail; // the 1-minute window, while it is open
+
+    // A picture of the 1-minute window for the note of a close; null when it is not open (or hidden / minimized).
+    internal async Task<string?> CaptureOneMinuteWindowAsync()
+    {
+        try
+        {
+            if (_openCandleDetail?.Invoke() is not { } window) return null;
+            await Task.Delay(PriceActionPaintDelay); // let it paint the white mark of the close
+            using var image = await window.CaptureImageAsync();
+            if (image == null) return null;
+            var folder = Path.Combine(@"C:\OptionsData\ChartSnapshots", _symbol, "OneMinClose");
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, $"{_symbol}_{DateTime.Now:yyyyMMdd_HHmmssfff}.png");
+            image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    // Every options refresh: the live Bid of each pretend trade from the chain, and its Min / Max.
+    private void UpdatePracticeTrades(PracticeState p)
+    {
+        try
+        {
+            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            if (all != null) PretendTrades.UpdateBids(p.Trades, all, p.Type);
+        }
+        catch { /* the last values stay */ }
+    }
+
+    // A demo / simulation trade opened from this tab: its projection table (with the pending P-Line, if any) and the pretend trades, for its note.
+    // contracts: those of the trade itself. null table when there is no chain yet.
+    internal (string? ProjectionMd, List<PretendTrade> Trades) BuildDemoOpenInfo(string type, decimal strike, decimal ask, decimal bid, int contracts, DateTime entryTime)
+    {
+        try
+        {
+            int ContractsFor(decimal a) => int.TryParse(Form1.GetContractsValue(a), out var n) ? n : 0;
+            var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+            var spot = _lastLiveSpotPrice ?? all?.FirstOrDefault()?.SpotPrice;
+            if (all == null || all.Count == 0 || spot is not { } sp) return (null, new List<PretendTrade>());
+            var table = BuildPracticeProjectionTable(all, sp, type, strike, NearestPLine(_rthPanel?.PendingPLinePrices(), sp));
+            var trades = PretendTrades.AtOpen(all, sp, type, strike, ask, bid, contracts, entryTime, ContractsFor);
+            return (string.IsNullOrWhiteSpace(table) ? null : table, trades);
+        }
+        catch { return (null, new List<PretendTrade>()); }
+    }
+
+    // Open: projection of the strikes between the ATM (excluded) and the clicked strike (included), same side, level 1 first — one row per strike,
+    // one column per spot move in FAVOR of the leg (0.5 / 1.0 / 1.5 / 2.0 USD), with the same Delta + Gamma 2nd-order Taylor estimate as the 1-minute
+    // chart (TargetEstimator): projected Bid = Bid + |Delta|·dS + ½·Gamma·dS², net per contract after the 1.30 commission, and its % of the Ask paid.
+    private string PracticeProjectionTable(string type, decimal clicked)
+    {
+        var all = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+        if (all == null || all.Count == 0) return string.Empty;
+        var spot = _lastLiveSpotPrice ?? all.FirstOrDefault()?.SpotPrice;
+        return spot is { } sp ? BuildPracticeProjectionTable(all, sp, type, clicked, NearestPLine(_rthPanel?.PendingPLinePrices(), sp)) : string.Empty;
+    }
+
+    // Shared with the Simulator (same table in its practice note).
+    // The P-Line the projection uses: only ONE, the pending one nearest to the spot.
+    internal static decimal? NearestPLine(IEnumerable<decimal>? prices, decimal spot) =>
+        prices?.OrderBy(p => Math.Abs(p - spot)).Cast<decimal?>().FirstOrDefault();
+
+    // pLinePrice: a P-Line marked when the trade is opened adds a last column with the move to it — only when it is on the side that favors the leg
+    // (above the spot for a Call, below for a Put); on the opposite side it makes no sense and is ignored.
+    internal static string BuildPracticeProjectionTable(IEnumerable<OptionQuoteDto> all, decimal sp, string type, decimal clicked, decimal? pLinePrice = null)
+    {
+        try
+        {
+            var side = type == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var quotes = all.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
+            if (quotes.Count == 0) return string.Empty;
+            var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), sp, isCall: type == "CALL");
+            var rows = clicked == atm
+                ? quotes.Where(q => q.StrikePrice == clicked) // nothing between it and the ATM: its own row, so the table is never missing
+                : clicked > atm
+                ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice <= clicked)
+                : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice >= clicked);
+            rows = rows.OrderByDescending(q => q.StrikePrice); // always highest strike on top, like the chart
+            var strikeQuotes = rows.Select(q => new StrikeQuote(q.StrikePrice, q.Bid, q.Ask, q.Delta, q.Gamma)).ToList();
+            if (strikeQuotes.Count == 0) return string.Empty;
+
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var moves = new List<decimal> { 0.5m, 1.0m, 1.5m, 2.0m };
+            var pLineMove = pLinePrice is { } pl ? (type == "CALL" ? pl - sp : sp - pl) : 0m;
+            var withPLine = pLinePrice != null && pLineMove > 0m;
+            if (withPLine) moves.Add(pLineMove);
+            var perMove = moves.Select(dS => TargetEstimator.Compute(strikeQuotes, dS, _ => 1)).ToList();
+            var sb = new System.Text.StringBuilder();
+            sb.Append("\n\n**Proyección ").Append(type == "CALL" ? "Calls" : "Puts").Append(" entre el ATM y el strike (dS a favor; Bid proyectado → neto $/contrato (%))**\n\n");
+            sb.Append(string.Create(inv, $"| Strike | Bid | Ask | Spread | Delta | Gamma | dS 0.5 | dS 1.0 | dS 1.5 | dS 2.0 |{(withPLine ? $" P-Line {pLinePrice:0.##} (dS {pLineMove:0.00}) |" : string.Empty)}\n|---|---|---|---|---|---|---|---|---|---|{(withPLine ? "---|" : string.Empty)}\n"));
+            for (var i = 0; i < strikeQuotes.Count; i++)
+            {
+                var q = strikeQuotes[i];
+                var strikeCell = q.Strike == clicked ? PretendTrades.ClickedStrike(q.Strike, type) : q.Strike.ToString("0.##", inv);
+                sb.Append(string.Create(inv, $"| {strikeCell} | {q.Bid:0.00} | {q.Ask:0.00} | {(q.Bid > 0m ? (q.Ask - q.Bid).ToString("0.00", inv) : "—")} | {q.Delta:0.000} | {q.Gamma:0.000} |"));
+                foreach (var list in perMove)
+                {
+                    var e = list[i];
+                    var pct = q.Ask > 0m ? e.Net / q.Ask : 0m; // net $ per contract / (Ask × 100) × 100
+                    // Same colors as the pretend trades table: green for a gain, red for a loss.
+                    var result = string.Create(inv, $"{e.Net:+0.00;-0.00;0.00} $ ({pct:+0.0;-0.0;0.0}%)");
+                    sb.Append(string.Create(inv, $" {e.ExitBid:0.00} → <span style=\"color:{(e.Net >= 0 ? "limegreen" : "red")}\">{result}</span> |"));
+                }
+                sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+        catch { return string.Empty; }
+    }
+
+    // Called after every options-grid refresh: the practice row's current Bid -> C_Bid, PnL%, Min / Max; refreshes the tooltip if it is showing.
+    private void UpdatePracticeStats()
+    {
+        if (_practice is not { } p) return;
+        foreach (DataGridViewRow row in _dgvOptions.Rows)
+        {
+            if (row.Tag is string t && string.Equals(t, p.Type, StringComparison.OrdinalIgnoreCase) &&
+                decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var k) && k == p.Strike)
+            {
+                if (decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid)) ApplyPracticeBid(p, bid);
+                break; // the row is not shown right now: the last values stay
+            }
+        }
+        UpdatePracticeTrades(p);
+        ReevaluatePracticeTip(refreshContent: true); // the grid was just rebuilt: whatever is under the mouse now decides
+        _refreshTradesGrid?.Invoke(); // its row in the trades grid
+        ShowPracticeOnOneMinute();
+        if (p.TBid is { } tBid && p.TargetPct is { } targetPct && p.CurrentBid is { } curBid && curBid >= tBid && !_practiceBusy && !Form1.ChainStale)
+            _ = ClosePracticeByTargetAsync(p, tBid, targetPct);
+        else if (p.StopLossPct is { } stop && p.CurrentPct is { } pct && pct <= -stop && !_practiceBusy && !Form1.ChainStale)
+            _ = ClosePracticeByStopLossAsync(p, stop);
+    }
+
+    // The Bid reached the practice's T_Bid: it closes at the T_Bid (a limit, like a Demo trade), not at the Bid seen.
+    private async Task ClosePracticeByTargetAsync(PracticeState p, decimal tBid, decimal targetPct)
+    {
+        _practiceBusy = true;
+        try { await ClosePracticeAsync(p, tBid, pLine: null, target: targetPct); }
+        catch { /* a practice must never disturb the grid */ }
+        finally { _practiceBusy = false; }
+    }
+
+    // The Delete key on the T_Bid / PnL_Target cell of the open practice: it goes on without target (P-Line, StopLoss or its own Close).
+    private void RemovePracticeTarget()
+    {
+        if (_practice is not { } p) return;
+        p.TBid = p.TargetPct = null;
+        _refreshTradesGrid?.Invoke();
+    }
+
+    // The practice's panel on the 1-minute window, when it is open: live while the practice is; after the Close its final numbers stay until the next practice.
+    private void ShowPracticeOnOneMinute()
+    {
+        if (_practice is { } p) _openCandleDetail?.Invoke()?.SetPracticePanel(PracticeClosePanel(p, DateTime.UtcNow - p.OpenedUtc));
+    }
+
+    private async Task ClosePracticeByStopLossAsync(PracticeState p, decimal stop)
+    {
+        _practiceBusy = true;
+        try { await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine: null, stopLoss: stop); }
+        catch { /* a practice must never disturb the grid */ }
+        finally { _practiceBusy = false; }
+    }
+
+    // ---- The practice's row in the trades grid ("Practice" in Demo/Real): the open one and the ones closed since the app started.
+    private readonly List<object?[]> _closedPracticeRows = new();
+    private Action? _refreshTradesGrid; // the constructor's RefreshTradesGrid, for the code outside it
+
+    // The same colors Form1 gives the values of a Demo trade.
+    private static void ColorPracticeValues(DataGridViewRow row)
+    {
+        var bold = new Font(row.DataGridView!.Font, FontStyle.Bold);
+        void Paint(string column, Color color, bool strong = false)
+        {
+            row.Cells[column].Style.ForeColor = color;
+            if (strong) row.Cells[column].Style.Font = bold;
+        }
+        bool Negative(string column) => row.Cells[column].Value?.ToString()?.StartsWith('-') == true;
+        Paint("colTradeTypeLive", row.Cells["colTradeTypeLive"].Value as string == "CALL" ? Color.Green : Color.Red);
+        Paint("colTradeEntryPriceLive", Color.DodgerBlue);
+        Paint("colTradeCBidLive", Color.Orange, strong: true);
+        Paint("colTradePnLLive", Negative("colTradePnLLive") ? Color.Red : Color.Green);
+        Paint("colTradePnLPercentLive", Negative("colTradePnLPercentLive") ? Color.Red : Color.DarkGreen, strong: true);
+        Paint("colTradePnLMinLive", Color.Red);
+        Paint("colTradePnLMaxLive", Color.Green);
+    }
+
+    private static object?[] PracticeRowValues(PracticeState p, DateTime? closedAt)
+    {
+        var contracts = p.Trades.FirstOrDefault(t => t.IsClicked)?.Contracts ?? 0;
+        var bid = p.CurrentBid ?? p.EntryBid;
+        return new object?[]
+        {
+            p.OpenedLocal.ToString("HH:mm:ss"), p.Type, p.Strike.ToString("0.##"), p.EntryBid.ToString("F2"), p.Ask.ToString("F2"),
+            contracts.ToString(), p.Ask.ToString("F2"), bid.ToString("F2"), p.TBid?.ToString("F2") ?? string.Empty, ((bid - p.Ask) * contracts * 100m).ToString("F2"),
+            p.CurrentPct?.ToString("F1"), p.TargetPct?.ToString("F0") ?? string.Empty, closedAt?.ToString("HH:mm:ss") ?? string.Empty, closedAt == null ? "Close" : "Closed",
+            p.MinPct?.ToString("F1"), p.MaxPct?.ToString("F1"), string.Empty, "Practice", p.StopLossPct?.ToString("0.##")
+        };
+    }
+
+    private void ClosePracticeFromTradesGrid()
+    {
+        if (_practice is not { } p || _practiceBusy) return;
+        _practiceBusy = true;
+        _ = CloseAsync();
+        async Task CloseAsync()
+        {
+            try { await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine: null); }
+            catch { /* a practice must never disturb the grid */ }
+            finally { _practiceBusy = false; }
+        }
+    }
+
+    // value null removes the stop. Returns why it was not accepted, or null.
+    private string? SetPracticeStopLoss(decimal? value)
+    {
+        if (_practice is not { } p) return null;
+        if (value is { } stop && p.CurrentPct is { } pct && pct <= -stop)
+            return $"StopLoss {stop:0.##}% rechazado: la práctica ya va en {pct:0.0}%.";
+        p.StopLossPct = value;
+        return null;
+    }
+
+    // ---- The red / green arrow pair points to a scenario: scroll the Hoy options grid to that side. Calls are listed first, then a separator row,
+    // then the Puts. Puts: the nearest-to-spot Put goes to the top of the view (or, when the rest of the grid is shorter than the view, the grid
+    // simply scrolls down to its end so every Put shows). Calls: the nearest-to-spot Call (the row just above the separator) goes to the bottom of
+    // the view (all the Calls show when they fit). A later refresh keeps this position; scrolling by hand is respected until the next arrow.
+    private void ScrollOptionsGridToSide(bool puts)
+    {
+        try
+        {
+            var grid = _dgvOptions;
+            if (!grid.IsHandleCreated || grid.Rows.Count == 0) return;
+            var separator = -1;
+            for (var i = 0; i < grid.Rows.Count; i++)
+                if (grid.Rows[i].Tag as string == "SEPARATOR") { separator = i; break; }
+
+            var area = grid.ClientSize.Height - grid.ColumnHeadersHeight;
+            var columnsWidth = grid.Columns.GetColumnsWidth(DataGridViewElementStates.Visible) + (grid.RowHeadersVisible ? grid.RowHeadersWidth : 0);
+            if (columnsWidth > grid.ClientSize.Width) area -= SystemInformation.HorizontalScrollBarHeight; // a horizontal scroll bar takes room too
+            if (area <= 0) return;
+
+            // The first row to put at the top so that `lastRow` is the last one that still fits in the view.
+            int FirstRowEndingAt(int lastRow)
+            {
+                var first = lastRow;
+                var used = grid.Rows[lastRow].Height;
+                while (first > 0 && used + grid.Rows[first - 1].Height <= area) { first--; used += grid.Rows[first].Height; }
+                return first;
+            }
+
+            int target;
+            if (puts)
+            {
+                var firstPut = separator >= 0 ? separator + 1 : 0;
+                if (firstPut >= grid.Rows.Count) firstPut = grid.Rows.Count - 1;
+                target = Math.Min(firstPut, FirstRowEndingAt(grid.Rows.Count - 1)); // never past the point where the grid's end is already in view
+            }
+            else
+            {
+                var lastCall = separator > 0 ? separator - 1 : Math.Min(grid.Rows.Count - 1, 0);
+                target = FirstRowEndingAt(lastCall);
+            }
+            grid.FirstDisplayedScrollingRowIndex = Math.Clamp(target, 0, grid.Rows.Count - 1);
+        }
+        catch { /* the grid has no rows yet / is not visible: nothing to scroll */ }
+    }
+
+    // Shows / refreshes / hides the tooltip according to the cell under the mouse right now.
+    private void ReevaluatePracticeTip(bool refreshContent)
+    {
+        if (_practice == null || !_dgvOptions.IsHandleCreated || !_dgvOptions.Visible) { HidePracticeTip(); return; }
+        var pt = _dgvOptions.PointToClient(Cursor.Position);
+        var hit = _dgvOptions.HitTest(pt.X, pt.Y);
+        var over = hit.Type == DataGridViewHitTestType.Cell && IsPracticeAskCell(hit.RowIndex, hit.ColumnIndex);
+        if (!over) { if (_practiceTipShown) HidePracticeTip(); return; }
+        if (!_practiceTipShown || refreshContent) ShowPracticeTip();
+        else _practiceTip?.PlaceNear(Cursor.Position); // already showing: just follow the cursor
+    }
+
+    // ---- Tooltip over the orange Ask: 3 colored lines (owner-drawn, a normal tooltip has one color). Dark background so orange / green / red read well.
+    private PracticeTipPopup? _practiceTip;
+    private bool _practiceTipShown;
+
+    private static List<List<(string Text, Color Color)>> PracticeTipLines(PracticeState p)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string Money(decimal v) => v.ToString("0.00", inv);
+        string Pct(decimal v) => (v > 0m ? "+" : string.Empty) + v.ToString("0.0", inv) + "%";
+        Color PctColor(decimal v) => v > 0m ? Color.LimeGreen : v < 0m ? Color.Tomato : Color.White;
+        var gray = Color.Silver;
+        var cur = p.CurrentBid ?? p.EntryBid;
+        var pct = p.CurrentPct ?? 0m;
+        return new List<List<(string Text, Color Color)>>
+        {
+            new() { ("Bid ", gray), (Money(p.EntryBid), Color.White), ("   Ask ", gray), (Money(p.Ask), Color.White) },
+            new() { ("C_Bid ", Color.Orange), (Money(cur), Color.Orange), ("   PnL% ", gray), (Pct(pct), PctColor(pct)) },
+            new() { ("(Min ", gray), (p.MinPct is { } mn ? Pct(mn) : "—", Color.Tomato), (", Max ", gray), (p.MaxPct is { } mx ? Pct(mx) : "—", Color.LimeGreen), (")", gray) }
+        };
+    }
+
+    // The panel of a practice's close: title (symbol, type, strike), the tooltip's three lines, and below them dS and Duration.
+    private List<List<(string Text, Color Color)>> PracticeClosePanel(PracticeState p, TimeSpan duration)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var typeColor = p.Type == "CALL" ? Color.LimeGreen : Color.Tomato;
+        var lines = new List<List<(string Text, Color Color)>>
+        {
+            new() { (string.Create(inv, $"{_symbol} {p.Type} {p.Strike:0.##}"), typeColor) }
+        };
+        lines.AddRange(PracticeTipLines(p));
+        var clicked = p.Trades.FirstOrDefault(t => t.IsClicked);
+        // dS: spot movement in favor since the entry, as in the pretend-trades table
+        decimal? ds = clicked is { EntrySpot: { } from, CurrentSpot: { } to } ? (p.Type == "CALL" ? to - from : from - to) : null;
+        lines.Add(new() { ("dS ", Color.Silver), (ds is { } d ? d.ToString("+0.00;-0.00;0.00", inv) : "—", Color.White) });
+        lines.Add(new() { ("Duration ", Color.Silver), (duration.ToString(@"hh\:mm\:ss", inv), Color.White) });
+        return lines;
+    }
+
+    // A small borderless window drawn by hand (see PracticeTipPopup) — shown next to the cursor while it is over the practice's orange Ask.
+    private void ShowPracticeTip()
+    {
+        if (_practice == null) { HidePracticeTip(); return; }
+        if (_practiceTip == null)
+        {
+            _practiceTip = new PracticeTipPopup();
+            Disposed += (s, e) => _practiceTip?.Dispose();
+        }
+        _practiceTip.SetLines(PracticeTipLines(_practice));
+        _practiceTip.PlaceNear(Cursor.Position);
+        if (!_practiceTip.Visible)
+        {
+            if (FindForm() is { } owner) _practiceTip.Show(owner); // owned: stays above this window, hides with it
+            else _practiceTip.Show();
+        }
+        _practiceTipShown = true;
+    }
+
+    private void HidePracticeTip()
+    {
+        _practiceTipShown = false;
+        if (_practiceTip is { Visible: true }) _practiceTip.Hide();
+    }
+
+    private bool IsPracticeAskCell(int rowIndex, int columnIndex)
+    {
+        if (_practice == null || rowIndex < 0 || columnIndex != _dgvOptions.Columns["colAskLive"]!.Index) return false;
+        var row = _dgvOptions.Rows[rowIndex];
+        return row.Tag is string t && decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var k) && IsPracticeRow(t, k);
+    }
+    private PracticeState? _practice;
+    private bool _practiceBusy;
+    private Action? _refreshOptionsGrid; // the constructor's RefreshOptionsGrid, for the code outside it
+    private bool _tradeOpening; // a Strike click is waiting for fresh quotes: further Strike clicks are ignored meanwhile
+
+    private bool IsPracticeRow(string? rowType, decimal strike) =>
+        _practice is { } p && string.Equals(p.Type, rowType, StringComparison.OrdinalIgnoreCase) && p.Strike == strike;
+
+    private async void OnPracticeCellClick(int rowIndex, int columnIndex)
+    {
+        try { await HandlePracticeClickAsync(rowIndex, columnIndex); }
+        catch { _practiceBusy = false; /* a practice must never disturb the grid */ }
+    }
+
+    private async Task HandlePracticeClickAsync(int rowIndex, int columnIndex)
+    {
+        if (rowIndex < 0 || _practiceBusy || IsDisposed) return;
+        var isAsk = columnIndex == _dgvOptions.Columns["colAskLive"]!.Index;
+        var isBid = columnIndex == _dgvOptions.Columns["colBidLive"]!.Index;
+        if (!isAsk && !isBid) return;
+        var row = _dgvOptions.Rows[rowIndex];
+        if (row.Tag is not string rowType || rowType == "SEPARATOR") return;
+        if (!decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var strike)) return;
+        var type = rowType.ToUpperInvariant();
+
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        var day = DateOnly.FromDateTime(nowEt);
+
+        if (isAsk)
+        {
+            if (_practice != null) return; // one practice at a time: other Asks do nothing while one is active
+            _practiceBusy = true; // also blocks a second click while the fresh quotes are awaited
+            try
+            {
+                // Fresh quotes first (a request now, or wait for the one in flight); the grid is rebuilt, so the row is found again by type + strike.
+                try { await _form1.EnsureFreshQuotesAsync(); } catch { /* go on with the last data */ }
+                if (IsDisposed) return;
+                foreach (DataGridViewRow r in _dgvOptions.Rows)
+                {
+                    if (r.Tag is string t && string.Equals(t, rowType, StringComparison.OrdinalIgnoreCase) &&
+                        decimal.TryParse(r.Cells["colStrikeLive"].Value?.ToString(), out var k) && k == strike) { row = r; break; }
+                }
+                if (!decimal.TryParse(row.Cells["colAskLive"].Value?.ToString(), out var ask) || ask <= 0m) return;
+                nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+                var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, day);
+                var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
+                decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var entryBid);
+                var (level, itm, quoteSpot) = StrikeLevel(type, strike);
+                _practice = new PracticeState { Level = level, Itm = itm, EntrySpot = _lastLiveSpotPrice ?? quoteSpot, Type = type, Strike = strike, Ask = ask, EntryBid = entryBid, Run = run, Number = number, Trades = PracticeTradesAtOpen(type, strike, ask, entryBid, nowEt) };
+                if (decimal.TryParse(TargetSettingsStore.Load(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var practiceTargetPct) && practiceTargetPct > 0m)
+                {
+                    _practice.TargetPct = practiceTargetPct;
+                    _practice.TBid = Math.Round(ask * (1 + practiceTargetPct / 100m) + Form1.TargetCommissionPerContract, 2); // as a Demo trade's T_Bid
+                }
+                var projection = PracticeProjectionTable(type, strike); // here, before any await: same chain snapshot as the clicked row and the pretend trades
+                foreach (var pt in _practice.Trades)
+                {
+                    var mark = new PracticeMark { Calls = type == "CALL", Strike = pt.Strike, EntrySec = (int)nowEt.TimeOfDay.TotalSeconds };
+                    _practice.Marks.Add(mark);
+                    _practiceMarks.Add(mark);
+                }
+                _strikeGraphs?.RefreshMarks();
+                foreach (var pt in _practice.Trades) await MarkStrikeOnRthChartAsync(pt.Strike, dashed: !pt.IsClicked, PracticeLineColor); // panel 2, before the screenshots
+                ApplyPracticeBid(_practice, entryBid); // first reading: the spread already shows as the starting PnL%
+                _form1.SetPracticeOpen(this, true); // the poll goes fast while it is open
+                NoteTradeForOneMinute(isOpen: true, _practice.OpenedLocal, $"Practice {type}", strike.ToString("0.##"));
+                ShowPracticeOnOneMinute();
+                _refreshTradesGrid?.Invoke();
+                _dgvOptions.Refresh(); // the orange Ask is part of the screenshot
+                await MarkPracticeSpotAsync(isClose: false, type, number); // white rayita at the spot, before the screenshots
+                ReevaluatePracticeTip(refreshContent: true); // the mouse is already over that Ask: show the tooltip now
+                var (chart, grid, external) = await CapturePracticeImagesAsync(run, $"{nowEt:HHmmssfff}_open{number}");
+                var exp = _todayExpiration is { } e ? $" · Exp {e:yyyy-MM-dd}" : string.Empty;
+                var spot = _lastLiveSpotPrice is { } sp ? string.Create(inv, $" · Spot {sp:0.00}") : string.Empty;
+                SimPriceActionMarkdownWriter.AppendPractice(run,
+                    string.Create(inv, $"### {_symbol} ({type} {strike:0.##}, {nowEt:HH:mm:ss}) — Práctica #{number}{exp}"), // same heading shape as _Sim_Trades.md
+                    string.Create(inv, $"**Open {nowEt:HH:mm:ss} ET** · Ask {ask:0.00}{spot}"),
+                    closes: false, chart, grid, external, projection);
+            }
+            finally { _practiceBusy = false; }
+            return;
+        }
+
+        // Bid: closes only the practice's own row (same type + strike); anything else does nothing.
+        if (_practice is not { } p || !IsPracticeRow(type, strike)) return;
+        if (!decimal.TryParse(row.Cells["colBidLive"].Value?.ToString(), out var bid) || bid < 0m) return;
+        _practiceBusy = true;
+        try { await ClosePracticeAsync(p, bid, pLine: null); }
+        finally { _practiceBusy = false; }
+    }
+
+    // The Close of a practice: from the click on the Bid, or (pLine != null) because the spot reached the P-Line — then the entry says so and is the
+    // "P-Line reached" block: the result, the pretend trades table and the images of that moment.
+    // markSpot: the spot for the white rayita (the P-Line close passes the spot of the very instant of the cross, not the one after the fetch).
+    private async Task ClosePracticeAsync(PracticeState p, decimal bid, decimal? pLine, decimal? markSpot = null, decimal? stopLoss = null, decimal? target = null)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var nowEt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, EasternZone);
+        _practice = null;
+        _form1.SetPracticeOpen(this, false);
+        // Statistics CSV: only the trade of the clicked Ask, with the spot of this very moment.
+        TradeStatsCsv.Append("Practice", _symbol, p.Type, p.Level, p.Itm, p.Ask > 0m ? (bid - p.Ask) / p.Ask * 100m : 0m,
+            p.EntrySpot, markSpot ?? _lastLiveSpotPrice, TimeZoneInfo.ConvertTimeFromUtc(p.OpenedUtc, EasternZone), DateTime.UtcNow - p.OpenedUtc);
+        foreach (var mark in p.Marks) mark.ExitSec ??= (int)nowEt.TimeOfDay.TotalSeconds;
+        _strikeGraphs?.RefreshMarks();
+        HidePracticeTip();
+        UpdatePracticeTrades(p);
+        foreach (var t in p.Trades.Where(x => x.IsClicked)) t.ApplyBid(bid); // the clicked trade closes at the Bid that was seen
+        _dgvOptions.Refresh(); // orange off before the screenshot
+        var duration = DateTime.UtcNow - p.OpenedUtc;
+        ApplyPracticeBid(p, bid); // C_Bid / PnL% / Min / Max of the close itself
+        var closedAt = DateTime.Now;
+        _closedPracticeRows.Add(PracticeRowValues(p, closedAt));
+        NoteTradeForOneMinute(isOpen: false, closedAt, $"Practice {p.Type}", p.Strike.ToString("0.##"));
+        _refreshTradesGrid?.Invoke();
+        var panel = PracticeClosePanel(p, duration); // taken now, before any await: the numbers of the close
+        _openCandleDetail?.Invoke()?.SetPracticePanel(panel);
+        if (_rthPanel != null)
+            foreach (var pt in p.Trades) // entry Ask and PnL% over each line, before the pictures
+                await _rthPanel.SetStrikeResultAsync(pt.Strike, pt.Ask, pt.CurrentBid is { } cb && pt.Ask > 0m ? Math.Round((cb - pt.Ask) / pt.Ask * 100m, 1) : null);
+        await MarkPracticeSpotAsync(isClose: true, p.Type, p.Number, markSpot);
+        var (chart, grid, external) = await CapturePracticeImagesAsync(p.Run, $"{nowEt:HHmmssfff}_close", panel);
+        if (_rthPanel != null) foreach (var pt in p.Trades) await _rthPanel.RemoveStrikeLineAsync(pt.Strike, PracticeLineColor); // the cell is no longer orange: neither are the lines
+        var oneMinute = await CaptureOneMinuteWindowAsync(); // goes under the external (ToS) picture
+        var diff = bid - p.Ask;
+        var pct = p.Ask > 0m ? diff / p.Ask * 100m : 0m;
+        var head = pLine is { } pl ? string.Create(inv, $"**P-Line {pl:0.##} alcanzada — Close {nowEt:HH:mm:ss} ET**")
+            : target is { } tg ? string.Create(inv, $"**Target {tg:0.##}% — Close {nowEt:HH:mm:ss} ET**")
+            : stopLoss is { } sl ? string.Create(inv, $"**Stop Loss -{sl:0.##}% — Close {nowEt:HH:mm:ss} ET**")
+            : $"**Close {nowEt:HH:mm:ss} ET**";
+        SimPriceActionMarkdownWriter.AppendPractice(p.Run, null,
+            string.Create(inv, $"{head} · Bid {bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                $"\n\nDuration: {duration:hh\\:mm\\:ss}" + PretendTrades.Table(p.Type, p.Trades), // same hh:mm:ss as a trade's Duration
+            closes: true, chart, grid, external, belowExternalPath: oneMinute);
+        _refreshOptionsGrid?.Invoke(); // the practice's strike is no longer pinned in the grid
+        if (Form1.IsTelegramEnabledFor(_symbol)) // Telegram: the charts, the trades grid and the ToS Imagen, one message after the other — marked as a practice
+        {
+            var cause = pLine is { } plv ? string.Create(inv, $"P-Line {plv:0.##}") : stopLoss is { } slv ? string.Create(inv, $"StopLoss -{slv:0.##}%")
+                : target is { } tgv ? string.Create(inv, $"Target {tgv:0.##}%") : "Manual";
+            var caption = string.Create(inv, $"PRACTICE {_symbol} {p.Type} {p.Strike:0.##} — Closed ({cause})\nEntry: {p.Ask:F2}  Exit: {bid:F2}\nPnL: {pct:+0.0;-0.0;0.0}%\nDuration: {duration:hh\\:mm\\:ss}");
+            await Task.Delay(300); // the trades grid mirror repaints with the closed practice row
+            var images = new List<(string Path, string Label)>();
+            if (chart != null) images.Add((chart, "Charts 1h / 15m"));
+            if (SaveTradesGridPicture() is { } gridPath) images.Add((gridPath, "Grid de trades"));
+            if (await CaptureTosImageFileAsync() is { } tosPath) images.Add((tosPath, "ToS Imagen"));
+            _ = Form1.SendClosePhotosAsync(_symbol, caption, images);
+        }
+    }
+
+    // The spot reached a P-Line while a practice is open: the practice closes right there. First a fresh chain request (or waiting for the one in
+    // flight) so the Bids are as current as possible — the options refresh updates the practice's trades — and then the Close is written with them
+    // (if no fresh data comes, with the last Bids seen). The rayita takes the spot of the instant of the cross, not the one after the request.
+    private async Task ClosePracticeByPLineAsync(decimal pLine)
+    {
+        if (_practice is not { } p || _practiceBusy || IsDisposed) return;
+        _practiceBusy = true;
+        try
+        {
+            var spotAtCross = _lastLiveSpotPrice;
+            try { await _form1.EnsureFreshQuotesAsync(); } catch { /* the last Bids stay */ }
+            if (IsDisposed) return;
+            await ClosePracticeAsync(p, p.CurrentBid ?? p.EntryBid, pLine, spotAtCross);
+        }
+        catch { /* a practice must never disturb the chart */ }
+        finally { _practiceBusy = false; }
+    }
+
+    // The white rayita of a practice click: on the 15m RTH chart (panel 2) at the live spot of this moment, same drawing as a trade's open /
+    // close (the close one carries the "C"); its event also reaches the 1-minute candle window when it is open. Both rayitas of a practice
+    // share a pair id so Delete removes the pair. No strike is passed: the rayita must not touch any trade's Stk line or ΔS label.
+    private async Task MarkPracticeSpotAsync(bool isClose, string type, int number, decimal? spotOverride = null)
+    {
+        try
+        {
+            if (_rthPanel == null || (spotOverride ?? _lastLiveSpotPrice) is not { } spot) return;
+            await _rthPanel.MarkEntrySpotAsync(spot, null, "#ffffff", isClose, isCall: type == "CALL", pairId: $"practice-{_symbol}-{number}");
+            await Task.Delay(PriceActionPaintDelay); // let the chart paint it before the screenshots
+        }
+        catch { /* the practice goes on without the mark */ }
+    }
+
+    // The 3 pictures of a practice click, same ones as the 1-minute note: the charts (panel 1 + 2), the options grid as on screen, the external screen.
+    // sidePanel: drawn to the right of the options grid picture (the close of a practice).
+    // The charts and options-grid pictures of a Demo / Real trade's own note, at its Open or its Close (the external screen ones are the
+    // trade's usual OpenExt / CloseExt). Never throws.
+    internal async Task<(string? Chart, string? Grid)> CaptureTradeNoteImagesAsync(bool real, DateTime localTime, string what)
+    {
+        try
+        {
+            var eastern = TimeZoneInfo.ConvertTime(localTime, EasternZone);
+            var run = SimPriceActionMarkdownWriter.CreateTradeNoteRun(_symbol, DateOnly.FromDateTime(eastern), real);
+            _dgvOptions.Refresh();
+            await Task.Delay(PriceActionPaintDelay);
+            var (chart, grid, _) = await CapturePracticeImagesAsync(run, $"{eastern:HHmmssfff}_{what}");
+            return (chart, grid);
+        }
+        catch { return (null, null); }
+    }
+
+    // One trade of the Demo / Real note, written whole at its Close so that trades open at the same time do not interleave.
+    internal void WriteTradeNote(bool real, string type, string strike, DateOnly expiration, DateTime openedLocal, decimal ask, decimal spot,
+        string? projection, string? openChart, string? openGrid, string? openExternal, DateTime closedLocal, decimal exitBid, string closeType,
+        string? tradesTable, string? closeChart, string? closeGrid, string? closeExternal)
+    {
+        try
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var opened = TimeZoneInfo.ConvertTime(openedLocal, EasternZone);
+            var closed = TimeZoneInfo.ConvertTime(closedLocal, EasternZone);
+            var run = SimPriceActionMarkdownWriter.CreateTradeNoteRun(_symbol, DateOnly.FromDateTime(opened), real);
+            var number = SimPriceActionMarkdownWriter.NextTradeNoteNumber(run, real);
+            var exp = expiration == default ? string.Empty : $" · Exp {expiration:yyyy-MM-dd}";
+            var spotText = spot > 0m ? string.Create(inv, $" · Spot {spot:0.00}") : string.Empty;
+            SimPriceActionMarkdownWriter.AppendPractice(run,
+                string.Create(inv, $"### {_symbol} ({type} {strike}, {opened:HH:mm:ss}) — {(real ? "Real" : "Demo")} #{number}{exp}"),
+                string.Create(inv, $"**Open {opened:HH:mm:ss} ET** · Ask {ask:0.00}{spotText}"),
+                closes: false, openChart, openGrid, openExternal, projection);
+            var diff = exitBid - ask;
+            var pct = ask > 0m ? diff / ask * 100m : 0m;
+            var reason = closeType.ToUpperInvariant() switch { "STOPLOSS" => "Stop Loss — ", "PLINE" => "P-Line alcanzada — ", "TARGET" => "Target — ", "EXPIRED" => "Expirado — ", _ => string.Empty };
+            var duration = closedLocal - openedLocal;
+            SimPriceActionMarkdownWriter.AppendPractice(run, null,
+                string.Create(inv, $"**{reason}Close {closed:HH:mm:ss} ET** · Bid {exitBid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                    $"\n\nDuration: {duration:hh\\:mm\\:ss}" + (string.IsNullOrWhiteSpace(tradesTable) ? string.Empty : "\n\n" + tradesTable.Trim()),
+                closes: true, closeChart, closeGrid, closeExternal);
+        }
+        catch { /* a note must never get in the way of closing a trade */ }
+    }
+
+    private async Task<(string? Chart, string? Grid, string? External)> CapturePracticeImagesAsync(SimPriceActionRun run, string baseName,
+        List<List<(string Text, Color Color)>>? sidePanel = null)
+    {
+        string? chart = null, grid = null, external = null;
+        try { Directory.CreateDirectory(run.ImageFolder); } catch { return (null, null, null); }
+        try
+        {
+            if (_tabOptions is { IsHandleCreated: true, Width: > 0, Height: > 0 } tabs)
+            {
+                using var bmp = new Bitmap(tabs.Width, tabs.Height);
+                tabs.DrawToBitmap(bmp, new Rectangle(Point.Empty, tabs.Size));
+                grid = Path.Combine(run.ImageFolder, baseName + "_opts.png");
+                if (sidePanel == null) bmp.Save(grid, System.Drawing.Imaging.ImageFormat.Png);
+                else
+                {
+                    const int gap = 24;
+                    var size = PracticeTipPopup.Measure(sidePanel);
+                    using var wide = new Bitmap(bmp.Width + gap + size.Width, Math.Max(bmp.Height, size.Height));
+                    using (var g = Graphics.FromImage(wide))
+                    {
+                        g.DrawImageUnscaled(bmp, 0, 0);
+                        PracticeTipPopup.DrawPanel(g, sidePanel, new Point(bmp.Width + gap, (wide.Height - size.Height) / 2));
+                    }
+                    wide.Save(grid, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+        catch { grid = null; }
+        try { external = await ExternalScreenCapture.CaptureToFileAsync(_symbol, Path.Combine(run.ImageFolder, baseName + "_ext.png")); }
+        catch { external = null; }
+        try
+        {
+            if (IsPriceActionVisible())
+            {
+                using var img = await CaptureCombinedChartImageAsync();
+                if (img != null)
+                {
+                    chart = Path.Combine(run.ImageFolder, baseName + ".png");
+                    img.Save(chart, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+        catch { chart = null; }
+        return (chart, grid, external);
+    }
 
     // A trade opened or closed: one entry in the RTH_PriceAction note at that moment — the same combined panel 1 + 2
     // image as the 15m candle closes, same left margin, labeled with the trade's own time and "Open" / "Close".
@@ -592,7 +1744,7 @@ public class TwoPanelChartsControl : UserControl
                     await Task.Delay(PriceActionPaintDelay); // let the charts paint the tick that triggered this
                     if (IsDisposed) break;
                     // The symbol's external screen region (ThinkOrSwim charts), same instant — nothing without saved coordinates.
-                    externalPath = ExternalScreenCapture.CaptureToFile(_symbol,
+                    externalPath = await ExternalScreenCapture.CaptureToFileAsync(_symbol,
                         Path.Combine(run.ImageFolder, Path.GetFileNameWithoutExtension(req.FileName) + "_ext.png"));
                     if (!IsPriceActionVisible())
                     {
@@ -683,10 +1835,10 @@ public class TwoPanelChartsControl : UserControl
     // Independent from AthCheckBox above — Form1's status-bar "ATH: xxx" label calls this directly
     // (not a UI control here) to force the ATH line to show on panel 1/2 regardless of price
     // proximity. MultiChartForm exposes its own wrapper to also relay this onto panel 3.
-    public async Task SetAllTimeHighForceVisibleAsync(bool force)
+    public async Task SetAllTimeHighModeAsync(int mode)
     {
-        if (_hourlyPanel != null) await _hourlyPanel.SetAllTimeHighForceVisibleAsync(force);
-        if (_rthPanel != null) await _rthPanel.SetAllTimeHighForceVisibleAsync(force);
+        if (_hourlyPanel != null) await _hourlyPanel.SetAllTimeHighModeAsync(mode);
+        if (_rthPanel != null) await _rthPanel.SetAllTimeHighModeAsync(mode);
     }
     public Button HLineButton { get; }
     public Button TextButton { get; }
@@ -698,11 +1850,19 @@ public class TwoPanelChartsControl : UserControl
     // same split-button convention as HLineButton/TextButton above.
     public Button ArrowButton { get; }
 
+    // The Stk Call / Stk Put / Reset Stk buttons and the ΔSpot textbox (see the constructor's stkControlsInToolbar).
+    public Button StkCallButton { get; private set; } = null!;
+    public Button StkPutButton { get; private set; } = null!;
+    public Button ResetStkButton { get; private set; } = null!;
+    public TextBox DeltaSpotTextBox => _txtDeltaSpot!;
+
     // Fired after this control's own T-Line/H-Line-style "Text" tool disarms itself on whichever
     // of panel 1/2 didn't place the text — MultiChartForm subscribes to also disarm panel 3.
     public event Action<ChartPanel?>? OnTextPlaced;
 
-    public TwoPanelChartsControl(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, Form1 form1)
+    // stkControlsInToolbar: true (default, the popup Live Chart window) keeps "Stk Call" / "Stk Put" / "Reset Stk" and the ΔSpot textbox in this control's
+    // toolbars. Form1's Charts tab passes false: the controls are still created (and wired) here, but it puts them in its Settings tab instead.
+    public TwoPanelChartsControl(string symbol, SchwabStreamerClient historyClient, ICandleFeed liveFeed, Form1 form1, bool stkControlsInToolbar = true)
     {
         _symbol        = symbol;
         _historyClient = historyClient;
@@ -803,6 +1963,7 @@ public class TwoPanelChartsControl : UserControl
         }
         _hourlyPanel = hourlyPanel;
         _rthPanel    = rthPanel;
+        if (rthPanel != null) rthPanel.BbVolEnabled = true; // panel 2 of this tab: "Saliendo de Bollinger con Volatilidad"
 
         // Finviz analyst Target Price — panel 2 (15m RTH) only, individual stocks only
         // (FinvizTargetPriceService's own whitelist silently no-ops for everything else, e.g. the
@@ -1134,23 +2295,69 @@ public class TwoPanelChartsControl : UserControl
         // effect — purely "I clicked this because something happened, save it for me to look at".
         async void SaveManualSnapshot(string subFolder, string fileName)
         {
+            // The external (ThinkOrSwim) screen region is taken first, right at the click — it is instant, while the combined
+            // image takes ~250 ms — so both show nearly the same moment. Only for a symbol with saved screen coordinates.
+            var external = await ExternalScreenCapture.CaptureBitmapAsync(_symbol); // ToS Imagen window or screen coordinates, per Settings
             using var combined = await CaptureCombinedChartImageAsync();
-            if (combined == null) return;
+            if (combined == null) { external?.Dispose(); return; }
             var imagePath = ManualChartMarkdownStore.SaveImage(subFolder, _symbol, combined);
-            ManualChartMarkdownStore.AppendEntry(fileName, _symbol, imagePath);
+            string? externalPath = null;
+            if (external != null && imagePath != null)
+            {
+                try
+                {
+                    externalPath = ManualChartMarkdownStore.ExternalPathFor(imagePath);
+                    external.Save(externalPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                catch { externalPath = null; }
+            }
+            external?.Dispose();
+            ManualChartMarkdownStore.AppendEntry(fileName, _symbol, imagePath, externalPath);
+        }
+
+        // A clicked button stays highlighted for the whole life of this instance (never cleared, not saved across restarts), so with several instances
+        // open it is clear which ones already ran it: light green = executed; amber = right click ("the conditions were there but it did not happen").
+        // Each click still does its work, the highlight only tells.
+        void MarkDone(Button b, bool happened)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.UseVisualStyleBackColor = false;
+            b.BackColor = happened ? Color.LightGreen : Color.FromArgb(255, 213, 79);
+            b.FlatAppearance.BorderColor = happened ? Color.DarkGreen : Color.FromArgb(191, 120, 0);
+            b.FlatAppearance.BorderSize = 2;
         }
 
         var btnExpEn3 = new Button { Text = "Exp en 3", Size = new Size(66, 24) }; // 5% narrower than the original 70
-        btnExpEn3.Click += (s, e) => SaveManualSnapshot("ExpEn3", "ExpuestoEn3Charts.md");
+        btnExpEn3.Click += (s, e) => { SaveManualSnapshot("ExpEn3", "ExpuestoEn3Charts.md"); MarkDone(btnExpEn3, true); };
 
         var btnCtHora = new Button { Text = "CT Hora", Size = new Size(60, 24) }; // 15% narrower than the original 70 (59.5 rounded)
-        btnCtHora.Click += (s, e) => SaveManualSnapshot("CTHora", "CTHora.md");
+        btnCtHora.Click += (s, e) => { SaveManualSnapshot("CTHora", "CTHora.md"); MarkDone(btnCtHora, true); };
 
         var btnCt15Min = new Button { Text = "CT 15Min", Size = new Size(70, 24) };
-        btnCt15Min.Click += (s, e) => SaveManualSnapshot("CT15Min", "CT15Min.md");
+        btnCt15Min.Click += (s, e) => { SaveManualSnapshot("CT15Min", "CT15Min.md"); TrendDayRecorder.NoteStrategy(_symbol, "CT15Min", TrendLog); MarkDone(btnCt15Min, true); };
 
         var btnSalBbVol = new Button { Text = "Sal BB Vol", Size = new Size(70, 24) };
-        btnSalBbVol.Click += (s, e) => SaveManualSnapshot("SalBBVol", "SalBBVol.md");
+        btnSalBbVol.Click += (s, e) => { SaveManualSnapshot("SalBBVol", "SalBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "SalBBVol", TrendLog); MarkDone(btnSalBbVol, true); };
+
+        // "Ent BB Vol": exactly what "Sal BB Vol" does (the combined charts snapshot + ThinkOrSwim region appended to a shared note, and the strategy
+        // noted for the trend tables), but into its own note: EntBBVol.md (images under C:\OptionsTraderPush\EntBBVol).
+        var btnEntBbVol = new Button { Text = "Ent BB Vol", Size = new Size(70, 24) };
+        btnEntBbVol.Click += (s, e) => { SaveManualSnapshot("EntBBVol", "EntBBVol.md"); TrendDayRecorder.NoteStrategy(_symbol, "EntBBVol", TrendLog); MarkDone(btnEntBbVol, true); };
+
+        // RIGHT click on a strategy button = "the conditions (T-Line) were there but the strategy did not happen": the strategy goes struck through
+        // (~~name~~) in the trend tables' Estrategia cell, for the statistics. Only that cell — no snapshot, no image. A normal click later turns it back.
+        void NotHappenedOnRightClick(Button b, string strategy) =>
+            b.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right && b.ClientRectangle.Contains(e.Location))
+                {
+                    TrendDayRecorder.NoteStrategy(_symbol, strategy, TrendLog, happened: false);
+                    MarkDone(b, false);
+                }
+            };
+        NotHappenedOnRightClick(btnCt15Min, "CT15Min");
+        NotHappenedOnRightClick(btnSalBbVol, "SalBBVol");
+        NotHappenedOnRightClick(btnEntBbVol, "EntBBVol");
 
         // "Stk Call"/"Stk Put" — panel 2 only. Toggle: ON captures the grid's closest 4 Call/Put
         // strikes to spot (Level 1-4) and draws them as short dashed reference lines pinned to
@@ -1326,8 +2533,10 @@ public class TwoPanelChartsControl : UserControl
                     var arrow = direction == "above" ? "▲" : "▼";
                     var message = $"{_symbol}: precio cruzó {price:F2} {arrow}";
                     AppendLog($"{DateTime.Now:HH:mm:ss}  [P-Line] {message}{Environment.NewLine}");
-                    if (!SuppressOwnTelegramPushes)
-                        _ = SendPLineCrossedTelegramPushAsync(message);
+                    // if (!SuppressOwnTelegramPushes)
+                    //     _ = SendPLineCrossedTelegramPushAsync(message);
+                    _ = ClosePracticeByPLineAsync(price); // an open practice closes when the spot reaches the P-Line
+                    _ = _form1.ClosePLineTradesAsync(_symbol, price, _lastLiveSpotPrice); // so do the open demo / simulation trades (first event wins: target or P-Line)
                 });
             };
         }
@@ -1371,6 +2580,7 @@ public class TwoPanelChartsControl : UserControl
             // One window per symbol, re-targeted by each double click; it hooks the panel's minute updates
             // only while it is open.
             CandleDetailForm? candleDetail = null;
+            _openCandleDetail = () => candleDetail is { IsDisposed: false } open ? open : null; // for the notes of a close
             Action? minutesChanged = null;
             rthPanel.OnCandleDetailRequested += async (bucketStartUtc, priceMin, priceMax, barSpacing, linesJson) =>
             {
@@ -1397,6 +2607,9 @@ public class TwoPanelChartsControl : UserControl
                     };
                     // P-Line / .50 / 1.00 and the PnL path, like in the Simulator; the estimate sizes the position with the live settings.
                     window.EnableAnalysisBar(ask => int.TryParse(Form1.GetContractsValue(ask), out var n) ? n : 0);
+                    window.EnableStrikeGraphs((minuteUtc, calls) =>
+                        StrikeGraphs().Open(minuteUtc, calls));
+                    window.AttachPLines(rthPanel.PLines);
                     candleDetail = window;
                     minutesChanged = () => window.MarkDirty();
                     rthPanel.OnMinuteCandlesChanged += minutesChanged;
@@ -1404,7 +2617,7 @@ public class TwoPanelChartsControl : UserControl
                     rthPanel.OnEntrySpotMarked += onMark; // a trade opened/closed while the window is open gets its rayita too
                     window.FormClosed += (s2, e2) => { rthPanel.OnMinuteCandlesChanged -= minutesChanged; rthPanel.OnEntrySpotMarked -= onMark; };
                     if (FindForm() is { } owner)
-                        window.DockToRightOf(owner, () => rthPanel.PointToScreen(Point.Empty).Y); // to the right of the main window, level with panel 2
+                        window.DockOver(owner, () => hourlyPanel.PointToScreen(new Point(0, ChartPanel.HeaderRowHeight))); // over panel 1, its Alcista / Bajista words stay visible
                     window.Show(FindForm());
                 }
                 candleDetail.DockIfStillDocked();
@@ -1418,28 +2631,30 @@ public class TwoPanelChartsControl : UserControl
             // Open revisit (first 15m candle): the price left the open, came back through it and the body is now >= 40 %
             // of the wick. Log line and taskbar flash (no Telegram). The chart line is drawn by the
             // panel itself (ChartPanel.FeedOpenRevisit -> markOpenRevisit).
-            rthPanel.OnOpenRevisitEvent += ev =>
-            {
-                if (IsDisposed) return;
-                var arrow = ev.BodyUp ? "▲" : "▼";
-                var message = $"{_symbol}: Open revisitado {arrow} — wick {ev.Wick:F2}, body {ev.Body:F2} ({ev.Body / ev.Wick:P0}), precio {ev.Price:F2}, open {ev.Open:F2}";
-                AppendLog($"{DateTime.Now:HH:mm:ss}  [Open] {message}{Environment.NewLine}");
-                WindowFlasher.FlashUntilForeground(FindForm());
-                // No Telegram for this alert (per explicit request): line on the chart, log and taskbar flash only.
-            };
+            // DISABLED (the Open revisit analysis is switched off, see ChartPanel.FeedOpenRevisit's call): no log line, no taskbar flash.
+            // rthPanel.OnOpenRevisitEvent += ev =>
+            // {
+            // if (IsDisposed) return;
+            // var arrow = ev.BodyUp ? "▲" : "▼";
+            // var message = $"{_symbol}: Open revisitado {arrow} — wick {ev.Wick:F2}, body {ev.Body:F2} ({ev.Body / ev.Wick:P0}), precio {ev.Price:F2}, open {ev.Open:F2}";
+            // AppendLog($"{DateTime.Now:HH:mm:ss}  [Open] {message}{Environment.NewLine}");
+            // WindowFlasher.FlashUntilForeground(FindForm());
+            // // No Telegram for this alert (per explicit request): line on the chart, log and taskbar flash only.
+            // };
 
-            rthPanel.OnBbMomentumEvent += ev =>
-            {
-                if (IsDisposed) return;
-                var (text, color) = BbMomentumText.For(ev);
-                AddLog2Bb(ev.TimeUtc, text, color);
-                // WORKAROUND (disabled on purpose): the Bollinger momentum events (Validación / Toque) used to be
-                // recorded in the RTH_PriceAction note as indented entries with their own screenshot. Only the
-                // 15-minute candle-close images are kept for now. To bring the indented entries back, uncomment the
-                // line below (the Simulator has its twin in SimulatorForm.LogBbEvent); the writer, the queue and
-                // RecordPriceActionEvent are untouched.
-                // RecordPriceActionEvent(ev, text);
-            };
+            // DISABLED (the Bollinger momentum Validación / Toque lines of log 2 are switched off; ChartPanel no longer feeds the detector).
+            // rthPanel.OnBbMomentumEvent += ev =>
+            // {
+            // if (IsDisposed) return;
+            // var (text, color) = BbMomentumText.For(ev);
+            // AddLog2Bb(ev.TimeUtc, text, color);
+            // // WORKAROUND (disabled on purpose): the Bollinger momentum events (Validación / Toque) used to be
+            // // recorded in the RTH_PriceAction note as indented entries with their own screenshot. Only the
+            // // 15-minute candle-close images are kept for now. To bring the indented entries back, uncomment the
+            // // line below (the Simulator has its twin in SimulatorForm.LogBbEvent); the writer, the queue and
+            // // RecordPriceActionEvent are untouched.
+            // // RecordPriceActionEvent(ev, text);
+            // };
             // 15m candle closes (from the same Level 1 ticks) -> RTH Price Action screenshots. The first
             // control opened for this symbol is the one that records.
             ClaimPriceAction();
@@ -1449,6 +2664,11 @@ public class TwoPanelChartsControl : UserControl
             rthPanel.OnWickAnalysisArmedEvent += () =>
             {
                 if (_txtDeltaSpot != null && string.IsNullOrWhiteSpace(_txtDeltaSpot.Text)) _txtDeltaSpot.Text = "1";
+            };
+            rthPanel.OnArrowScenarioEvent += isPut =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(() => ScrollOptionsGridToSide(isPut));
             };
             rthPanel.OnWickTriggerEvent += label =>
             {
@@ -1517,8 +2737,96 @@ public class TwoPanelChartsControl : UserControl
         if (hourlyPanel != null) hourlyPanel.OnDiagonalArrowPlacedEvent += RestartArrowAutoDisarmTimer;
         if (rthPanel != null) rthPanel.OnDiagonalArrowPlacedEvent += RestartArrowAutoDisarmTimer;
 
+        // "DZ/SZ": a copy of the Simulator's button — the zone-lines drawing mode — but on panel 2 (15m RTH) only. While it is on, click 1 draws a green line
+        // (demand) and click 2 a red one (supply), from the click to the right edge; each pair also fills the zone between its two lines; and so on, pair after
+        // pair, until the button is pressed again. A line is selected with a click and removed with Delete (its pair goes with it). Session-only, like the
+        // Simulator's and the popup's.
+        var btnDzSz = new TwoColorButton(("DZ", Color.Green), ("/", Color.DimGray), ("SZ", Color.Red)) { Size = new Size(60, 24) }; // "DZ" green, "SZ" red
+        // Like the Arrow button: it stays armed for pair after pair, but turns itself off after 15 s without a new line (the countdown restarts with every
+        // line drawn). If that happens with a pair half drawn, the lone first line is discarded so the next zones still pair up correctly.
+        var dzSzOn = false;
+        var dzSzAutoDisarmTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+        dzSzAutoDisarmTimer.Tick += async (s, e) =>
+        {
+            dzSzAutoDisarmTimer.Stop();
+            if (!dzSzOn || rthPanel == null) return;
+            dzSzOn = await rthPanel.ToggleDzSzModeAsync(discardIncomplete: true);
+            btnDzSz.BackColor = dzSzOn ? Color.LightGreen : SystemColors.Control;
+        };
+        Disposed += (s, e) => dzSzAutoDisarmTimer.Dispose();
+        if (rthPanel != null)
+            rthPanel.OnZoneLineDrawnEvent += () =>
+            {
+                if (!dzSzOn) return;
+                dzSzAutoDisarmTimer.Stop();
+                dzSzAutoDisarmTimer.Start();
+            };
+        btnDzSz.Click += async (s, e) =>
+        {
+            if (rthPanel == null) return;
+            dzSzOn = await rthPanel.ToggleDzSzModeAsync();
+            btnDzSz.BackColor = dzSzOn ? Color.LightGreen : SystemColors.Control;
+            if (!dzSzOn) dzSzAutoDisarmTimer.Stop(); // turned off by hand: nothing to count down
+        };
+
+        // "Ask/Bid": the next click on a candle of panel 2 opens the Ask+Bid strike graph from that candle's start (green = calls, red = puts),
+        // fed live. Display only.
+        var btnAskBid = new Button { Text = "Ask/Bid", Size = new Size(56, 24) };
+        var askBidArmed = false;
+        btnAskBid.Click += async (s, e) =>
+        {
+            if (rthPanel == null) return;
+            askBidArmed = await rthPanel.SetAskBidPickAsync(!askBidArmed);
+            btnAskBid.BackColor = askBidArmed ? Color.Gold : SystemColors.Control;
+        };
+        if (rthPanel != null)
+            rthPanel.OnAskBidCandlePicked += (bucketUtc, calls) => BeginInvoke(new Action(() =>
+            {
+                LiveStrikeGraphs.Log($"candle picked {bucketUtc:HH:mm} UTC, {(calls ? "green" : "red")}");
+                if (IsDisposed) return;
+                askBidArmed = false;
+                btnAskBid.BackColor = SystemColors.Control;
+                StrikeGraphs().Open(bucketUtc, calls, askAndBid: true, spanMinutes: 15);
+            }));
+
+        // "↗ Sal BB Vol": the same 2-click arrow on panel 2, single-shot, that also writes "Sal BB Vol" + "(Call)" / "(Put)" at its end — a visual
+        // reminder that a Bollinger exit with volatility is awaited. It shares the page's arrow state with the plain Arrow tool, so each button
+        // disarms the other before arming. It does not count for the red/green pair of the wick analysis nor for the options-grid scroll.
+        // A second one, "↗ Ent BB Vol", is the same arrow with the label "Pot Ent a BB" (entering the band). Only one of the three arrow tools is armed at a time.
+        var btnBbVolArrow = new Button { Text = "↗ Sal BB Vol", Size = new Size(90, 24) };
+        var btnEntBbArrow = new Button { Text = "↗ Ent BB Vol", Size = new Size(90, 24) };
+        string? armedLabel = null; // the label of the armed labeled arrow, null when none
+        void ShowLabeledArrowState()
+        {
+            btnBbVolArrow.BackColor = armedLabel == "Sal BB Vol" ? Color.LightYellow : SystemColors.Control;
+            btnEntBbArrow.BackColor = armedLabel == "Pot Ent a BB" ? Color.LightYellow : SystemColors.Control;
+        }
+        async Task ToggleLabeledArrowAsync(string label)
+        {
+            if (rthPanel == null) return;
+            if (armedLabel == null && ArrowButton.BackColor != SystemColors.Control) // the plain Arrow is on: turn it off first (both panels it armed)
+            {
+                if (hourlyPanel != null) await hourlyPanel.ToggleArrowModeAsync();
+                await rthPanel.ToggleArrowModeAsync();
+                arrowAutoDisarmTimer.Stop();
+                ArrowButton.BackColor = SystemColors.Control;
+            }
+            armedLabel = await rthPanel.ToggleLabeledArrowModeAsync(label) ? label : null; // the page switches labels or disarms
+            ShowLabeledArrowState();
+        }
+        btnBbVolArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Sal BB Vol");
+        btnEntBbArrow.Click += async (s, e) => await ToggleLabeledArrowAsync("Pot Ent a BB");
+        if (rthPanel != null)
+            rthPanel.OnBbVolArrowPlacedEvent += () => { armedLabel = null; ShowLabeledArrowState(); };
+
         ArrowButton.Click += async (s, e) =>
         {
+            if (armedLabel != null && rthPanel != null) // a labeled arrow is armed: disarm it before the plain tool takes over
+            {
+                await rthPanel.ToggleLabeledArrowModeAsync(armedLabel); // same label again = disarm
+                armedLabel = null;
+                ShowLabeledArrowState();
+            }
             bool on = false;
             if (hourlyPanel != null) on = await hourlyPanel.ToggleArrowModeAsync();
             if (rthPanel != null) on = await rthPanel.ToggleArrowModeAsync();
@@ -1542,32 +2850,8 @@ public class TwoPanelChartsControl : UserControl
         // implied it was watching the hourly SMA, which was misleading. Arming from Daily still
         // relays into the live 1h panel's detection (AttachDailyMirroring below), unchanged.
 
-        // AWS/Telegram per-ticker toggles — same controls/persistence as the popup Live Chart's own
-        // chkAws/chkTelegramEvents (MultiChartForm), just reachable here too, per explicit request.
-        // AWS checked: trade opens/closes POST to the API and upload their Entry/Close screenshots
-        // to S3; unchecked, both stay local-only (SaveTradeToApiAsync/UploadScreenshotAsync already
-        // treat "AWS off" the same way they treat an unreachable API — see Form1.cs). Telegram
-        // checked: the events this app is programmed to push (Piso/Techo, T-Line, Demand/Supply
-        // Zone, auto-push, etc.) actually get sent; unchecked, none of them do — trade open/close
-        // pushes are a separate, unrelated toggle-free path. Both read/write the SAME per-symbol
-        // store (tickers.json) the popup uses, so toggling here affects that ticker everywhere.
-        var chkAws = new CheckBox
-        {
-            Text     = "AWS",
-            AutoSize = true,
-            Checked  = Form1.IsAwsEnabledFor(_symbol),
-            Margin   = new Padding(12, 4, 3, 3)
-        };
-        chkAws.CheckedChanged += (s, e) => Form1.SetAwsEnabledFor(_symbol, chkAws.Checked);
-
-        var chkTelegram = new CheckBox
-        {
-            Text     = "Telegram",
-            AutoSize = true,
-            Checked  = Form1.IsTelegramEnabledFor(_symbol),
-            Margin   = new Padding(3, 4, 3, 3)
-        };
-        chkTelegram.CheckedChanged += (s, e) => Form1.SetTelegramEnabledFor(_symbol, chkTelegram.Checked);
+        // The per-ticker "AWS" / "Telegram" checkboxes moved to Form1's Settings tab (next to Save Dumps / Quotes to CSV), per explicit
+        // request: same per-symbol store (tickers.json), see Form1.BuildAwsTelegramSettingsCheckboxes.
 
         // Polling interval (seconds) — per-symbol, default 6, per explicit request to give some
         // tickers more/less granularity than others. NumericUpDown is a textbox with built-in +/-
@@ -1585,12 +2869,28 @@ public class TwoPanelChartsControl : UserControl
             Width   = 50,
             Margin  = new Padding(2, 3, 3, 3)
         };
+        // While a trade of the Charts tab has the poll at its fast rhythm, the box shows that value on turquoise; then the saved one
+        // on white again. Showing it never saves it; what is typed meanwhile is saved as the normal value.
+        var showingRhythm = false;
+        void ShowPollRhythm()
+        {
+            var fast = _form1.FastPollSecondsFor(_symbol);
+            showingRhythm = true;
+            numPollingInterval.Value = Math.Clamp(fast ?? Form1.GetPollingIntervalFor(_symbol), 1, 60);
+            numPollingInterval.BackColor = fast == null ? Color.White : Color.FromArgb(0, 184, 169);
+            showingRhythm = false;
+        }
         numPollingInterval.ValueChanged += (s, e) =>
         {
+            if (showingRhythm) return;
             var seconds = (int)numPollingInterval.Value;
             Form1.SetPollingIntervalFor(_symbol, seconds);
             _form1.ApplyLivePollingInterval(_symbol, seconds);
+            if (_form1.FastPollSecondsFor(_symbol) != null) BeginInvoke(ShowPollRhythm);
         };
+        _form1.FastPollChanged += ShowPollRhythm;
+        Disposed += (s, e) => _form1.FastPollChanged -= ShowPollRhythm;
+        ShowPollRhythm();
 
         // "Reset Stk" + ΔSpot — ported from the Simulator, placed next to Poll(s) per explicit
         // request. See ToggleResetStk/LogProjectedStkEstimate above for the full behavior.
@@ -1605,24 +2905,13 @@ public class TwoPanelChartsControl : UserControl
         _txtDeltaSpot = new TextBox { Width = 50, Margin = new Padding(3, 3, 3, 3) };
         new ToolTip().SetToolTip(_txtDeltaSpot, "ΔSpot estimado");
 
-        // Live "time — price" readout for panel 2's own WebSocket ticks, above panel 2's toolbar —
-        // same idea as MultiChartForm's own lblLiveTick (panel 3), per explicit request to have one
-        // here too, so a stalled/disconnected feed (no updates) is visible at a glance.
-        var lblRthLiveTick = new Label
-        {
-            Text      = string.Empty,
-            AutoSize  = true,
-            ForeColor = Color.DarkGoldenrod,
-            Font      = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold),
-            Margin    = new Padding(16, 6, 3, 3)
-        };
+        // The "time — price" label of panel 2's last tick that used to sit in the toolbar was removed on request (the chart itself shows it at the
+        // bottom right). The live spot is still tracked here.
         if (rthPanel != null)
         {
             rthPanel.OnLiveTick += (eastern, price) =>
             {
                 _lastLiveSpotPrice = price; // see PickStrikesNearLiveSpot — fires premarket too
-                if (IsDisposed || lblRthLiveTick.IsDisposed || !lblRthLiveTick.IsHandleCreated) return;
-                lblRthLiveTick.BeginInvoke(() => lblRthLiveTick.Text = $"{eastern:HH:mm:ss}  {price:F2}");
             };
         }
 
@@ -1635,12 +2924,26 @@ public class TwoPanelChartsControl : UserControl
         toolbarLeftRow2.Controls.Add(btnCtHora);
         toolbarLeftRow2.Controls.Add(btnCt15Min);
         toolbarLeftRow2.Controls.Add(btnSalBbVol);
-        toolbarLeftRow2.Controls.Add(btnStkCall);
-        toolbarLeftRow2.Controls.Add(btnStkPut);
+        toolbarLeftRow2.Controls.Add(btnEntBbVol);
+        StkCallButton = btnStkCall; StkPutButton = btnStkPut; ResetStkButton = btnResetStk;
+        if (stkControlsInToolbar)
+        {
+            toolbarLeftRow2.Controls.Add(btnStkCall);
+            toolbarLeftRow2.Controls.Add(btnStkPut);
+        }
         // Tighter spacing (1px instead of the default 3px per side) so all six, Stk Put included, fit.
         foreach (Control c in toolbarLeftRow2.Controls) c.Margin = new Padding(1, 3, 1, 3);
         toolbarLeft.Controls.Add(chkDayDividers);
         toolbarLeft.Controls.Add(AthCheckBox);
+        // "BB edges" (it still toggles panel 2's white band-edge markers): in the first row of the left toolbar, right next to the ATH checkbox.
+        toolbarLeft.Controls.Add(chkBollingerEdges);
+
+        // 1-minute note clock (9:30-11:00 ET, see OneMinuteTick); the on/off checkbox and the delete button live in the Settings tab.
+        var oneMinTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        oneMinTimer.Tick += (s, e) => { OneMinuteTick(); TrendDayTick(); };
+        oneMinTimer.Start();
+        Disposed += (s, e) => { oneMinTimer.Stop(); oneMinTimer.Dispose(); };
+
 
         // Panel 2 group, per explicit request/order: H-Line, T-Line, Text, Arrow, BB edges, AWS, Telegram.
         toolbarRight.Controls.Add(HLineButton);
@@ -1648,14 +2951,36 @@ public class TwoPanelChartsControl : UserControl
         toolbarRight.Controls.Add(btnPLine);
         toolbarRight.Controls.Add(TextButton);
         toolbarRight.Controls.Add(ArrowButton);
-        toolbarRight.Controls.Add(chkBollingerEdges);
-        toolbarRightRow2.Controls.Add(chkAws);
-        toolbarRightRow2.Controls.Add(chkTelegram);
+        toolbarRight.Controls.Add(btnDzSz);
+        toolbarRight.Controls.Add(btnAskBid);
+        // The 7th button did not fit in this half-width column (it was clipped after DZ/SZ): 1px margins and narrower buttons give the same total
+        // width the six had before.
+        foreach (Control c in toolbarRight.Controls) c.Margin = new Padding(1, 3, 1, 3);
+        foreach (var narrow in new Control[] { HLineButton, btnTLine, btnPLine, TextButton, ArrowButton }) narrow.Width = 54;
+        btnAskBid.Width = 52;
         toolbarRightRow2.Controls.Add(lblPollingInterval);
         toolbarRightRow2.Controls.Add(numPollingInterval);
-        toolbarRightRow2.Controls.Add(btnResetStk);
-        toolbarRightRow2.Controls.Add(_txtDeltaSpot);
-        toolbarRightRow2.Controls.Add(lblRthLiveTick);
+        toolbarRightRow2.Controls.Add(btnBbVolArrow);
+        toolbarRightRow2.Controls.Add(btnEntBbArrow);
+
+        // The two labeled-arrow buttons sit in row 2 as a pair centered right under the "Arrow" button of row 1. Both rows start at the same x (same
+        // column and padding), so the pair's left edge = Arrow's center minus half the pair's width; it is applied as the first button's left margin
+        // (the flow places it after the Poll(s) controls) and recomputed on every layout, only when the value changes.
+        void CenterArrowPairUnderArrow()
+        {
+            var pairWidth = btnBbVolArrow.Width + btnBbVolArrow.Margin.Right + btnEntBbArrow.Margin.Left + btnEntBbArrow.Width;
+            var wantedLeft = ArrowButton.Left + ArrowButton.Width / 2 - pairWidth / 2;
+            var previousRight = numPollingInterval.Right + numPollingInterval.Margin.Right;
+            var margin = Math.Max(3, wantedLeft - previousRight);
+            if (btnBbVolArrow.Margin.Left != margin) btnBbVolArrow.Margin = new Padding(margin, 3, 3, 3);
+        }
+        toolbarRightRow2.Layout += (s, e) => CenterArrowPairUnderArrow();
+        toolbarRight.Layout += (s, e) => CenterArrowPairUnderArrow();
+        if (stkControlsInToolbar)
+        {
+            toolbarRightRow2.Controls.Add(btnResetStk);
+            toolbarRightRow2.Controls.Add(_txtDeltaSpot);
+        }
 
         // Wraps the toolbar row + its Text-tool note box together so their relative order (toolbar
         // ChartTextTextBox does NOT live here — it already has its own home further down
@@ -1707,28 +3032,30 @@ public class TwoPanelChartsControl : UserControl
             // AND both panels' Bollinger Bands currently widening in that same direction. Logged
             // once per alignment episode (only on the false→true transition), not every tick while
             // it holds, so it doesn't spam the log.
-            bool? hourlyBbBullish = null; // null = BB not currently shown on that panel
-            bool? rthBbBullish = null;
-            var pmBbAligned = false;
+            // DISABLED (the "PM + BB alineados en ..." log line is not wanted any more): the alignment check below only wrote that
+            // log line. The PM / BB labels on the charts and RedrawPuntoMedio above are untouched. Uncomment the whole block to bring it back.
+            // bool? hourlyBbBullish = null; // null = BB not currently shown on that panel
+            // bool? rthBbBullish = null;
+            // var pmBbAligned = false;
 
-            void CheckPmBbAlignment()
-            {
-                var aligned = hourlyPmBullish != null && hourlyPmBullish == rthPmBullish
-                    && hourlyBbBullish != null && hourlyBbBullish == rthBbBullish
-                    && hourlyPmBullish == hourlyBbBullish;
+            // void CheckPmBbAlignment()
+            // {
+            // var aligned = hourlyPmBullish != null && hourlyPmBullish == rthPmBullish
+            // && hourlyBbBullish != null && hourlyBbBullish == rthBbBullish
+            // && hourlyPmBullish == hourlyBbBullish;
 
-                if (aligned && !pmBbAligned)
-                {
-                    var direction = hourlyPmBullish!.Value ? "Alza (verde)" : "Baja (rojo)";
-                    AppendLog($"{DateTime.Now:HH:mm:ss}  PM + BB alineados en {direction} (1h y 15m RTH){Environment.NewLine}");
-                }
-                pmBbAligned = aligned;
-            }
+            // if (aligned && !pmBbAligned)
+            // {
+            // var direction = hourlyPmBullish!.Value ? "Alza (verde)" : "Baja (rojo)";
+            // AppendLog($"{DateTime.Now:HH:mm:ss}  PM + BB alineados en {direction} (1h y 15m RTH){Environment.NewLine}");
+            // }
+            // pmBbAligned = aligned;
+            // }
 
-            hourlyPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
-            rthPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
-            hourlyPanel.OnBollingerWideningLevelEvent += (show, bullish) => { hourlyBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
-            rthPanel.OnBollingerWideningLevelEvent += (show, bullish) => { rthBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
+            // hourlyPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
+            // rthPanel.OnPuntoMedioLevelEvent += _ => CheckPmBbAlignment();
+            // hourlyPanel.OnBollingerWideningLevelEvent += (show, bullish) => { hourlyBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
+            // rthPanel.OnBollingerWideningLevelEvent += (show, bullish) => { rthBbBullish = show ? bullish : null; CheckPmBbAlignment(); };
         }
 
         // Continuous RTH Piso/Techo invalidation, per explicit request: only panel 2's (Fifteen_RTH)
@@ -1830,7 +3157,7 @@ public class TwoPanelChartsControl : UserControl
 
             // Same per-cell styling as Form1's own dgvQuotes (DgvQuotes_CellFormatting): Sprd bold
             // red, Ask bold dark green, Bid background green when that row's Sprd <= 2.
-            grid.CellFormatting += (s, e) =>
+            DataGridViewCellFormattingEventHandler formatCell = (s, e) =>
             {
                 if (e.RowIndex < 0) return;
                 var row = grid.Rows[e.RowIndex];
@@ -1846,6 +3173,18 @@ public class TwoPanelChartsControl : UserControl
                 var bidCol   = grid.Columns["colBidLive"]!.Index;
                 var askCol   = grid.Columns["colAskLive"]!.Index;
                 var rangeCol = grid.Columns["colRangeLive"]!.Index;
+
+                // Practice in progress (Hoy grid): the Ask of the practice's row is orange — the strike being simulated.
+                if (e.ColumnIndex == askCol && grid == _dgvOptions && row.Tag is string practiceType &&
+                    decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var practiceStrike) && IsPracticeRow(practiceType, practiceStrike))
+                {
+                    e.CellStyle.BackColor = Color.Orange;
+                    e.CellStyle.SelectionBackColor = Color.Orange;
+                    e.CellStyle.ForeColor = Color.Black;
+                    e.CellStyle.SelectionForeColor = Color.Black;
+                    e.CellStyle.Font = new Font(grid.Font, FontStyle.Bold);
+                    return;
+                }
 
                 // Per explicit request: a strike opened from THIS grid stays highlighted for the
                 // rest of the session — gray while OTM, light green while ITM — on every cell
@@ -1900,6 +3239,8 @@ public class TwoPanelChartsControl : UserControl
                     e.CellStyle.BackColor = inRange ? Color.LightGreen : grid.DefaultCellStyle.BackColor;
                 }
             };
+            grid.CellFormatting += formatCell;
+            _optionsFormatters[grid] = formatCell; // the 1-minute note's HTML tables read the very same styling (BuildOptionsHtml)
 
             // Strike button: dark green for Call rows, red for Put rows, light gray when blocked —
             // identical to DgvQuotes_CellPainting's colStrikePrice button on Form1's own grid (same
@@ -1944,6 +3285,7 @@ public class TwoPanelChartsControl : UserControl
         var tabNext = new TabPage("Próxima") { Padding = new Padding(2) };
         tabNext.Controls.Add(_dgvOptionsNext);
         var tabOptions = new TabControl { Dock = DockStyle.Fill, DrawMode = TabDrawMode.OwnerDrawFixed };
+        _tabOptions = tabOptions;
         tabOptions.TabPages.Add(tabToday);
         tabOptions.DrawItem += (s, e) =>
         {
@@ -1981,23 +3323,17 @@ public class TwoPanelChartsControl : UserControl
             Font      = new Font("Segoe UI", 9F, FontStyle.Regular),
             ForeColor = Color.Gray
         };
-        // Polling time shown in Form1's own topStrip instead (next to Disconnect — see
-        // Form1.SetupChartsTab), not here: this options column's Dock=Top stacking already governs
-        // ExpDate/Next, and the requested position was next to the Connect/Disconnect button, not
-        // above the grid.
-
         // Grid fills the rest of this column — the Text-tool note box (ChartTextTextBox) moved out
         // of here entirely, per explicit request: it now sits next to the crossLog, below the
         // trades grid (see bottomSection further down), not stacked inside the options column.
-        // "+1C" / "+1P" — on the "Next: ..." row, at its right: show the first ITM strike of that side
-        // (Form1.FirstItmStrike) in the Hoy / Próxima grids with the ITM highlight, recomputed every refresh.
+        // "+1C" / "+1P" — on the row under "Next: ...", at its right: every click ADDS one more ITM strike of that side (nearest to the spot first;
+        // Form1.ItmStrikes) to the Hoy / Próxima grids with the ITM highlight, recomputed every refresh. "Reset", under them, removes all the added ones.
         var btnFirstItmCall = new Button { Text = "+1C", Dock = DockStyle.Right, Width = 40, Margin = Padding.Empty };
         var btnFirstItmPut  = new Button { Text = "+1P", Dock = DockStyle.Right, Width = 40, Margin = Padding.Empty };
         Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: false);
         Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: false);
-        // Own row under "Next: ...", with 8 px of top padding: the Connect/Disconnect button and the polling time
-        // label float over this column's top-right corner (see Form1.SetupChartsTab) and reach ~50 px down, so
-        // buttons on the Next row itself sat under that label.
+        // Own row under "Next: ...", with 8 px of top padding: the Connect/Disconnect and Start/Stop Polling buttons
+        // float over this column's top-right corner (see Form1.SetupChartsTab) and reach ~55 px down.
         var buttonsRow = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(0, 8, 0, 4) }; // buttons come out 24 px tall
         // Right-docked controls stack from the last one added: Put is the rightmost, then the gap, then Call.
         buttonsRow.Controls.Add(btnFirstItmCall);
@@ -2021,9 +3357,23 @@ public class TwoPanelChartsControl : UserControl
         buttonsRow.Controls.Add(btnFetchNow);
         buttonsRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8 }); // gap after "1 Min Chart"
         buttonsRow.Controls.Add(btnOneMinChart); // left-docked controls stack from the last one added: "1 Min Chart" is the leftmost
+
+        // "Reset" under the +1C / +1P pair (as wide as both): removes every ITM strike they added, on both sides.
+        var btnResetItm = new Button { Text = "Reset", Dock = DockStyle.Right, Width = 94, Margin = Padding.Empty };
+        var resetItmRow = new Panel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(0, 0, 0, 4) };
+        resetItmRow.Controls.Add(btnResetItm);
+        // The time of the last option-chain fetch, under "Fetch Quotes" (Form1 writes it, red while the chain is frozen).
+        resetItmRow.Controls.Add(PollingTimeLabel);
+        // Under "1 Min Chart" (same width + its gap, so the time starts under "Fetch Quotes"): the ToS screenshot window with today's candles live.
+        var btnTosImage = new Button { Text = "ToS Imagen", Dock = DockStyle.Left, Width = 100 };
+        btnTosImage.Click += (s, e) => ShowTosImage();
+        resetItmRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8 });
+        resetItmRow.Controls.Add(btnTosImage); // left-docked controls stack from the last one added: the button is the leftmost
+        PollingTimeLabel.BringToFront(); // Dock=Fill goes last: it takes what the other two leave
         lblExpDateNext.Dock = DockStyle.Top;
 
         optionsGridHost.Controls.Add(tabOptions);
+        optionsGridHost.Controls.Add(resetItmRow); // added before buttonsRow: top-docked controls stack upwards, so it sits right under it
         optionsGridHost.Controls.Add(buttonsRow);
         optionsGridHost.Controls.Add(lblExpDateNext);
         optionsGridHost.Controls.Add(lblExpDate);
@@ -2060,15 +3410,24 @@ public class TwoPanelChartsControl : UserControl
             // (which is what made the "Próxima" tab render its headers but never any rows/data).
             _dgvOptions.BeginInvoke(() =>
             {
-                _firstItmToday = FirstItmStrikes(snapshot.Value.AllQuotes);
+                _firstItmToday = FirstItmStrikes(snapshot.Value.AllQuotes, snapshot.Value.OtmCalls, snapshot.Value.OtmPuts, snapshot.Value.Ticker);
                 _todayExpiration = snapshot.Value.AllQuotes.Count > 0 ? snapshot.Value.AllQuotes[0].ExpirationDate : null;
                 var shownToday = _todayExpiration is { } todayExp
                     ? new HashSet<(string Type, decimal Strike)>(_form1.GetChartsTabHighlightedStrikes(todayExp))
                     : new HashSet<(string Type, decimal Strike)>();
                 shownToday.UnionWith(_firstItmToday);
+                // The clicked strike of an open practice stays in the grid (and highlighted) however the ATM moves, until the practice closes.
+                if (_practice is { } openPractice) shownToday.Add((openPractice.Type, openPractice.Strike));
                 Form1.PopulateSingleSideOptionsGrid(
                     _dgvOptions, snapshot.Value.AllQuotes, snapshot.Value.OtmCalls, snapshot.Value.OtmPuts, snapshot.Value.Ticker,
                     shownToday);
+                // the label says when the request of this very data left; not restamped by a redraw, when another one may be in flight
+                if ((_newPollData || _gridPollTime == null) && PollingTimeLabel.Text is { Length: > 0 } polled && !polled.StartsWith("SIN", StringComparison.Ordinal))
+                {
+                    _gridPollTime = polled;
+                    _newPollData = false;
+                }
+                UpdatePracticeStats(); // the practice's C_Bid / PnL% / Min / Max follow this refresh
 
                 // "Próxima" tab: only present while Form1 itself shows the next-expiration chain
                 // (mirrors chkHideNextExpDate) — added/removed here instead of once at startup so
@@ -2081,7 +3440,7 @@ public class TwoPanelChartsControl : UserControl
 
                 if (shouldShowNext && snapshotNext != null)
                 {
-                    _firstItmNext = FirstItmStrikes(snapshotNext.Value.AllQuotes);
+                    _firstItmNext = FirstItmStrikes(snapshotNext.Value.AllQuotes, snapshotNext.Value.OtmCalls, snapshotNext.Value.OtmPuts, snapshotNext.Value.Ticker);
                     _nextExpiration = snapshotNext.Value.AllQuotes.Count > 0 ? snapshotNext.Value.AllQuotes[0].ExpirationDate : null;
                     var shownNext = _nextExpiration is { } nextExp
                         ? new HashSet<(string Type, decimal Strike)>(_form1.GetChartsTabHighlightedStrikes(nextExp))
@@ -2096,14 +3455,22 @@ public class TwoPanelChartsControl : UserControl
 
         btnFirstItmCall.Click += (s, e) =>
         {
-            _showFirstItmCall = !_showFirstItmCall;
-            Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: _showFirstItmCall);
+            _itmCallCount++; // one more ITM Call (the next one away from the spot)
+            Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: true);
             RefreshOptionsGrid();
         };
         btnFirstItmPut.Click += (s, e) =>
         {
-            _showFirstItmPut = !_showFirstItmPut;
-            Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: _showFirstItmPut);
+            _itmPutCount++; // one more ITM Put
+            Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: true);
+            RefreshOptionsGrid();
+        };
+        btnResetItm.Click += (s, e) =>
+        {
+            _itmCallCount = 0;
+            _itmPutCount = 0;
+            Form1.StyleFirstItmToggle(btnFirstItmCall, isCall: true, armed: false);
+            Form1.StyleFirstItmToggle(btnFirstItmPut, isCall: false, armed: false);
             RefreshOptionsGrid();
         };
 
@@ -2115,57 +3482,104 @@ public class TwoPanelChartsControl : UserControl
         // control is embedded standalone on Form1's Charts tab; the checkbox is only ever a live
         // view over this same store (see MultiChartForm's chkAws.CheckedChanged), so reading the
         // store directly is equivalent whether or not that checkbox happens to exist.
-        _dgvOptions.CellClick += (s, e) =>
+        // Demo / simulated trades first make sure the grid holds fresh quotes (EnsureFreshQuotesAsync: a request now, or wait for the one in
+        // flight); the grid is rebuilt by that, so the row is looked up again by type + strike inside Form1. Real trades open at once as before.
+        // _tradeOpening blocks a second click while the first one is waiting.
+        _dgvOptions.CellClick += async (s, e) =>
         {
             if (e.RowIndex < 0 || e.ColumnIndex != _dgvOptions.Columns["colStrikeLive"]!.Index) return;
             var row = _dgvOptions.Rows[e.RowIndex];
             var rowType = row.Tag?.ToString();
             var strikeText = row.Cells["colStrikeLive"].Value?.ToString();
-            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText)) return;
-            _form1.TriggerQuoteStrikeClick(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText) || _tradeOpening) return;
+            _tradeOpening = true;
+            try
+            {
+                if (!_useRealTrade) { try { await _form1.EnsureFreshQuotesAsync(); } catch { /* go on with the last data */ } }
+                if (IsDisposed) return;
+                _form1.TriggerQuoteStrikeClick(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            }
+            finally { _tradeOpening = false; }
         };
+
+        // Ask / Bid clicks of the Hoy grid: the practice (see HandlePracticeClickAsync). Próxima does not take part.
+        _dgvOptions.CellClick += (s, e) => OnPracticeCellClick(e.RowIndex, e.ColumnIndex);
+        // A click on the Range cell of a row: the Ask/Bid graph of that row's side for the 15m candle forming now, with the strikes from the clicked one
+        // down to the first one before the ATM (the same window as the "Ask/Bid" button).
+        _dgvOptions.CellClick += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _dgvOptions.Columns["colRangeLive"]!.Index) return;
+            try
+            {
+                var row = _dgvOptions.Rows[e.RowIndex];
+                if (row.Tag is not string rowType || (rowType != "CALL" && rowType != "PUT")
+                    || !decimal.TryParse(row.Cells["colStrikeLive"].Value?.ToString(), out var clicked)) return;
+                var chain = _form1.GetQuoteSnapshot(_symbol)?.AllQuotes;
+                if (chain == null || chain.Count == 0) return;
+                var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+                var strikes = Form1.RangeStrikes(chain.Where(q => q.OptionType == side).Select(q => q.StrikePrice), _lastLiveSpotPrice ?? chain[0].SpotPrice, rowType == "CALL", clicked);
+                StrikeGraphs().Open(CandleAggregation.FifteenMinRthBucketStartUtc(DateTime.UtcNow), rowType == "CALL", askAndBid: true, spanMinutes: 15, explicitStrikes: strikes);
+            }
+            catch { /* display only */ }
+        };
+        // Hovering the orange Ask of the active practice shows its tooltip (entry Bid/Ask, C_Bid, PnL%, Min/Max).
+        // Driven by a hit test on the mouse position (mouse move, grid refresh, the Ask click itself) — NOT by CellMouseEnter / CellMouseLeave:
+        // the grid is cleared and rebuilt on every refresh, so those events are lost / fire at the wrong time.
+        _dgvOptions.MouseMove += (s, e) => { if (_practice != null) ReevaluatePracticeTip(refreshContent: false); };
+        _dgvOptions.MouseLeave += (s, e) => HidePracticeTip();
 
         // "Próxima" tab strike clicks — same idea as _dgvOptions.CellClick above, but forwards into
         // Form1.TriggerQuoteStrikeClickNext, which opens the trade with the NEXT expiration date
         // (tomorrow, for a daily ExpDate code) instead of the ticker's default resolved date.
-        _dgvOptionsNext.CellClick += (s, e) =>
+        _dgvOptionsNext.CellClick += async (s, e) =>
         {
             if (e.RowIndex < 0 || e.ColumnIndex != _dgvOptionsNext.Columns["colStrikeLive"]!.Index) return;
             var row = _dgvOptionsNext.Rows[e.RowIndex];
             var rowType = row.Tag?.ToString();
             var strikeText = row.Cells["colStrikeLive"].Value?.ToString();
-            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText)) return;
-            _form1.TriggerQuoteStrikeClickNext(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            if (string.IsNullOrEmpty(rowType) || string.IsNullOrEmpty(strikeText) || _tradeOpening) return;
+            _tradeOpening = true;
+            try
+            {
+                if (!_useRealTrade) { try { await _form1.EnsureFreshQuotesAsync(); } catch { /* go on with the last data */ } }
+                if (IsDisposed) return;
+                _form1.TriggerQuoteStrikeClickNext(_symbol, rowType, strikeText, Form1.IsAwsEnabledFor(_symbol), _useRealTrade, _useSimulation);
+            }
+            finally { _tradeOpening = false; }
         };
 
         _form1.OnQuotesUpdatedEvent += OnForm1QuotesUpdated;
         void OnForm1QuotesUpdated(string updatedSymbol)
         {
-            if (updatedSymbol == _symbol) RefreshOptionsGrid();
+            if (updatedSymbol != _symbol) return;
+            _newPollData = true;
+            RefreshOptionsGrid();
         }
         Disposed += (s, e) => _form1.OnQuotesUpdatedEvent -= OnForm1QuotesUpdated;
         HandleCreated += (s, e) => RefreshOptionsGrid();
+        _refreshOptionsGrid = RefreshOptionsGrid;
 
         // Trades grid — exact same 17 columns as Form1's dgvTrades, mirrored below the charts.
         _dgvTrades.Columns.AddRange(
             new DataGridViewTextBoxColumn { Name = "colTradeTimeLive",       HeaderText = "Time",        Width = 60, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeTypeLive",       HeaderText = "Type",        Width = 45, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeTypeLive",       HeaderText = "Type",        Width = 36, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeStrikeLive",     HeaderText = "Strike",       Width = 65, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeBidLive",       HeaderText = "Bid",          Width = 38, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeAskLive",       HeaderText = "Ask",          Width = 38, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeContractsLive", HeaderText = "Conts",        Width = 60, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeBidLive",       HeaderText = "Bid",          Width = 46, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeAskLive",       HeaderText = "Ask",          Width = 46, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeContractsLive", HeaderText = "Conts",        Width = 36, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeEntryPriceLive",HeaderText = "Entry",        Width = 65, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeCBidLive",      HeaderText = "C_Bid",        Width = 50, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeTBidLive",      HeaderText = "T_Bid",        Width = 50, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeCBidLive",      HeaderText = "C_Bid",        Width = 40, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeTBidLive",      HeaderText = "T_Bid",        Width = 40, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradePnLLive",       HeaderText = "PnL",          Width = 55, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradePnLPercentLive",HeaderText = "PnL_Percent",  Width = 70, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradePnLTargetLive", HeaderText = "PnL_Target",   Width = 65, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradePnLPercentLive",HeaderText = "PnL_%",  Width = 55, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradePnLTargetLive", HeaderText = "PnL_Tgt",   Width = 55, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeExitTimeLive",  HeaderText = "ExitTime",     Width = 60, ReadOnly = true },
             new DataGridViewButtonColumn  { Name = "colTradeCloseLive",     HeaderText = "Close",        Width = 55, FlatStyle = FlatStyle.Standard, UseColumnTextForButtonValue = false },
-            new DataGridViewTextBoxColumn { Name = "colTradePnLMinLive",    HeaderText = "Min PnL%",     Width = 60, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradePnLMaxLive",    HeaderText = "Max PnL%",     Width = 60, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradePnLMinLive",    HeaderText = "Min PnL%",     Width = 36, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradePnLMaxLive",    HeaderText = "Max PnL%",     Width = 36, ReadOnly = true },
             new DataGridViewTextBoxColumn { Name = "colTradeMoneynessLive", HeaderText = "OTM/ITM",      Width = 55, ReadOnly = true },
-            new DataGridViewTextBoxColumn { Name = "colTradeDemoRealLive", HeaderText = "Demo/Real",    Width = 78, ReadOnly = true });
+            new DataGridViewTextBoxColumn { Name = "colTradeDemoRealLive", HeaderText = "Demo/Real",    Width = 78, ReadOnly = true },
+            new DataGridViewTextBoxColumn { Name = "colTradeStopLossLive", HeaderText = "StopLoss%",    Width = 68 });
         foreach (DataGridViewColumn col in _dgvTrades.Columns)
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
@@ -2178,9 +3592,45 @@ public class TwoPanelChartsControl : UserControl
         // Close click: forwards into Form1's own DgvTrades_CellClick (real trades place an actual
         // SELL_TO_CLOSE order; demo trades just close in the log) — identical to clicking Close on
         // Form1's own grid for the same row.
+        // StopLoss% is the only cell that is typed: one click on it (open trade or practice), Enter to accept, empty to remove.
+        bool IsPracticeTradeRow(int rowIndex) => _dgvTrades.Rows[rowIndex].Cells["colTradeDemoRealLive"].Value as string == "Practice";
+        _dgvTrades.EditMode = DataGridViewEditMode.EditProgrammatically;
+        _dgvTrades.CellClick += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _dgvTrades.Columns["colTradeStopLossLive"]!.Index) return;
+            var row = _dgvTrades.Rows[e.RowIndex];
+            if (string.IsNullOrEmpty(row.Cells["colTradeTimeLive"].Value?.ToString())) return;
+            if (!string.IsNullOrEmpty(row.Cells["colTradeExitTimeLive"].Value?.ToString())) return;
+            _dgvTrades.CurrentCell = row.Cells[e.ColumnIndex];
+            _dgvTrades.BeginEdit(true);
+        };
+        _dgvTrades.CellEndEdit += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _dgvTrades.Columns["colTradeStopLossLive"]!.Index) return;
+            var text = (_dgvTrades.Rows[e.RowIndex].Cells[e.ColumnIndex].Value?.ToString() ?? string.Empty).Trim().TrimEnd('%').TrimStart('-').Trim();
+            string? problem;
+            decimal? value = null;
+            if (text.Length > 0 && (!decimal.TryParse(text, out var typed) || typed <= 0m || typed > 100m))
+                problem = $"StopLoss no válido: \"{text}\" (escribe un número entre 1 y 100).";
+            else
+            {
+                if (text.Length > 0) value = decimal.Parse(text);
+                problem = IsPracticeTradeRow(e.RowIndex) ? SetPracticeStopLoss(value) : _form1.SetTradeStopLoss(_symbol, e.RowIndex, value);
+            }
+            if (problem != null) AddLog2Raw($"{DateTime.Now:HH:mm:ss} {problem}", Color.Orange);
+            _refreshTradesGrid?.Invoke(); // shows what is really set
+        };
+
         _dgvTrades.CellClick += (s, e) =>
         {
             if (e.RowIndex < 0) return;
+            if (IsPracticeTradeRow(e.RowIndex))
+            {
+                if (e.ColumnIndex == _dgvTrades.Columns["colTradeCloseLive"]!.Index
+                    && string.IsNullOrEmpty(_dgvTrades.Rows[e.RowIndex].Cells["colTradeExitTimeLive"].Value?.ToString()))
+                    ClosePracticeFromTradesGrid();
+                return;
+            }
             if (e.ColumnIndex == _dgvTrades.Columns["colTradeStrikeLive"]!.Index)
             {
                 _form1.TriggerForceStrikeInQuotesGrid(_symbol, e.RowIndex);
@@ -2249,7 +3699,8 @@ public class TwoPanelChartsControl : UserControl
             $"{r.Cells["colTradeTimeLive"].Value}|{r.Cells["colTradeTypeLive"].Value}|{r.Cells["colTradeStrikeLive"].Value}";
         bool IsRemovableTarget(DataGridViewRow r) =>
             string.IsNullOrEmpty(r.Cells["colTradeExitTimeLive"].Value?.ToString())
-            && string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Demo", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Demo", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Practice", StringComparison.OrdinalIgnoreCase))
             && !string.IsNullOrEmpty(r.Cells["colTradeTBidLive"].Value?.ToString());
         void ReapplyTargetCellSelection()
         {
@@ -2282,7 +3733,8 @@ public class TwoPanelChartsControl : UserControl
             {
                 if (RowKey(r) != pick.Key) continue;
                 targetCellPick = null;
-                _form1.RemoveTradeTarget(_symbol, r.Index);
+                if (string.Equals(r.Cells["colTradeDemoRealLive"].Value?.ToString(), "Practice", StringComparison.OrdinalIgnoreCase)) RemovePracticeTarget();
+                else _form1.RemoveTradeTarget(_symbol, r.Index);
                 e.Handled = true;
                 return;
             }
@@ -2304,6 +3756,7 @@ public class TwoPanelChartsControl : UserControl
             if (!_dgvTrades.IsHandleCreated) _ = _dgvTrades.Handle;
             _dgvTrades.BeginInvoke(() =>
             {
+                if (_dgvTrades.IsCurrentCellInEditMode) return; // a StopLoss% is being typed: rebuilding would erase it
                 var scrollRowToRestore = _dgvTrades.Rows.Count > 0 ? _dgvTrades.FirstDisplayedScrollingRowIndex : -1;
                 _dgvTrades.Rows.Clear();
                 foreach (DataGridViewRow sourceRow in sourceGrid.Rows)
@@ -2330,6 +3783,22 @@ public class TwoPanelChartsControl : UserControl
                     demoRealCell.Style.ForeColor =
                         string.Equals(demoRealValue, "Simulation", StringComparison.OrdinalIgnoreCase) ? Color.Black :
                         string.Equals(demoRealValue, "Real", StringComparison.OrdinalIgnoreCase) ? Color.Green : Color.Orange;
+                    mirrorRow.Cells["colTradeStopLossLive"].Value = Form1.GetTradeStopLossText(sourceRow);
+                }
+
+                // Practices are not in Form1's grid: they take its blank rows (so every trade keeps its row number), or go at the end.
+                var practiceRows = _practice is { } open ? _closedPracticeRows.Append(PracticeRowValues(open, null)) : _closedPracticeRows;
+                var slot = 0;
+                foreach (var values in practiceRows)
+                {
+                    while (slot < _dgvTrades.Rows.Count && !string.IsNullOrEmpty(_dgvTrades.Rows[slot].Cells["colTradeTimeLive"].Value?.ToString())) slot++;
+                    if (slot == _dgvTrades.Rows.Count) _dgvTrades.Rows.Add();
+                    var target = _dgvTrades.Rows[slot];
+                    for (var i = 0; i < values.Length; i++) target.Cells[i].Value = values[i];
+                    var closed = values[13] as string == "Closed";
+                    target.DefaultCellStyle.ForeColor = closed ? Color.Gray : _dgvTrades.DefaultCellStyle.ForeColor;
+                    target.Cells["colTradeDemoRealLive"].Style.ForeColor = Color.DodgerBlue;
+                    ColorPracticeValues(target);
                 }
                 if (scrollRowToRestore >= 0 && _dgvTrades.Rows.Count > 0)
                     _dgvTrades.FirstDisplayedScrollingRowIndex = Math.Min(scrollRowToRestore, _dgvTrades.Rows.Count - 1);
@@ -2368,6 +3837,8 @@ public class TwoPanelChartsControl : UserControl
         }
         Disposed += (s, e) => _form1.OnTradesUpdatedEvent -= OnForm1TradesUpdated;
         HandleCreated += (s, e) => RefreshTradesGrid();
+        _refreshTradesGrid = RefreshTradesGrid;
+        Disposed += (s, e) => _form1.SetPracticeOpen(this, false); // a practice goes with its control
 
         // logRow: crossLog (Fill — keeps the SAME effective width it always had, since that used to
         // just be "whatever's left after optionsGridHost's column", now made explicit) + the
@@ -2529,12 +4000,16 @@ public class TwoPanelChartsControl : UserControl
     private void BackfillMirroredTLines(string dailyTag, string liveTag, ChartPanel? panel)
     {
         if (panel == null) return;
-        var dailyLines = TLineStore.Load(_symbol, dailyTag);
+        var dailyLines = TLineStore.LoadWithCreated(_symbol, dailyTag);
         if (dailyLines.Count == 0) return;
         var alreadyMirrored = new HashSet<(long T1, decimal P1, long T2, decimal P2)>(TLineStore.Load(_symbol, liveTag));
+        var today = TLineStore.TodayEastern();
         foreach (var line in dailyLines)
-            if (!alreadyMirrored.Contains(line))
-                _ = panel.AddMirroredTLineAsync(line.T1, line.P1, line.T2, line.P2);
+        {
+            if (alreadyMirrored.Contains((line.T1, line.P1, line.T2, line.P2))) continue;
+            if (liveTag == "RTH" && TLineStore.IsExpired(line.Created, line.T2, today)) continue; // panel 2: expired lines are not copied back
+            _ = panel.AddMirroredTLineAsync(line.T1, line.P1, line.T2, line.P2, line.Created);
+        }
     }
 
     // Feeds a fresh spot price (from Form1's ~6s options-chain polling, not the streaming feed)

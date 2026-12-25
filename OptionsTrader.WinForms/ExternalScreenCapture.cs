@@ -46,6 +46,47 @@ internal static class ExternalScreenCapture
         }
     }
 
+    // The external image as the setting says: from the symbol's ToS Imagen window (Settings > "Capturar desde ToS Imagen", on by
+    // default; nothing when that window is not open or is minimized, never the coordinates) or else from the screen coordinates.
+    public static async Task<string?> CaptureToFileAsync(string symbol, string path)
+    {
+        if (!ToSImageCaptureSettingsStore.Enabled) return CaptureToFile(symbol, path);
+        try
+        {
+            if (ToSImageForm.LiveFor(symbol) is not { } window || await window.CaptureChartPngAsync() is not { } png) return null;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    public static Task<string?> CaptureForTradeAsync(string symbol, string optionType, string tag)
+    {
+        var folder = Path.Combine(@"C:\OptionsData\ChartSnapshots", symbol);
+        return CaptureToFileAsync(symbol, Path.Combine(folder, $"{symbol}_{optionType}_{DateTime.Now:yyyyMMdd_HHmmss}_{tag}.png"));
+    }
+
+    // Same choice, as a bitmap (the caller saves it).
+    public static async Task<Bitmap?> CaptureBitmapAsync(string symbol)
+    {
+        try
+        {
+            if (ToSImageCaptureSettingsStore.Enabled)
+            {
+                if (ToSImageForm.LiveFor(symbol) is not { } window || await window.CaptureChartPngAsync() is not { } png) return null;
+                using var stream = new MemoryStream(png);
+                using var decoded = new Bitmap(stream);
+                return new Bitmap(decoded); // independent of the stream
+            }
+            if (RectFor(symbol) is not { } rect) return null;
+            var bmp = new Bitmap(rect.Width, rect.Height);
+            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
+            return bmp;
+        }
+        catch { return null; }
+    }
+
     // Same, in the trade-snapshot folder with the usual {Symbol}_{OptionType}_{timestamp}_{Tag}.png name.
     public static string? CaptureForTrade(string symbol, string optionType, string tag)
     {

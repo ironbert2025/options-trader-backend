@@ -363,14 +363,14 @@ partial class Form1
         // 
         // colTradePnLPercent
         //
-        colTradePnLPercent.HeaderText = "PnL_Percent";
+        colTradePnLPercent.HeaderText = "PnL_%";
         colTradePnLPercent.Name = "colTradePnLPercent";
         colTradePnLPercent.ReadOnly = true;
         colTradePnLPercent.DefaultCellStyle.Font = new Font(dgvTrades.Font, FontStyle.Bold);
         //
         // colTradePnLTarget
         // 
-        colTradePnLTarget.HeaderText = "PnL_Target";
+        colTradePnLTarget.HeaderText = "PnL_Tgt";
         colTradePnLTarget.Name = "colTradePnLTarget";
         colTradePnLTarget.ReadOnly = true;
         // 
@@ -752,8 +752,8 @@ partial class Form1
         // chkHideNextExpDate
         //
         chkHideNextExpDate.AutoSize = true;
-        chkHideNextExpDate.Checked = false;
-        chkHideNextExpDate.CheckState = CheckState.Unchecked;
+        chkHideNextExpDate.Checked = true;
+        chkHideNextExpDate.CheckState = CheckState.Checked;
         chkHideNextExpDate.Location = new Point(800, 166);
         chkHideNextExpDate.Name = "chkHideNextExpDate";
         chkHideNextExpDate.Size = new Size(115, 19);
@@ -1263,7 +1263,7 @@ partial class Form1
         dgvTickers.Name = "dgvTickers";
         dgvTickers.RowHeadersVisible = false;
         dgvTickers.RowTemplate.Height = 22;
-        dgvTickers.ScrollBars = ScrollBars.None;
+        dgvTickers.ScrollBars = ScrollBars.Vertical;
         dgvTickers.Size = new Size(318, 154);
         dgvTickers.TabIndex = 0;
         // 
@@ -1289,7 +1289,7 @@ partial class Form1
         // 
         colExpDate.HeaderText = "ExpDate";
         colExpDate.Name = "colExpDate";
-        colExpDate.Width = 90;
+        colExpDate.Width = 72;
         // 
         // btnSaveTickers
         // 

@@ -26,9 +26,10 @@ public class SimulatorForm : Form
     // Below the DZ/SZ button row.
     private readonly Button _btnTickAtras    = new() { Text = "◀ Vela", Location = new Point(590, 256), Size = new Size(70, 26), Enabled = false };
     private readonly Button _btnTickAdelante = new() { Text = "Vela ▶", Location = new Point(664, 256), Size = new Size(70, 26), Enabled = false };
-    // "+1C" / "+1P": show the first ITM strike of that side (see Form1.FirstItmStrike). Toggles; they stay
-    // armed across "Cargar" (a view preference), and the strike is recomputed on every step.
-    private bool _showFirstItmCall, _showFirstItmPut;
+    // "+1C" / "+1P": every click adds one more ITM strike of that side (see Form1.ItmStrikes) to the grid; "Reset" (right of them) removes all. The counts stay
+    // across "Cargar" (a view preference), and the strikes are recomputed on every step.
+    private int _itmCallCount, _itmPutCount;
+    private readonly Button _btnResetItm = new() { Text = "Reset", Location = new Point(722, 74), Size = new Size(60, 24) }; // right of +1P (the space below belongs to the go-to-time panel)
     private readonly Button _btnFirstItmCall = new() { Text = "+1C", Location = new Point(590, 74), Size = new Size(60, 24) };
     private readonly Button _btnFirstItmPut  = new() { Text = "+1P", Location = new Point(656, 74), Size = new Size(60, 24) };
     // Window with the 1-minute candles of a 15-minute candle (double click on panel 2) — see OpenCandleDetail.
@@ -155,7 +156,7 @@ public class SimulatorForm : Form
     // Strikes force-shown in _dgvChain regardless of the OTM-only filter — same idea as Form1's
     // identical field, set by clicking a trade's Strike button in _dgvTrades. Cleared on day load.
     private readonly HashSet<(string Type, decimal Strike)> _forcedStrikes = new();
-    private string _selectedContracts = "1"; // same default as Form1's rbContracts1.Checked
+    private string _selectedContracts = "PositionSize"; // the simulator starts sizing from the Demo balance x Position Size %
 
     // "Go to time" — two rows of plain buttons (no typing): pick an RTH hour, then which 15-min
     // candle within it, and jump straight to the step nearest that time. Whichever is clicked
@@ -214,6 +215,7 @@ public class SimulatorForm : Form
         Controls.Add(_btnPlus1Min);
         Controls.Add(_btnFirstItmCall);
         Controls.Add(_btnFirstItmPut);
+        Controls.Add(_btnResetItm);
         Controls.Add(_lblStep);
         Controls.Add(_dgvChain);
         Controls.Add(_grpCounts);
@@ -250,14 +252,22 @@ public class SimulatorForm : Form
         Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: false);
         _btnFirstItmCall.Click += (s, e) =>
         {
-            _showFirstItmCall = !_showFirstItmCall;
-            Form1.StyleFirstItmToggle(_btnFirstItmCall, isCall: true, armed: _showFirstItmCall);
+            _itmCallCount++;
+            Form1.StyleFirstItmToggle(_btnFirstItmCall, isCall: true, armed: true);
             if (_currentIndex >= 0) RenderGridForStep();
         };
         _btnFirstItmPut.Click += (s, e) =>
         {
-            _showFirstItmPut = !_showFirstItmPut;
-            Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: _showFirstItmPut);
+            _itmPutCount++;
+            Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: true);
+            if (_currentIndex >= 0) RenderGridForStep();
+        };
+        _btnResetItm.Click += (s, e) =>
+        {
+            _itmCallCount = 0;
+            _itmPutCount = 0;
+            Form1.StyleFirstItmToggle(_btnFirstItmCall, isCall: true, armed: false);
+            Form1.StyleFirstItmToggle(_btnFirstItmPut, isCall: false, armed: false);
             if (_currentIndex >= 0) RenderGridForStep();
         };
         _playTimer.Tick     += PlayTimer_Tick;
@@ -298,12 +308,96 @@ public class SimulatorForm : Form
 
         _pnlDzSz.Controls.Add(btnDzSz);
 
+        // "Ask/Bid": the next click on a 15m candle of panel 2 opens the Ask+Bid strike graph from that candle's start (green = calls, red = puts).
+        var btnAskBid = new Button { Text = "Ask/Bid", Location = new Point(84, 0), Size = new Size(66, 26) };
+        var askBidArmed = false;
+        btnAskBid.Click += async (s, e) =>
+        {
+            askBidArmed = await _rthChart.SetAskBidPickAsync(!askBidArmed);
+            btnAskBid.BackColor = askBidArmed ? Color.Gold : SystemColors.Control;
+        };
+        _rthChart.OnAskBidCandlePicked += (bucketUtc, calls) => BeginInvoke(new Action(() =>
+        {
+            askBidArmed = false;
+            btnAskBid.BackColor = SystemColors.Control;
+            OpenStrikeGraph(bucketUtc, calls, askAndBid: true, spanMinutes: 15);
+        }));
+        _pnlDzSz.Controls.Add(btnAskBid);
+
         // "1 Min Chart": the 1-minute candles window of the candle forming at the replay clock (a double click
         // on any candle of panel 2 opens it too).
-        var btnOneMinChart = new Button { Text = "1 Min Chart", Location = new Point(88, 0), Size = new Size(100, 26) };
+        var btnOneMinChart = new Button { Text = "1 Min Chart", Location = new Point(154, 0), Size = new Size(100, 26) };
         btnOneMinChart.Click += (s, e) => { _ = _rthChart.RequestLastCandleDetailAsync(); };
         _pnlDzSz.Controls.Add(btnOneMinChart);
 
+        // "P-Line": price-alert line on the 15m RTH chart (panel 2), same tool as the live app's P-Line button. Single-shot: the button lights up while
+        // armed and resets when the line is placed. When the simulated spot reaches the line, the event log says so (once per line).
+        var btnPLine = new Button { Text = "P-Line", Location = new Point(258, 0), Size = new Size(60, 26) };
+        btnPLine.Click += async (s, e) =>
+        {
+            var on = await _rthChart.TogglePLineModeAsync();
+            btnPLine.BackColor = on ? Color.MediumPurple : SystemColors.Control;
+        };
+        _rthChart.OnPLinePlacedEvent += () => btnPLine.BackColor = SystemColors.Control;
+        _rthChart.OnPLineCrossedEvent += (price, direction) =>
+        {
+            LogSimEvent($"[P-Line] {_symbol}: precio cruzó {price:F2} {(direction == "above" ? "▲" : "▼")}");
+            // The charts render BEFORE the options grid of the step: closed after this render pass finishes, so the exit Bids, the grid picture
+            // and the table belong to the same step.
+            BeginInvoke(new Action(() =>
+            {
+                if (!IsDisposed && _currentIndex >= 0 && _currentIndex < _steps.Count) CloseAllSimTradesByPLine(price, _steps[_currentIndex]);
+            }));
+            // With trades open the replay PAUSES when the spot reaches the P-Line (not a stop: Play continues from here).
+            if (_openSimTrades.Count > 0 && _isPlaying)
+            {
+                PausePlay();
+                LogSimEvent($"[P-Line] Simulación pausada: el spot llegó a {price:F2} con trades abiertos. Dale Play para continuar.");
+            }
+        };
+        _pnlDzSz.Controls.Add(btnPLine);
+
+        // "ToS": the same ToS screenshot window as the live Charts tab, fed with the replayed day up to the replay clock.
+        var btnTos = new Button { Text = "ToS Imagen", Location = new Point(322, 0), Size = new Size(86, 26) };
+        btnTos.Click += (s, e) => ShowTosImage();
+        _pnlDzSz.Controls.Add(btnTos);
+    }
+
+    private ToSImageForm? _tosImage;
+
+    // One window; a second click brings it to the front. After loading another symbol the click opens that symbol's window instead.
+    private void ShowTosImage()
+    {
+        if (string.IsNullOrEmpty(_symbol)) return;
+        if (_tosImage is { IsDisposed: false } open)
+        {
+            if (open.Symbol == _symbol)
+            {
+                if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+                open.Activate();
+                return;
+            }
+            open.Close();
+        }
+        var symbol = _symbol;
+        List<OptionsTrader.Application.DTOs.Streaming.CandleData> Replayed(
+            IReadOnlyList<OptionsTrader.Application.DTOs.Streaming.CandleData> ticks, DateTime start, DateTime end) =>
+            _symbol == symbol && _lastChartClockUtc != DateTime.MinValue
+                ? MinuteCandleStore.FromTicks(ticks, start, end, _lastChartClockUtc)
+                : new();
+        // the polling CSV of the replayed day, read once
+        DateOnly csvDay = default;
+        List<OptionsTrader.Application.DTOs.Streaming.CandleData> csv = new();
+        _tosImage = new ToSImageForm(symbol, (start, end) => Replayed(_intradayCandles, start, end),
+            _rthChart.GetBarSpacingAsync, () => (_simDate, _lastChartClockUtc),
+            (start, end) =>
+            {
+                if (csvDay != _simDate && _symbol == symbol) { csvDay = _simDate; csv = SimulationDataLoader.LoadPollingSpotCandles(symbol, csvDay); }
+                return Replayed(csv, start, end);
+            },
+            () => _rthChart.TradeSpotMarks, _rthChart.GetStrikeLinesAsync);
+        _tosImage.AttachPLines(_rthChart.PLines);
+        _tosImage.Show(this); // owned: it stays with the Simulator and closes with it
     }
 
     // "Arrow" (diagonal, RTH chart only) + "Stk Call"/"Stk Put" — ported from the live app's
@@ -663,13 +757,19 @@ public class SimulatorForm : Form
                 if (ticksPerSecond != null) _ticksPerSecond = ticksPerSecond.Value;
                 if (_isPlaying)
                 {
-                    ApplyPlayTimerInterval();
-                    if (_realTimeMode && !wasRealTime) StartTickPlayClock();
+                    if (_realTimeMode && !wasRealTime && _intradayCandles.Count > 0)
+                    {
+                        _playTimer.Stop(); // Real Time has ONE clock (the tick clock): it drives the candles and the chain together
+                        StartTickPlayClock();
+                    }
                     else if (!_realTimeMode && wasRealTime)
                     {
                         _tickPlayTimer.Stop();
-                        if (_currentIndex >= 0) RenderChartsUpToTime(_steps[_currentIndex].Time); // re-sync off wherever the tick clock left the charts
+                        ApplyPlayTimerInterval();
+                        _playTimer.Start();
+                        if (_lastChartClockUtc != DateTime.MinValue) SyncTo(_lastChartClockUtc, forceGrid: true); // chain and candles on the same hour
                     }
+                    else ApplyPlayTimerInterval();
                 }
             };
             _grpSpeed.Controls.Add(rb);
@@ -700,9 +800,8 @@ public class SimulatorForm : Form
         if (_currentIndex < 0 || _currentIndex >= _steps.Count - 1) return; // nothing left to play
         _isPlaying = true;
         _btnPlayPause.Text = "Pause";
-        ApplyPlayTimerInterval();
-        _playTimer.Start();
-        if (_realTimeMode) StartTickPlayClock();
+        if (_realTimeMode && _intradayCandles.Count > 0) StartTickPlayClock(); // one clock: candles and chain move together
+        else { ApplyPlayTimerInterval(); _playTimer.Start(); }
         UpdateStepButtons();
     }
 
@@ -728,9 +827,11 @@ public class SimulatorForm : Form
     private void StartTickPlayClock()
     {
         if (_currentIndex < 0) return;
-        _tickPlayIndex = FindClosestIntradayCandleIndex(_steps[_currentIndex].Time);
+        // Resumes from the master clock (where the last stop / +1 Min / candle step / go-to-time left it).
+        var clock = _lastChartClockUtc != DateTime.MinValue ? _lastChartClockUtc : _steps[_currentIndex].Time;
+        _tickPlayIndex = Math.Max(0, LastIntradayIndexAtOrBefore(clock));
         _realTimeWallClockStart = DateTime.UtcNow;
-        _realTimeDataStart = _tickPlayIndex >= 0 ? _intradayCandles[_tickPlayIndex].Time : _steps[_currentIndex].Time;
+        _realTimeDataStart = clock;
         ApplyTickPlayTimerInterval();
         _tickPlayTimer.Start();
     }
@@ -760,9 +861,15 @@ public class SimulatorForm : Form
     // _intradayCandles (the raw underlying ticks) instead of _steps.
     private void ApplyTickPlayTimerInterval()
     {
-        if (_tickPlayIndex < 0 || _tickPlayIndex >= _intradayCandles.Count - 1) { _tickPlayTimer.Stop(); return; }
-        var gapMs = (int)(_intradayCandles[_tickPlayIndex + 1].Time - _intradayCandles[_tickPlayIndex].Time).TotalMilliseconds;
-        _tickPlayTimer.Interval = Math.Max(1, gapMs);
+        // The wait is until whichever comes first, the next tick or the next options step — never the raw gap, because the recorded
+        // underlying ticks can have a hole of many minutes (app closed) while the options steps keep going. Clamped so the clock keeps
+        // being checked; TickPlayTimer_Tick catches up against the wall clock anyway.
+        var target = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
+        var nextTick = _tickPlayIndex >= 0 && _tickPlayIndex + 1 < _intradayCandles.Count ? _intradayCandles[_tickPlayIndex + 1].Time : DateTime.MaxValue;
+        var nextStep = _currentIndex >= 0 && _currentIndex + 1 < _steps.Count ? _steps[_currentIndex + 1].Time : DateTime.MaxValue;
+        var next = nextTick < nextStep ? nextTick : nextStep;
+        var ms = next == DateTime.MaxValue ? 500 : (int)Math.Clamp((next - target).TotalMilliseconds, 20, 500);
+        _tickPlayTimer.Interval = ms;
     }
 
     // A WinForms Timer's own imprecision plus any UI-thread work between ticks (repainting the
@@ -774,19 +881,36 @@ public class SimulatorForm : Form
     // back up instead of compounding drift.
     private void TickPlayTimer_Tick(object? sender, EventArgs e)
     {
-        if (_tickPlayIndex >= _intradayCandles.Count - 1) { _tickPlayTimer.Stop(); return; }
+        var target = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
+        var endOfData = DateTime.MinValue;
+        if (_intradayCandles.Count > 0) endOfData = _intradayCandles[^1].Time;
+        if (_steps.Count > 0 && _steps[^1].Time > endOfData) endOfData = _steps[^1].Time;
+        if (target > endOfData) { PausePlay(); return; }
 
-        var targetDataTime = _realTimeDataStart + (DateTime.UtcNow - _realTimeWallClockStart);
-        var newIndex = _tickPlayIndex;
-        while (newIndex + 1 < _intradayCandles.Count && _intradayCandles[newIndex + 1].Time <= targetDataTime)
-            newIndex++;
-        // Guarantee forward progress even if the wall clock hasn't caught up to the next tick yet
-        // (e.g. this fired slightly early) — still show something moving rather than sit idle.
-        if (newIndex == _tickPlayIndex) newIndex++;
-        _tickPlayIndex = newIndex;
-
-        RenderChartsUpToTime(_intradayCandles[_tickPlayIndex].Time);
+        var newTick = Math.Max(0, LastIntradayIndexAtOrBefore(target));
+        var newStep = Math.Max(0, _steps.FindLastIndex(s => s.Time <= target));
+        if (newTick != _tickPlayIndex || newStep != _currentIndex)
+            SyncTo(target); // candles up to the real clock; the chain moves when a new step is reached
         ApplyTickPlayTimerInterval();
+    }
+
+    // THE master clock: every control (Play, +1 Min, ◀/▶, ◀/▶ Vela, hour/minute buttons) ends here, so the candles
+    // and the options chain are always on the same hour. Candles are drawn up to clockUtc; the chain is the last
+    // step at or before it (or stepIdx when the caller already knows it). Steps jumped over going forward still go
+    // through RefreshOpenSimTradesPnL (PnL, Min/Max, auto-close at target), exactly as if each had been clicked.
+    // forceGrid: redraw the chain even if the step did not change (manual moves); Play ticks only redraw it on a new step.
+    private void SyncTo(DateTime clockUtc, int? stepIdx = null, bool forceGrid = false)
+    {
+        if (_steps.Count == 0) return;
+        var idx = stepIdx ?? _steps.FindLastIndex(s => s.Time <= clockUtc);
+        if (idx < 0) { idx = 0; if (_steps[0].Time > clockUtc) clockUtc = _steps[0].Time; }
+        _tickPlayIndex = _intradayCandles.Count > 0 ? Math.Max(0, LastIntradayIndexAtOrBefore(clockUtc)) : -1;
+        var prev = _currentIndex;
+        if (prev >= 0)
+            for (int i = prev + 1; i < idx; i++) RefreshOpenSimTradesPnL(_steps[i]);
+        _currentIndex = idx;
+        RenderChartsUpToTime(clockUtc); // before the grid: it arms the wick-trigger state the grid reads
+        if (idx != prev || forceGrid) RenderGridForStep();
     }
 
     private void PlayTimer_Tick(object? sender, EventArgs e)
@@ -818,7 +942,7 @@ public class SimulatorForm : Form
             };
             rb.CheckedChanged += (s, e) =>
             {
-                if (rb.Checked) { _selectedCounts = rb.Text; ApplyRadioStyle(_grpCounts); RenderCurrentStep(); }
+                if (rb.Checked) { _selectedCounts = rb.Text; ApplyRadioStyle(_grpCounts); RenderGridForStep(); }
             };
             _grpCounts.Controls.Add(rb);
         }
@@ -832,7 +956,7 @@ public class SimulatorForm : Form
         };
         rbInRange.CheckedChanged += (s, e) =>
         {
-            if (rbInRange.Checked) { _selectedCounts = rbInRange.Text; ApplyRadioStyle(_grpCounts); RenderCurrentStep(); }
+            if (rbInRange.Checked) { _selectedCounts = rbInRange.Text; ApplyRadioStyle(_grpCounts); RenderGridForStep(); }
         };
         _grpCounts.Controls.Add(rbInRange);
         ApplyRadioStyle(_grpCounts);
@@ -849,7 +973,7 @@ public class SimulatorForm : Form
             };
             rb.CheckedChanged += (s, e) =>
             {
-                if (rb.Checked) { _selectedContracts = rb.Text; ApplyRadioStyle(_grpContracts); RenderCurrentStep(); }
+                if (rb.Checked) { _selectedContracts = rb.Text; ApplyRadioStyle(_grpContracts); RenderGridForStep(); }
             };
             _grpContracts.Controls.Add(rb);
         }
@@ -1080,7 +1204,7 @@ public class SimulatorForm : Form
     private int _bbCursor = -1;              // last tick index fed to _bbDetector
     private int _bbLoggedHighWater = -1;     // highest tick index whose events were already logged
     private readonly Panel _pnlBb = new() { Location = new Point(1040, 126), Size = new Size(130, 94) }; // up from y=160: the arrow/Stk panel (y>=232) covers whatever sits lower
-    private readonly CheckBox _chkSetup = new() { Text = "Señal PUT/CALL", Checked = true, AutoSize = true, Location = new Point(0, 72), Font = new Font("Segoe UI", 8F) };
+    private readonly CheckBox _chkSetup = new() { Text = "Señal PUT/CALL", Checked = false, AutoSize = true, Location = new Point(0, 72), Font = new Font("Segoe UI", 8F) };
     private readonly Label _lblBbRearm = new() { Text = "BB re-armado:", AutoSize = true, Location = new Point(0, 0), Font = new Font("Segoe UI", 8F) };
     private readonly ComboBox _cmbBbRearm = new() { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(0, 15), Size = new Size(128, 24) };
     private readonly Button _btnBbScan = new() { Text = "Escaneo rápido BB", Location = new Point(0, 42), Size = new Size(128, 26), Enabled = false };
@@ -1211,8 +1335,10 @@ public class SimulatorForm : Form
     {
         _rthChart.ClearOpenRevisit();
         // the Simulator only loads 3 context days, so the floor comes from the saved tick files (up to 20 days)
-        var median = TickFileMinuteCandles.MedianFirstCandleRange(_symbol, _simDate);
-        _openRevisit = median == null ? null : new OpenRevisitDetector(median.Value);
+        // DISABLED: the Open revisit analysis is switched off (this read up to 20 days of tick files on every load).
+        // var median = TickFileMinuteCandles.MedianFirstCandleRange(_symbol, _simDate);
+        // _openRevisit = median == null ? null : new OpenRevisitDetector(median.Value);
+        _openRevisit = null;
     }
 
     private void FeedOpenRevisit(int tickIndex, CandleData tick)
@@ -1232,6 +1358,7 @@ public class SimulatorForm : Form
     {
         _bbLoggedHighWater = -1;
         _candleDetail?.ResetAnalysis(); // a new day: the 1-minute window forgets its target / fixed move
+        CloseStrikeGraphs();
         _setupLoggedHighWater = -1;
         _openRevisitLoggedHighWater = -1;
         _bbFirstIdx = _intradayCandles.FindIndex(c =>
@@ -1283,14 +1410,16 @@ public class SimulatorForm : Form
         for (var i = Math.Max(_bbCursor + 1, _bbFirstIdx); i <= last; i++)
         {
             var tick = _intradayCandles[i];
-            FeedOpenRevisit(i, tick);
+            // FeedOpenRevisit(i, tick); // DISABLED: the Open revisit analysis is switched off
             if (_chkSetup.Checked && _setupDetector?.OnTick(tick.Time, tick.Close) is { } setupEvent) HandleSetup(setupEvent, i);
-            var events = _bbDetector.OnTick(tick.Time, tick.Close);
-            if (i > _bbLoggedHighWater)
-            {
-                foreach (var ev in events) LogBbEvent(ev, prefix: string.Empty, recordPriceAction: true);
-                _bbLoggedHighWater = i;
-            }
+            // DISABLED: the Bollinger momentum events (Validación / Toque) are switched off — not detected, not logged. The PUT / CALL
+            // signals above keep working; _bbDetector is still created (it gates this walk) but never fed.
+            // var events = _bbDetector.OnTick(tick.Time, tick.Close);
+            // if (i > _bbLoggedHighWater)
+            // {
+            //     foreach (var ev in events) LogBbEvent(ev, prefix: string.Empty, recordPriceAction: true);
+            //     _bbLoggedHighWater = i;
+            // }
             _bbCursor = i;
         }
     }
@@ -1314,20 +1443,22 @@ public class SimulatorForm : Form
     {
         if (!_bbAvailable || _bbFirstIdx < 0) return;
         PausePlay();
-        var det = new BollingerMomentumDetector(BuildBbContextCloses(), _bbRearm, BbMovingWindow);
-        var all = new List<BbMomentumEvent>();
-        for (var i = _bbFirstIdx; i < _intradayCandles.Count; i++)
-        {
-            var tick = _intradayCandles[i];
-            if (DateOnly.FromDateTime(EasternTime(tick.Time)) != _simDate) break;
-            all.AddRange(det.OnTick(tick.Time, tick.Close));
-        }
+        // DISABLED: the Bollinger momentum part of the quick scan (validaciones / toques / perdidas and their lines) is switched off;
+        // the PUT / CALL signals below still run.
+        // var det = new BollingerMomentumDetector(BuildBbContextCloses(), _bbRearm, BbMovingWindow);
+        // var all = new List<BbMomentumEvent>();
+        // for (var i = _bbFirstIdx; i < _intradayCandles.Count; i++)
+        // {
+        // var tick = _intradayCandles[i];
+        // if (DateOnly.FromDateTime(EasternTime(tick.Time)) != _simDate) break;
+        // all.AddRange(det.OnTick(tick.Time, tick.Close));
+        // }
 
-        int Count(BbMomentumEventKind k, bool bull) => all.Count(e => e.Kind == k && e.Bullish == bull);
-        LogSimEvent($"[Escaneo rápido BB] re-armado {_cmbBbRearm.SelectedItem} — " +
-                    $"Alcista: {Count(BbMomentumEventKind.Validation, true)} validaciones / {Count(BbMomentumEventKind.Touch, true)} toques / {Count(BbMomentumEventKind.Lost, true)} perdidas · " +
-                    $"Bajista: {Count(BbMomentumEventKind.Validation, false)} validaciones / {Count(BbMomentumEventKind.Touch, false)} toques / {Count(BbMomentumEventKind.Lost, false)} perdidas");
-        foreach (var ev in all) LogBbEvent(ev, prefix: "[Escaneo] ");
+        // int Count(BbMomentumEventKind k, bool bull) => all.Count(e => e.Kind == k && e.Bullish == bull);
+        // LogSimEvent($"[Escaneo rápido BB] re-armado {_cmbBbRearm.SelectedItem} — " +
+        // $"Alcista: {Count(BbMomentumEventKind.Validation, true)} validaciones / {Count(BbMomentumEventKind.Touch, true)} toques / {Count(BbMomentumEventKind.Lost, true)} perdidas · " +
+        // $"Bajista: {Count(BbMomentumEventKind.Validation, false)} validaciones / {Count(BbMomentumEventKind.Touch, false)} toques / {Count(BbMomentumEventKind.Lost, false)} perdidas");
+        // foreach (var ev in all) LogBbEvent(ev, prefix: "[Escaneo] ");
 
         // The PUT / CALL setup over the same day, with a fresh detector.
         var setupDet = new BbDirectionalSetupDetector(BuildBbContextCloses(), BbMovingWindow);
@@ -1382,8 +1513,10 @@ public class SimulatorForm : Form
             var e = EasternTime(c.Time);
             return DateOnly.FromDateTime(e) == _simDate && e.TimeOfDay >= PrRthStart && e.TimeOfDay < PrRthEnd;
         });
-        _prRun = _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateRun(_symbol, _simDate, _simExp) : null;
-        _setupRun = _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateSetupRun(_symbol, _simDate, _simExp) : null;
+        // With the simulator logs off there is no run: every price-action hook below returns on "_prRun == null" /
+        // "_setupRun == null", so no .md is written and no screenshot is taken.
+        _prRun = MarkdownLogs.SimulatorLogs && _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateRun(_symbol, _simDate, _simExp) : null;
+        _setupRun = MarkdownLogs.SimulatorLogs && _bbFirstIdx >= 0 ? SimPriceActionMarkdownWriter.CreateSetupRun(_symbol, _simDate, _simExp) : null;
         _setupNoted.Clear();
     }
 
@@ -1496,6 +1629,29 @@ public class SimulatorForm : Form
         finally { _prWorking = false; }
     }
 
+    // The combined panels with the 1-minute candle window to their right, when that window is open (otherwise the same picture). Takes
+    // ownership of the combined image.
+    private async Task<Bitmap?> WithOneMinuteImageAsync(Bitmap? combined)
+    {
+        if (combined == null || _candleDetail == null || _candleDetail.IsDisposed) return combined;
+        using var oneMinute = await _candleDetail.CaptureImageAsync();
+        if (oneMinute == null) return combined;
+        try
+        {
+            const int gap = 4;
+            var wide = new Bitmap(combined.Width + gap + oneMinute.Width, Math.Max(combined.Height, oneMinute.Height));
+            using (var g = Graphics.FromImage(wide))
+            {
+                g.Clear(Color.Black);
+                g.DrawImage(combined, 0, 0, combined.Width, combined.Height);
+                g.DrawImage(oneMinute, combined.Width + gap, 0, oneMinute.Width, oneMinute.Height);
+            }
+            combined.Dispose();
+            return wide;
+        }
+        catch { return combined; }
+    }
+
     // Panel 1 (1h) + panel 2 (15m RTH) side by side, same layout and header strips as the live app's combined image.
     private async Task<Bitmap?> CaptureCombinedPanels12Async()
     {
@@ -1605,8 +1761,7 @@ public class SimulatorForm : Form
                 $"{EasternTime(_steps[closestIndex].Time):HH:mm:ss} ({closestDiff.TotalMinutes:F0} min de diferencia).");
         }
 
-        _currentIndex = closestIndex;
-        RenderCurrentStep();
+        SyncTo(targetUtc, forceGrid: true); // candles at the requested hour; the chain at the last step at or before it
     }
 
     private void LoadSymbols()
@@ -1677,7 +1832,7 @@ public class SimulatorForm : Form
         _rthChart.ResetWickStateForDay(date); // see its own comment — must happen before any arrow gets drawn
         _hourlyChart.WatchStartDate = date; // Piso/Techo Cruce/Rebote must not fire against backfilled prior-context candles
         _simExp  = _cmbExp.SelectedItem is string expStr && DateOnly.TryParse(expStr, out var expDate) ? expDate : null;
-        _steps   = SimulationDataLoader.LoadDay(symbol, date, _simExp);
+        _steps   = SimulationDataLoader.LoadDay(symbol, date, _simExp, extendToClose: true);
         // Same amount of surrounding context the live charts default to (7 days for 1h, 3 for the
         // two 15m panels) — see ChartPanel.LoadHistoryAsync's visibleDays.
         _hourlyCandles   = SimulationDataLoader.LoadHourlyCandlesWithContext(symbol, date);
@@ -1722,7 +1877,7 @@ public class SimulatorForm : Form
         _simSmaWatchHasBaseline.Clear();
         _simSmaWatchLastSide.Clear();
         _simSmaWatchFiredFor.Clear();
-        EvaluateDailyBounce();
+        // EvaluateDailyBounce(); // disabled on request, like the live chart's (nothing deleted): uncomment to bring it back
         EvaluatePisoTecho();
 
         // A new day's candles are about to load — clear each chart's stuck pan/zoom from
@@ -2048,8 +2203,7 @@ public class SimulatorForm : Form
         if (_steps.Count == 0) return;
         var next = _currentIndex + direction;
         if (next < 0 || next >= _steps.Count) return;
-        _currentIndex = next;
-        RenderCurrentStep();
+        SyncTo(_steps[next].Time, next, forceGrid: true);
     }
 
     // Advances roughly 1 real minute of steps in one click — before ~11am the poll cycle is every
@@ -2063,25 +2217,22 @@ public class SimulatorForm : Form
     {
         if (_steps.Count == 0 || _currentIndex < 0) return;
 
-        var targetTime = _steps[_currentIndex].Time.AddMinutes(1);
-        var targetIndex = _currentIndex;
-        while (targetIndex + 1 < _steps.Count && _steps[targetIndex + 1].Time <= targetTime)
-            targetIndex++;
+        var clock = _lastChartClockUtc != DateTime.MinValue && _lastChartClockUtc >= _steps[_currentIndex].Time ? _lastChartClockUtc : _steps[_currentIndex].Time;
+        var targetTime = clock.AddMinutes(1);
+        var targetIndex = _steps.FindLastIndex(s => s.Time <= targetTime);
 
         // Granularity dropped below 1/min at this point in the day (e.g. after ~11am) — the very
         // next step is already more than a minute out. Still advance one step, same as ▶, instead
         // of doing nothing.
-        if (targetIndex == _currentIndex)
+        if (targetIndex <= _currentIndex)
         {
             if (_currentIndex + 1 >= _steps.Count) return;
             targetIndex = _currentIndex + 1;
+            targetTime = _steps[targetIndex].Time;
 
             // This isn't just "granularity below 1/min" — it's a genuine RECORDING GAP (the app
-            // wasn't polling/running for a real stretch of the session, e.g. crashed or was
-            // closed), so the next available step can be hours later instead of ~1 minute. Without
-            // this, one "+1 Min" click silently jumps the whole gap with no indication anything
-            // unusual happened — looked exactly like a bug report ("clicked +1 Min and the whole
-            // day filled in"). Log it so it reads as a known data limitation instead.
+            // wasn't polling/running for a real stretch of the session), so the next available step can be hours later.
+            // Log it so it reads as a known data limitation instead of a bug.
             var gap = _steps[targetIndex].Time - _steps[_currentIndex].Time;
             if (gap > TimeSpan.FromMinutes(5))
             {
@@ -2091,11 +2242,7 @@ public class SimulatorForm : Form
             }
         }
 
-        for (int i = _currentIndex + 1; i < targetIndex; i++)
-            RefreshOpenSimTradesPnL(_steps[i]);
-
-        _currentIndex = targetIndex;
-        RenderCurrentStep();
+        SyncTo(targetTime, targetIndex, forceGrid: true); // skipped steps still run through RefreshOpenSimTradesPnL
     }
 
     private void UpdateStepButtons()
@@ -2131,8 +2278,120 @@ public class SimulatorForm : Form
     // ◀/▶ buttons) can drive the grid off the tick clock's OWN position without also re-rendering
     // the charts off _currentIndex's (coarser) step time, which would immediately undo whatever
     // candle position StepTick just moved to.
+    // ---- "Graph Call" / "Graph Put" (1-minute window): the Ask of the 4 OTM strikes nearest to the spot at the chosen minute, fed with every
+    // step that reaches the options grid (and trimmed when the replay goes back). One window per side.
+    private sealed class StrikeGraph
+    {
+        public required StrikeGraphForm Window;
+        public required int FromStep;                 // the last chain reading at / before the end of the chosen minute
+        public required DateTime MinuteUtc;
+        public required List<decimal> Strikes;        // fixed for the life of the graph
+        public int ShownStep = -2;
+        public string MarksSignature = string.Empty;
+        public int? SpanMinutes;                      // a one-candle graph (the "Ask/Bid" button)
+    }
+    private readonly Dictionary<bool, StrikeGraph> _strikeGraphs = new(); // key: calls
+
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls) => OpenStrikeGraph(minuteUtc, calls, askAndBid: false);
+
+    private void OpenStrikeGraph(DateTime minuteUtc, bool calls, bool askAndBid, int? spanMinutes = null, IReadOnlyList<decimal>? explicitStrikes = null)
+    {
+        try
+        {
+            var from = _steps.FindLastIndex(s => s.Time <= minuteUtc.AddSeconds(59));
+            if (from > _currentIndex) from = _currentIndex;
+            if (from < 0) { LogSimEvent("[Graph] No hay cadena de opciones para ese minuto."); return; }
+            var strikes = explicitStrikes != null ? explicitStrikes.OrderBy(k => k).ToList()
+                : StrikeQuotePicker.Nearest(_steps[from].Quotes, calls, _steps[from].UnderlyingPrice).Select(q => q.Strike).OrderBy(k => k).ToList();
+            if (strikes.Count == 0) { LogSimEvent("[Graph] No hay strikes con Bid y Ask en ese minuto."); return; }
+            var window = _strikeGraphs.TryGetValue(calls, out var old) && !old.Window.IsDisposed ? old.Window : null;
+            if (window == null)
+            {
+                window = new StrikeGraphForm($"strikegraph_sim_{(calls ? "Call" : "Put")}");
+                var opened = window;
+                opened.FormClosed += (s, e) =>
+                {
+                    if (_strikeGraphs.TryGetValue(calls, out var g) && g.Window == opened) _strikeGraphs.Remove(calls);
+                };
+                opened.Show(this);
+            }
+            _strikeGraphs[calls] = new StrikeGraph { Window = window, FromStep = from, MinuteUtc = minuteUtc, Strikes = strikes, SpanMinutes = spanMinutes };
+            if (askAndBid) window.ShowAskAndBid();
+            window.Activate();
+            UpdateStrikeGraphs();
+        }
+        catch (Exception ex) { LogSimEvent($"[Graph] No se pudo abrir el gráfico: {ex.Message}"); }
+    }
+
+    // The trades of the simulator's grid (open or closed), as seconds of the Eastern day, for the white circles.
+    private List<GraphTradeMark> SimTradeMarks()
+    {
+        var marks = new List<GraphTradeMark>();
+        foreach (DataGridViewRow row in _dgvTrades.Rows)
+        {
+            try
+            {
+                var type = row.Cells["colSimType"].Value?.ToString();
+                if (type == null || !TimeSpan.TryParse(row.Cells["colSimTime"].Value?.ToString(), out var entry)
+                    || !decimal.TryParse(row.Cells["colSimStrike"].Value?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var strike)) continue;
+                int? exitSec = TimeSpan.TryParse(row.Cells["colSimExitTime"].Value?.ToString(), out var exit) && exit >= entry ? (int)exit.TotalSeconds : null;
+                marks.Add(new GraphTradeMark(string.Equals(type, "CALL", StringComparison.OrdinalIgnoreCase), strike, (int)entry.TotalSeconds, exitSec));
+            }
+            catch { /* a row that cannot be read is left out */ }
+        }
+        return marks;
+    }
+
+    private void UpdateStrikeGraphs()
+    {
+        var allMarks = _strikeGraphs.Count > 0 ? SimTradeMarks() : new List<GraphTradeMark>();
+        foreach (var (calls, graph) in _strikeGraphs.ToList())
+        {
+            try
+            {
+                var marks = allMarks.Where(m => m.Calls == calls && graph.Strikes.Contains(m.Strike)).ToList();
+                var signature = string.Join("|", marks.Select(m => $"{m.Strike}:{m.EntrySec}:{m.ExitSec}"));
+                if (graph.Window.IsDisposed || (graph.ShownStep == _currentIndex && graph.MarksSignature == signature)) continue;
+                graph.ShownStep = _currentIndex;
+                graph.MarksSignature = signature;
+                var side = calls ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+                var series = graph.Strikes.Select(k => new StrikeGraphSeries(k, new List<decimal[]>())).ToList();
+                List<OptionQuoteDto>? previous = null;
+                for (var i = graph.FromStep; i <= _currentIndex && i < _steps.Count; i++)
+                {
+                    var step = _steps[i];
+                    if (graph.SpanMinutes is { } span && step.Time > graph.MinuteUtc.AddMinutes(span)) break; // a one-candle graph ends with its candle
+                    // a step that only repeats the previous reading (a recording gap filled by the loader) is not a new point
+                    if (ReferenceEquals(step.Quotes, previous)) continue;
+                    previous = step.Quotes;
+                    var seconds = (decimal)(int)EasternTime(step.Time).TimeOfDay.TotalSeconds;
+                    foreach (var s in series)
+                    {
+                        var q = step.Quotes.FirstOrDefault(x => x.OptionType == side && x.StrikePrice == s.Strike);
+                        if (q != null && q.Ask > 0m) s.Points.Add(new[] { seconds, q.Bid, q.Ask, step.UnderlyingPrice > 0m ? step.UnderlyingPrice : q.SpotPrice });
+                    }
+                }
+                var start = EasternTime(graph.MinuteUtc);
+                var title = $"{_symbol} {(calls ? "CALL" : "PUT")} — Ask desde {start:HH:mm} · {_simDate:yyyy-MM-dd} (Simulator)";
+                graph.Window.SetData(title, (int)start.TimeOfDay.TotalSeconds, series,
+                    _currentIndex < graph.FromStep ? "El replay está antes del minuto elegido" : null,
+                    graph.SpanMinutes is { } spanMin ? (int)start.TimeOfDay.TotalSeconds + spanMin * 60 : null, marks);
+            }
+            catch { /* display only — never disturb the playback */ }
+        }
+    }
+
+    // Another day was loaded: its graphs are gone with it.
+    private void CloseStrikeGraphs()
+    {
+        foreach (var graph in _strikeGraphs.Values.ToList())
+            if (!graph.Window.IsDisposed) graph.Window.Close();
+        _strikeGraphs.Clear();
+    }
+
     private void RenderGridForStep()
     {
+        UpdateStrikeGraphs();
         UpdateStepButtons();
         if (_currentIndex < 0 || _ticker == null)
         {
@@ -2142,6 +2401,8 @@ public class SimulatorForm : Form
 
         var step = _steps[_currentIndex];
         _lblStep.Text = $"Paso {_currentIndex + 1}/{_steps.Count} — {EasternTime(step.Time):HH:mm:ss} — Spot {step.UnderlyingPrice:F2}";
+        // orange: past the last recorded options poll, the premiums on screen are that poll's (step.QuotesFrozenAt)
+        _lblStep.ForeColor = step.QuotesFrozenAt != null ? Color.DarkOrange : SystemColors.ControlText;
 
         (_lastOtmCalls, _lastOtmPuts) = Form1.PopulateQuotesGrid(_dgvChain, step.Quotes, _ticker, applyCountsFilter: true, selectedCounts: _selectedCounts,
             forcedStrikes: ShownStrikes(step.Quotes), highlightedStrikes: ShownStrikes(step.Quotes));
@@ -2175,7 +2436,7 @@ public class SimulatorForm : Form
         {
             // Not seeded yet (e.g. right after Cargar, before any Real Time Play) — start from
             // wherever the options-step clock currently is, same seeding StartTickPlayClock uses.
-            var uptoUtc = _currentIndex >= 0 ? _steps[_currentIndex].Time : _intradayCandles[0].Time;
+            var uptoUtc = _lastChartClockUtc != DateTime.MinValue ? _lastChartClockUtc : (_currentIndex >= 0 ? _steps[_currentIndex].Time : _intradayCandles[0].Time);
             _tickPlayIndex = FindClosestIntradayCandleIndex(uptoUtc);
             if (_tickPlayIndex < 0) _tickPlayIndex = 0;
         }
@@ -2184,12 +2445,8 @@ public class SimulatorForm : Form
         if (next < 0 || next >= _intradayCandles.Count) return;
         _tickPlayIndex = next;
 
-        var tickTime = _intradayCandles[_tickPlayIndex].Time;
-        RenderChartsUpToTime(tickTime);
-
-        var targetStepIndex = _steps.FindLastIndex(s => s.Time <= tickTime);
-        _currentIndex = targetStepIndex >= 0 ? targetStepIndex : 0;
-        RenderGridForStep();
+        SyncTo(_intradayCandles[next].Time, forceGrid: true);
+        _tickPlayIndex = next; // SyncTo looks the index up by time; keep the exact tick even with repeated timestamps
     }
 
     // Double click on a panel-2 candle: the window shows that candle's 1-minute candles up to the replay
@@ -2217,6 +2474,8 @@ public class SimulatorForm : Form
             };
             // P-Line / .50 / 1.00 live in the 1-minute window itself; they need the contracts the position budget buys.
             window.EnableAnalysisBar(ask => int.TryParse(GetSimContractsValue(ask), out var n) ? n : 0);
+            window.EnableStrikeGraphs((minuteUtc, calls) => OpenStrikeGraph(minuteUtc, calls));
+            window.AttachPLines(_rthChart.PLines);
             _candleDetail = window;
             // a trade opened/closed while the window is open gets its rayita too
             Action<decimal, long, bool> onMark = (price, seconds, isClose) => window.AddTrade(price, seconds, isClose);
@@ -2272,6 +2531,7 @@ public class SimulatorForm : Form
         _ = _hourlyChart.CargarHastaPasoAsync(
             CandleAggregation.AggregateToHourlyRthBuckets(hourlyUpToNow), visibleDays: 7, _simDate);
         _ = _rthChart.CargarHastaPasoAsync(rthCandles, visibleDays: 3, _simDate);
+        _ = _rthChart.FeedBbVolAsync(_intradayCandles, _simDate, uptoUtc); // "Saliendo de Bollinger con Volatilidad", on the simulated clock
         _ = _fullChart.CargarHastaPasoAsync(CandleAggregation.AggregateToInterval(
             intradayUpToNow, 15, rthOnly: false), visibleDays: 3, _simDate);
 
@@ -2301,14 +2561,17 @@ public class SimulatorForm : Form
         // current simulated spot; no context-day contamination risk here (unlike the premarket
         // case above) since today's RTH ticks are always the most recent chronologically once RTH
         // has started.
-        var rthTimeOfDay = EasternTime(uptoUtc).TimeOfDay;
-        if (rthTimeOfDay >= new TimeSpan(9, 30, 0) && rthTimeOfDay < new TimeSpan(16, 0, 0) && intradayUpToNow.Count > 0)
+        // Any hour (premarket and after-hours too), like the live chart: no session filter.
+        if (intradayUpToNow.Count > 0)
             _ = _rthChart.UpdateSpotOutsideBBAsync(intradayUpToNow[^1].Close);
+
+        // P-Line alerts (panel 2): the spot at the chart clock against every armed line.
+        if (intradayUpToNow.Count > 0) _rthChart.EvaluatePLineCross(intradayUpToNow[^1].Close);
     }
 
     // ----- Demo trades (practice only — separate from real/demo trades in Form1) -----
 
-    private sealed record OpenSimTrade(DataGridViewRow Row, string OptionType, decimal StrikePrice, int Contracts, DateTime EntryTime, decimal EntryPrice, decimal TBid, bool SuppressAutoClose, string SpotColor, string PairId);
+    private sealed record OpenSimTrade(DataGridViewRow Row, string OptionType, decimal StrikePrice, int Contracts, DateTime EntryTime, decimal EntryPrice, decimal TBid, bool SuppressAutoClose, string SpotColor, string PairId, bool Extra = false); // Extra: opened by an Ask click as one of the strikes between the ATM and the clicked one — no chart marks
 
     // Same alternating white/yellow-per-trade convention as Form1.NextEntrySpotColor — total
     // count across the session, not "how many currently open".
@@ -2354,21 +2617,36 @@ public class SimulatorForm : Form
         _dgvTrades.Columns.Add(new DataGridViewButtonColumn { Name = "colSimStrike", HeaderText = "StrikePrice" });
         _dgvTrades.Columns.Add("colSimBid", "Bid");
         _dgvTrades.Columns.Add("colSimAsk", "Ask");
-        _dgvTrades.Columns.Add("colSimContracts", "Contracts");
-        _dgvTrades.Columns.Add("colSimEntryPrice", "EntryPrice");
+        _dgvTrades.Columns.Add("colSimContracts", "Conts");
+        _dgvTrades.Columns.Add("colSimEntryPrice", "Entry");
         _dgvTrades.Columns.Add("colSimCBid", "C_Bid");
         _dgvTrades.Columns.Add("colSimTBid", "T_Bid");
         _dgvTrades.Columns.Add("colSimPnl", "PnL");
-        _dgvTrades.Columns.Add("colSimPnlPct", "PnL_Percent");
+        _dgvTrades.Columns.Add("colSimPnlPct", "PnL_%");
         _dgvTrades.Columns["colSimPnlPct"].DefaultCellStyle.Font = new Font(_dgvTrades.Font, FontStyle.Bold);
-        _dgvTrades.Columns.Add("colSimPnlTarget", "PnL_Target");
+        _dgvTrades.Columns.Add("colSimPnlTarget", "PnL_Tgt");
         _dgvTrades.Columns.Add("colSimExitTime", "ExitTime");
         var closeCol = new DataGridViewButtonColumn { Name = "colSimClose", HeaderText = "", Text = "Close", UseColumnTextForButtonValue = true };
         _dgvTrades.Columns.Add(closeCol);
         _dgvTrades.Columns.Add("colSimPnlMin", "Min PnL%");
         _dgvTrades.Columns.Add("colSimPnlMax", "Max PnL%");
+        // Same fixed widths as the Charts tab trades grid; the other columns share the rest
+        foreach (var (name, width) in new[] { ("colSimType", 36), ("colSimBid", 46), ("colSimAsk", 46), ("colSimCBid", 40), ("colSimTBid", 40), ("colSimPnlMin", 36), ("colSimPnlMax", 36) })
+        {
+            _dgvTrades.Columns[name].AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+            _dgvTrades.Columns[name].Width = width;
+        }
         _dgvTrades.Columns.Add("colSimMoneyness", "OTM/ITM");
+        _dgvTrades.Columns.Add("colSimComm", "Comm");
         _dgvTrades.CellContentClick += DgvTrades_CellContentClick;
+    }
+
+    // Comm: the trade's broker cost, contracts x 1.30 rounded to 2 decimals, in red; informative only (PnL is not reduced by it).
+    private static void SetSimCommission(DataGridViewRow row, int contracts)
+    {
+        var cell = row.Cells["colSimComm"];
+        cell.Value = Math.Round(contracts * Form1.BrokerCommissionPerContract, 2).ToString("F2");
+        cell.Style.ForeColor = Color.Red;
     }
 
     // Same rule as Form1's private static IsRowTradeBlocked: bid == 0, OR 0 contracts — the
@@ -2480,13 +2758,35 @@ public class SimulatorForm : Form
     // Clicking the Strike cell opens a demo trade at the current step's Bid/Ask for that row's
     // option type — same interaction the real grid uses (Form1.DgvQuotes_CellClick), just against
     // simulated data and writing to SimTradesStore instead of the real trade flow.
+    // A click on the Range cell of a row: the Ask/Bid graph of that row's side, for the 15m candle forming at the replay clock, with the strikes from the
+    // clicked one down to the first one before the ATM.
+    private void OpenRangeGraph(int rowIndex)
+    {
+        try
+        {
+            var row = _dgvChain.Rows[rowIndex];
+            if (row.Tag is not string rowType || (rowType != "CALL" && rowType != "PUT")
+                || !decimal.TryParse(row.Cells["colStrikePrice"].Value?.ToString(), out var clicked)) return;
+            var step = _steps[_currentIndex];
+            var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+            var strikes = Form1.RangeStrikes(step.Quotes.Where(q => q.OptionType == side).Select(q => q.StrikePrice), CurrentTickSpot(step), rowType == "CALL", clicked);
+            OpenStrikeGraph(CandleAggregation.FifteenMinRthBucketStartUtc(_lastChartClockUtc), rowType == "CALL", askAndBid: true, spanMinutes: 15, explicitStrikes: strikes);
+        }
+        catch { /* display only */ }
+    }
+
     private void DgvChain_CellClick(object? sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0 || _currentIndex < 0) return;
-        if (e.ColumnIndex != _dgvChain.Columns["colStrikePrice"].Index) return;
+        if (e.ColumnIndex == _dgvChain.Columns["colRange"].Index) { OpenRangeGraph(e.RowIndex); return; }
+        var isStrikeClick = e.ColumnIndex == _dgvChain.Columns["colStrikePrice"].Index;
+        var isAskClick = e.ColumnIndex == _dgvChain.Columns["colCallAsk"].Index || e.ColumnIndex == _dgvChain.Columns["colPutAsk"].Index;
+        if (!isStrikeClick && !isAskClick) return;
 
         var row      = _dgvChain.Rows[e.RowIndex];
         var rowType  = row.Tag?.ToString() ?? "CALL";
+        // An Ask click only counts on the Ask of the row's own side (calls rows: Call Ask; puts rows: Put Ask).
+        if (isAskClick && e.ColumnIndex != _dgvChain.Columns[rowType == "CALL" ? "colCallAsk" : "colPutAsk"].Index) return;
         var strikeOk = decimal.TryParse(row.Cells["colStrikePrice"].Value?.ToString(), out var strike);
         if (!strikeOk) return;
 
@@ -2518,6 +2818,8 @@ public class SimulatorForm : Form
             ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", pnlTargetCell)];
 
         gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+        SetSimCommission(gridRow, contracts);
+        ApplySimEntryPnl(gridRow, bid, ask, contracts, EasternTime(step.Time).ToString("HH:mm:ss"));
 
         var entrySpotColor = NextEntrySpotColor();
         _openSimTrades.Add(new OpenSimTrade(gridRow, rowType, strike, contracts, step.Time, ask, tBid, suppressAutoClose, entrySpotColor, _entrySpotColorCounter.ToString()));
@@ -2531,21 +2833,275 @@ public class SimulatorForm : Form
         _forcedStrikes.Add((rowType, strike));
 
         // Green "Stk=xxx" line — panel 2 (15m RTH) only, per explicit request (moved off panel 3).
-        _ = _rthChart.MarkStrikeAsync(strike);
+        _ = _rthChart.MarkStrikeAsync(strike, color: isAskClick ? "#ffa500" : null); // Ask click (simulation): orange like its Ask cell; Strike click (demo): green
 
         // White (or yellow, per that trade's assigned color) spot-price line at the moment of
         // entry — panels 2 and 3, bounded to that one candle, mirroring the live app
         // (MultiChartForm.MarkEntrySpotOnOvernightChartAsync — originally panel 3 only, panel 2
         // added later; the simulator hadn't been kept in sync).
         var entrySpot = CurrentTickSpot(step);
-        _ = _rthChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
-        _ = _fullChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
+        var openIsCall = rowType.Equals("CALL", StringComparison.OrdinalIgnoreCase);
+        _ = _rthChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, isCall: openIsCall, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
+        _ = _fullChart.MarkEntrySpotAsync(entrySpot, entrySpotColor, isCall: openIsCall, pairId: _entrySpotColorCounter.ToString(), strike: strike, eventTimeUtc: _lastChartClockUtc);
 
         // Same log message shape as Form1.RecordEntryAsync's live log lines.
         var nowStr = EasternTime(step.Time).ToString("HH:mm:ss");
         LogSimEvent($"{nowStr} Trade Manual ({rowType})  SpotPrice: {entrySpot:F2}  StrikePrice: {strike:F2}  Ask: {ask:F2}  Contracts: {contracts}");
         LogSimEvent($"{nowStr} EntryPrice: {ask:F2}");
         LogSimEvent($"{nowStr} Set Target: {tBid:F2}");
+
+        if (isAskClick)
+        {
+            var range = OpenSimRangeTrades(step, rowType, strike);
+            // the other simulated strikes: half-length dashed green lines on panel 2 (the clicked one keeps its solid line)
+            foreach (var extra in range) _ = _rthChart.MarkStrikeAsync(extra.StrikePrice, dashed: true, color: "#ffa500");
+            var mainTrade = _openSimTrades.Last(t => t.Row == gridRow);
+            _ = StartSimPracticeNoteAsync(step, mainTrade, range, ask);
+        }
+        UpdateStrikeGraphs(); // the new trade's white circle
+    }
+
+    // ---- The Ask click's practice note (same note as the live Charts tab, in its own "_Sim_Practice.md"): at the click the heading, the Open
+    // projection table (strikes between the ATM and the clicked one, dS 0.5 / 1.0 / 1.5 / 2.0) and ONE image — the charts, with the clicked
+    // strike's white mark; when the clicked trade is closed, its result and the result of the range trades at that moment.
+    private sealed class SimPractice
+    {
+        public required SimPriceActionRun Run;
+        public required int Number;
+        public required List<OpenSimTrade> Range;
+        public required OpenSimTrade Main;
+        public required decimal EntrySpot; // tick spot at the Ask click (dS column)
+        // Trades of the group already closed: the real exit of each one, for the table of the group's close
+        public readonly Dictionary<DataGridViewRow, (decimal Bid, decimal Spot, DateTime Time, string CloseType)> Exits = new();
+        public IEnumerable<OpenSimTrade> Members => Range.Append(Main);
+    }
+    private readonly Dictionary<DataGridViewRow, SimPractice> _simPractices = new();
+
+    private async Task StartSimPracticeNoteAsync(SimulationStep step, OpenSimTrade main, List<OpenSimTrade> range, decimal ask)
+    {
+        try
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var et = EasternTime(step.Time);
+            var run = SimPriceActionMarkdownWriter.CreatePracticeRun(_symbol, _simDate, simulation: true);
+            var number = SimPriceActionMarkdownWriter.NextPracticeNumber(run);
+            _simPractices[main.Row] = new SimPractice { Run = run, Number = number, Range = range, Main = main, EntrySpot = CurrentTickSpot(step) };
+
+            var table = TwoPanelChartsControl.BuildPracticeProjectionTable(step.Quotes, CurrentTickSpot(step), main.OptionType, main.StrikePrice,
+                TwoPanelChartsControl.NearestPLine(_rthChart.PendingPLinePrices(), CurrentTickSpot(step)));
+            await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of this click
+            string? imagePath = null;
+            try
+            {
+                using var img = await CaptureCombinedPanels12Async();
+                if (img != null)
+                {
+                    Directory.CreateDirectory(run.ImageFolder);
+                    imagePath = Path.Combine(run.ImageFolder, $"{et:HHmmss}_open{number}.png");
+                    img.Save(imagePath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+            catch { imagePath = null; }
+            var tosPath = await CaptureSimTosImageAsync(run, $"{et:HHmmss}_open{number}_tos"); // the ToS Imagen window, when it is open
+            var exp = _simExp is { } expDate ? $" · Exp {expDate:yyyy-MM-dd}" : string.Empty;
+            SimPriceActionMarkdownWriter.AppendPractice(run,
+                string.Create(inv, $"### {_symbol} ({main.OptionType} {main.StrikePrice:0.##}, {et:HH:mm:ss}) — Práctica #{number}{exp}"),
+                string.Create(inv, $"**Open {et:HH:mm:ss} ET** · Ask {ask:0.00} · Spot {CurrentTickSpot(step):0.00}"),
+                closes: false, imagePath, null, tosPath, table);
+        }
+        catch { /* the note must never disturb the simulation */ }
+    }
+
+    // The Simulator's own ToS Imagen window as a picture in the note's image folder (right column, like the external screen of a Demo / Real note).
+    // Null when that window is closed, minimized or not loaded; never throws.
+    private async Task<string?> CaptureSimTosImageAsync(SimPriceActionRun run, string baseName)
+    {
+        try
+        {
+            if (_tosImage is not { IsDisposed: false } window || await window.CaptureChartPngAsync() is not { } png) return null;
+            Directory.CreateDirectory(run.ImageFolder);
+            var path = Path.Combine(run.ImageFolder, baseName + ".png");
+            await File.WriteAllBytesAsync(path, png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    private SimPractice? SimPracticeOf(DataGridViewRow row) => _simPractices.Values.FirstOrDefault(p => p.Members.Any(m => m.Row == row));
+
+    // The whole group of an Ask click closes together (a Close button of any of its trades, the clicked strike's target, or the P-Line): every
+    // trade still open closes at this step's Bid, and the note gets ONE close block.
+    private void CloseSimGroup(SimPractice p, SimulationStep step, string closeType, string head)
+    {
+        foreach (var member in p.Members.ToList())
+        {
+            var open = _openSimTrades.FirstOrDefault(t => t.Row == member.Row);
+            if (open != null) CloseSimTrade(open, step, closeType);
+        }
+        _simPractices.Remove(p.Main.Row);
+        AppendSimPracticeClose(p, step, head);
+    }
+
+    // The spot reached a P-Line: every open trade of the replay closes at this step's Bid (the groups with their note, the others on their own).
+    private void CloseAllSimTradesByPLine(decimal price, SimulationStep step)
+    {
+        if (_openSimTrades.Count == 0) return;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var head = string.Create(inv, $"P-Line {price:0.##} alcanzada — Close");
+        var closeType = string.Create(inv, $"P-LINE {price:0.##}");
+        foreach (var p in _simPractices.Values.ToList()) CloseSimGroup(p, step, closeType, head);
+        foreach (var trade in _openSimTrades.ToList()) CloseSimTrade(trade, step, closeType);
+    }
+
+    // The close block of a group: the clicked trade's result, how every strike of the group closed, and the images.
+    private void AppendSimPracticeClose(SimPractice p, SimulationStep step, string head)
+    {
+        try
+        {
+            if (!p.Exits.TryGetValue(p.Main.Row, out var exit)) return;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var diff = exit.Bid - p.Main.EntryPrice;
+            var pct = p.Main.EntryPrice > 0m ? diff / p.Main.EntryPrice * 100m : 0m;
+            var caption = string.Create(inv, $"**{head} {EasternTime(exit.Time):HH:mm:ss} ET** · Bid {exit.Bid:0.00} · Resultado {diff:+0.00;-0.00;0.00} ({pct:+0.0;-0.0;0.0}%) · {diff * 100m:+0.00;-0.00;0.00} $ por contrato") +
+                                  $"\n\nDuration: {(exit.Time - p.Main.EntryTime):hh\\:mm\\:ss}";
+            caption += SimRangeTable(p, step);
+            var early = p.Range.Where(r => p.Exits.TryGetValue(r.Row, out var x) && x.Time < exit.Time)
+                .Select(r => { var x = p.Exits[r.Row]; return string.Create(inv, $"{r.StrikePrice:0.##} a las {EasternTime(x.Time):HH:mm:ss} ({x.CloseType}, Bid {x.Bid:0.00})"); })
+                .ToList();
+            if (early.Count > 0) caption += "\nCerrados antes: " + string.Join(" · ", early) + "\n";
+            // The trades grid (all the trades with their PnL) as it is at the close, at the end of the entry, to compare with the projection of the Open.
+            var gridPath = CaptureSimGridImage(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_trades", _dgvTrades);
+            _ = FinishSimPracticeCloseAsync(p, step, caption, gridPath);
+        }
+        catch { /* best effort */ }
+    }
+
+    // The exit images go BEFORE the last one (the trades grid, taken right at the close): the charts at the close, painted with the close mark.
+    private async Task FinishSimPracticeCloseAsync(SimPractice p, SimulationStep step, string caption, string? gridPath)
+    {
+        string? chartPath = null;
+        try
+        {
+            await Task.Delay(PriceActionPaintDelay); // let the charts paint the white mark of the close
+            using var img = await CaptureCombinedPanels12Async();
+            if (img != null)
+            {
+                Directory.CreateDirectory(p.Run.ImageFolder);
+                chartPath = Path.Combine(p.Run.ImageFolder, $"{EasternTime(step.Time):HHmmss}_close{p.Number}.png");
+                img.Save(chartPath, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+        catch { chartPath = null; }
+        var tosPath = await CaptureSimTosImageAsync(p.Run, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_tos"); // with the Ask / PnL% written over its lines
+        // The 1-minute candle window: its own picture in the RIGHT column, under the ToS Imagen (same as a Charts-tab practice close).
+        string? oneMinutePath = null;
+        try
+        {
+            if (_candleDetail != null && !_candleDetail.IsDisposed)
+            {
+                using var oneMin = await _candleDetail.CaptureImageAsync();
+                if (oneMin != null)
+                {
+                    Directory.CreateDirectory(p.Run.ImageFolder);
+                    oneMinutePath = Path.Combine(p.Run.ImageFolder, $"{EasternTime(step.Time):HHmmss}_close{p.Number}_1min.png");
+                    oneMin.Save(oneMinutePath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+        catch { oneMinutePath = null; }
+        try { SimPriceActionMarkdownWriter.AppendPractice(p.Run, null, caption, closes: true, chartPath, gridPath, tosPath, belowExternalPath: oneMinutePath); }
+        catch { /* best effort */ }
+    }
+
+    // The practice's trades as the same Markdown table the other notes use (PretendTrades.Table): the clicked trade and the range ones, highest strike on
+    // top, with the entry Bid / Ask / Spread, the C_Bid of this step and the PnL and Min / Max of the trades grid.
+    private string SimRangeTable(SimPractice p, SimulationStep step)
+    {
+        PretendTrade ToPretend(OpenSimTrade r, bool clicked)
+        {
+            var q = step.Quotes.FirstOrDefault(x => x.StrikePrice == r.StrikePrice && x.OptionType.ToString().ToUpperInvariant() == r.OptionType);
+            var closed = p.Exits.TryGetValue(r.Row, out var exit);
+            decimal.TryParse(r.Row.Cells["colSimBid"].Value?.ToString(), out var entryBid); // the Bid of the grid row is the one of the entry
+            decimal? min = decimal.TryParse(r.Row.Cells["colSimPnlMin"].Value?.ToString(), out var mn) ? mn : null;
+            decimal? max = decimal.TryParse(r.Row.Cells["colSimPnlMax"].Value?.ToString(), out var mx) ? mx : null;
+            return new PretendTrade
+            {
+                Strike = r.StrikePrice, EntryBid = entryBid, Ask = r.EntryPrice, Contracts = r.Contracts, EntryTime = EasternTime(r.EntryTime),
+                IsClicked = clicked, CurrentBid = closed ? exit.Bid : q?.Bid, EntrySpot = p.EntrySpot, CurrentSpot = closed ? exit.Spot : CurrentTickSpot(step), MinPct = min, MaxPct = max
+            };
+        }
+        var trades = p.Range.Select(r => ToPretend(r, false)).Append(ToPretend(p.Main, true)).ToList();
+        return PretendTrades.Table(p.Main.OptionType, trades);
+    }
+
+    // A grid of the simulator exactly as it is on screen now; null when it cannot be saved.
+    private string? CaptureSimGridImage(SimPriceActionRun run, string baseName, DataGridView grid)
+    {
+        try
+        {
+            if (!grid.IsHandleCreated || grid.Width <= 0 || grid.Height <= 0) return null;
+            Directory.CreateDirectory(run.ImageFolder);
+            using var bmp = new Bitmap(grid.Width, grid.Height);
+            grid.DrawToBitmap(bmp, new Rectangle(Point.Empty, grid.Size));
+            var path = Path.Combine(run.ImageFolder, baseName + ".png");
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    // Ask click: besides the clicked strike's trade, one trade for every OTHER strike of the same side between the ATM (excluded, the strike nearest
+    // to the spot) and the clicked strike — each at its own Ask of this step, its own contracts, same Trade / No Trade mode. They run in the trades
+    // grid like any trade (live PnL, Min / Max) until the simulation is stopped or each one's Close is pressed. No chart marks for them.
+    private List<OpenSimTrade> OpenSimRangeTrades(SimulationStep step, string rowType, decimal clicked)
+    {
+        var openedTrades = new List<OpenSimTrade>();
+        var side = rowType == "CALL" ? OptionsTrader.Domain.Enums.OptionType.Call : OptionsTrader.Domain.Enums.OptionType.Put;
+        var quotes = step.Quotes.Where(q => q.OptionType == side).GroupBy(q => q.StrikePrice).Select(g => g.First()).OrderBy(q => q.StrikePrice).ToList();
+        if (quotes.Count == 0) return openedTrades;
+        var spot = CurrentTickSpot(step);
+        var atm = Form1.AtmStrike(quotes.Select(q => q.StrikePrice), spot, isCall: rowType == "CALL");
+        if (clicked == atm) return openedTrades;
+        var between = clicked > atm
+            ? quotes.Where(q => q.StrikePrice > atm && q.StrikePrice < clicked).OrderByDescending(q => q.StrikePrice)
+            : quotes.Where(q => q.StrikePrice < atm && q.StrikePrice > clicked).OrderByDescending(q => q.StrikePrice); // highest strike first, like the chart
+
+        var main = _openSimTrades.LastOrDefault(t => t.OptionType == rowType && t.StrikePrice == clicked);
+        var suppressAutoClose = _rbNoTrade.Checked;
+        decimal.TryParse(TargetSettingsStore.Load(), out var targetPct);
+        var opened = new List<decimal>();
+        foreach (var q in between.ToList())
+        {
+            if (q.Bid <= 0m || q.Ask <= 0m) continue; // same "blocked" rule as the grid: no Bid, no trade
+            if (_openSimTrades.Any(t => t.OptionType == rowType && t.StrikePrice == q.StrikePrice)) continue; // already open
+            if (!int.TryParse(GetSimContractsValue(q.Ask), out var contracts) || contracts <= 0) continue;
+            var tBid = Math.Round(q.Ask * (1 + targetPct / 100m) + Form1.TargetCommissionPerContract, 2);
+            // Highest strike on top, like the chart: a strike above the clicked one goes just above the clicked trade's row, a lower one is appended
+            // below (the extras are visited from the highest strike down). Nothing already in the grid moves.
+            var values = new object[]
+            {
+                EasternTime(step.Time).ToString("HH:mm:ss"), rowType, q.StrikePrice.ToString("F2"),
+                q.Bid.ToString("F2"), q.Ask.ToString("F2"), contracts, q.Ask.ToString("F2"),
+                q.Ask.ToString("F2"), tBid.ToString("F2"), "0.00", "0.0", suppressAutoClose ? string.Empty : targetPct.ToString("F0")
+            };
+            var mainIndex = main?.Row.Index ?? -1;
+            int at;
+            if (q.StrikePrice > clicked && mainIndex >= 0) { at = mainIndex; _dgvTrades.Rows.Insert(at, values); } // right above the clicked trade (it moves down)
+            else at = _dgvTrades.Rows.Add(values);
+            var gridRow = _dgvTrades.Rows[at];
+            gridRow.Cells["colSimCBid"].Style.ForeColor = Color.Orange;
+            SetSimCommission(gridRow, contracts);
+            ApplySimEntryPnl(gridRow, q.Bid, q.Ask, contracts, EasternTime(step.Time).ToString("HH:mm:ss"));
+            var extraTrade = new OpenSimTrade(gridRow, rowType, q.StrikePrice, contracts, step.Time, q.Ask, tBid, suppressAutoClose,
+                main?.SpotColor ?? "#ffffff", main?.PairId ?? string.Empty, Extra: true);
+            _openSimTrades.Add(extraTrade);
+            openedTrades.Add(extraTrade);
+            SetSimMoneyness(gridRow, rowType, q.StrikePrice, step.UnderlyingPrice);
+            opened.Add(q.StrikePrice);
+        }
+        if (opened.Count > 0)
+            LogSimEvent($"{EasternTime(step.Time):HH:mm:ss} Trades de rango ({rowType}) entre ATM {atm:F2} y {clicked:F2}: {string.Join(", ", opened.Select(k => k.ToString("F2")))}");
+        return openedTrades;
     }
 
     // Recomputes PnL for every open demo trade against the current step's chain — same formula
@@ -2573,7 +3129,7 @@ public class SimulatorForm : Form
             trade.Row.Cells["colSimPnlPct"].Value  = pnlPct.ToString("F1");
             trade.Row.Cells["colSimCBid"].Style.ForeColor    = Color.Orange;
             trade.Row.Cells["colSimPnl"].Style.ForeColor     = pnl >= 0 ? Color.LimeGreen : Color.OrangeRed;
-            trade.Row.Cells["colSimPnlPct"].Style.ForeColor  = pnlPct >= 0 ? Color.LimeGreen : Color.OrangeRed;
+            trade.Row.Cells["colSimPnlPct"].Style.ForeColor  = pnlPct >= 0 ? Color.DarkGreen : Color.OrangeRed; // same green as the Strike button
             UpdatePnLMinMax(trade.Row, pnlPct, EasternTime(step.Time).ToString("HH:mm:ss"));
             SetSimMoneyness(trade.Row, trade.OptionType, trade.StrikePrice, step.UnderlyingPrice);
 
@@ -2583,15 +3139,21 @@ public class SimulatorForm : Form
 
         // Closed AFTER the loop, not during — CloseSimTrade removes from _openSimTrades, which
         // would otherwise mutate the collection the foreach above is iterating.
+        // The target of a group's clicked strike closes the whole group (first event wins); any other trade closes on its own. The others go first,
+        // so one that reached its target on this same step is recorded as such.
         if (toAutoClose != null)
-            foreach (var trade in toAutoClose)
-                CloseSimTrade(trade, step, auto: true);
+            foreach (var trade in toAutoClose.OrderBy(t => _simPractices.ContainsKey(t.Row) ? 1 : 0).ToList())
+            {
+                if (!_openSimTrades.Contains(trade)) continue; // closed with its group meanwhile
+                if (_simPractices.TryGetValue(trade.Row, out var p)) CloseSimGroup(p, step, "TARGET (auto)", "Target (auto) — Close");
+                else CloseSimTrade(trade, step, "TARGET (auto)");
+            }
     }
 
     // Shared by the manual Close button and the auto-close-at-target check above — same PnL math,
     // SimTradesStore.Append, and grid/log updates either way; only the log message says whether it
     // was manual or automatic (simulating a real Trade-Target's LIMIT exit at the broker).
-    private void CloseSimTrade(OpenSimTrade trade, SimulationStep step, bool auto)
+    private void CloseSimTrade(OpenSimTrade trade, SimulationStep step, string closeType)
     {
         var quote = step.Quotes.FirstOrDefault(q =>
             q.StrikePrice == trade.StrikePrice &&
@@ -2614,22 +3176,27 @@ public class SimulatorForm : Form
         foreach (DataGridViewCell cell in row.Cells) cell.Style.BackColor = Color.Gainsboro;
         row.ReadOnly = true;
         _openSimTrades.Remove(trade);
+        _ = _rthChart.SetStrikeResultAsync(trade.StrikePrice, trade.EntryPrice, pnlPct); // entry Ask and PnL% over its Stk line
 
         // Spot-price line at the moment of close — same color assigned to this trade at open,
         // same marker as the entry one, panels 2 and 3. isClose: true adds the "C" label (above
         // for a Call, below for a Put), per explicit request.
         var closeIsCall = trade.OptionType.Equals("CALL", StringComparison.OrdinalIgnoreCase);
         var closeSpot = CurrentTickSpot(step);
-        _ = _rthChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
-        _ = _fullChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
+        if (!trade.Extra) // the range trades of an Ask click have no open mark, so no close mark either
+        {
+            _ = _rthChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
+            _ = _fullChart.MarkEntrySpotAsync(closeSpot, trade.SpotColor, isClose: true, isCall: closeIsCall, pairId: trade.PairId, strike: trade.StrikePrice, eventTimeUtc: _lastChartClockUtc);
+        }
 
         // Same log message shape as Form1.CloseTradeRowAsync's live log lines.
         var nowStr      = EasternTime(step.Time).ToString("HH:mm:ss");
-        var closeType   = auto ? "TARGET (auto)" : "MANUAL";
         var duration    = step.Time - trade.EntryTime;
         LogSimEvent($"{nowStr} Close {closeType} ({trade.OptionType})  SpotPrice: {closeSpot:F2}  Strike: {trade.StrikePrice:F2}  C_Bid: {exitPrice:F2}");
         LogSimEvent($"{nowStr} PnL: {pnl:F2}  PnL_Percent: {pnlPct:F1}");
         LogSimEvent($"{nowStr} Duration: {duration:hh\\:mm\\:ss}");
+        if (SimPracticeOf(row) is { } practice) practice.Exits[row] = (exitPrice, closeSpot, step.Time, closeType);
+        UpdateStrikeGraphs(); // its exit circle
     }
 
     // Same rule as Form1's SetMoneyness: CALL is ITM once spot > strike, PUT once spot < strike.
@@ -2639,6 +3206,21 @@ public class SimulatorForm : Form
         var isItm = optionType == "CALL" ? spot > strike : spot < strike;
         cell.Value           = isItm ? "ITM" : "OTM";
         cell.Style.ForeColor = isItm ? Color.Green : Color.Red;
+    }
+
+    // PnL from the very first moment (as the live grid): bought at the Ask, worth the Bid, so a new trade starts at the spread (negative) and
+    // Min starts there too; C_Bid shows that Bid. Closing is still decided only by the steps.
+    private void ApplySimEntryPnl(DataGridViewRow row, decimal bid, decimal ask, int contracts, string whenText)
+    {
+        if (ask <= 0m || bid <= 0m) return;
+        var pnl = Math.Round((bid - ask) * contracts * 100, 2);
+        var pct = Math.Round((bid - ask) / ask * 100, 1);
+        row.Cells["colSimCBid"].Value = bid.ToString("F2");
+        row.Cells["colSimPnl"].Value = pnl.ToString("F2");
+        row.Cells["colSimPnlPct"].Value = pct.ToString("F1");
+        row.Cells["colSimPnl"].Style.ForeColor = pnl >= 0 ? Color.LimeGreen : Color.OrangeRed;
+        row.Cells["colSimPnlPct"].Style.ForeColor = pct >= 0 ? Color.DarkGreen : Color.OrangeRed;
+        UpdatePnLMinMax(row, pct, whenText);
     }
 
     // Same logic as Form1's private static UpdatePnLMinMax — kept as its own copy since that one
@@ -2687,7 +3269,9 @@ public class SimulatorForm : Form
         var trade = _openSimTrades.FirstOrDefault(t => t.Row == row);
         if (trade == null) return; // already closed
 
-        CloseSimTrade(trade, _steps[_currentIndex], auto: false);
+        // A Close of any trade of an Ask-click group closes the whole group
+        if (SimPracticeOf(row) is { } practice) CloseSimGroup(practice, _steps[_currentIndex], "MANUAL", "Close (manual)");
+        else CloseSimTrade(trade, _steps[_currentIndex], "MANUAL");
     }
 
     // Same idea as Form1.ForceStrikeInQuotesGrid — pin a trade's (type, strike) so it keeps
@@ -2705,13 +3289,13 @@ public class SimulatorForm : Form
                 selectedCounts: _selectedCounts, forcedStrikes: ShownStrikes(_steps[_currentIndex].Quotes), highlightedStrikes: ShownStrikes(_steps[_currentIndex].Quotes));
     }
 
-    // The pinned (trade) strikes plus, for each armed +1C/+1P, the current first ITM strike of that side. A fresh
+    // The pinned (trade) strikes plus the ITM strikes added with +1C/+1P (the nearest ones to the spot, as many as clicks). A fresh
     // set each time — _forcedStrikes itself is never touched, other code depends on its lifetime.
     private HashSet<(string Type, decimal Strike)> ShownStrikes(List<OptionQuoteDto> quotes)
     {
         var shown = new HashSet<(string Type, decimal Strike)>(_forcedStrikes);
-        if (_showFirstItmCall && Form1.FirstItmStrike(quotes, isCall: true) is { } call) shown.Add(("CALL", call));
-        if (_showFirstItmPut && Form1.FirstItmStrike(quotes, isCall: false) is { } put) shown.Add(("PUT", put));
+        foreach (var k in Form1.ItmStrikes(quotes, isCall: true, _itmCallCount)) shown.Add(("CALL", k));
+        foreach (var k in Form1.ItmStrikes(quotes, isCall: false, _itmPutCount)) shown.Add(("PUT", k));
         return shown;
     }
 }

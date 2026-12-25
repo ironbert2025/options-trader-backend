@@ -27,7 +27,13 @@ internal static class ManualChartMarkdownStore
         }
     }
 
-    public static void AppendEntry(string fileName, string symbol, string? imagePath)
+    // Where the external (ThinkOrSwim) screenshot of a saved combined image goes: same folder, same name + "_ext".
+    public static string ExternalPathFor(string combinedImagePath) =>
+        Path.Combine(Path.GetDirectoryName(combinedImagePath)!, Path.GetFileNameWithoutExtension(combinedImagePath) + "_ext.png");
+
+    // externalImagePath: the ThinkOrSwim region of the symbol taken at the same moment, when the symbol has screen coordinates —
+    // then the entry is a two-column table (charts | external), otherwise just the charts image as always.
+    public static void AppendEntry(string fileName, string symbol, string? imagePath, string? externalImagePath = null)
     {
         try
         {
@@ -35,7 +41,9 @@ internal static class ManualChartMarkdownStore
             var path = Path.Combine(VaultFolder, fileName);
 
             var nl = Environment.NewLine;
-            var imageLine = imagePath != null ? $"![Snapshot]({new Uri(imagePath).AbsoluteUri}){nl}{nl}" : string.Empty;
+            var imageLine = imagePath != null && externalImagePath != null
+                ? $"| | |{nl}|---|---|{nl}| ![Snapshot]({new Uri(imagePath).AbsoluteUri}) | ![ThinkOrSwim]({new Uri(externalImagePath).AbsoluteUri}) |{nl}{nl}"
+                : imagePath != null ? $"![Snapshot]({new Uri(imagePath).AbsoluteUri}){nl}{nl}" : string.Empty;
             var entry =
                 $"### {symbol} — {DateTime.Now:yyyy-MM-dd HH:mm:ss}{nl}{nl}" +
                 imageLine +

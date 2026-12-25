@@ -16,12 +16,13 @@ internal static class SimEventLogMarkdownWriter
 
     public static void AppendEvent(string symbol, DateOnly runDate, DateOnly dataDate, DateTime simulatedTime, string caption, DateOnly? exp = null)
     {
+        if (!MarkdownLogs.SimulatorLogs) return;
         try
         {
             var runDateStr = runDate.ToString("yyyy_MM_dd");
             var dayFolder = Path.Combine(VaultFolder, runDateStr);
             Directory.CreateDirectory(dayFolder);
-            var fileName = $"{runDateStr}_{Environment.MachineName}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{(exp.HasValue ? $"_exp{exp.Value:yyyyMMdd}" : "")}_EventLogs.md";
+            var fileName = $"{runDateStr}_{NoteNames.PcFor(symbol)}_{symbol}_Sim_{dataDate:yyyy_MM_dd}{(exp.HasValue ? $"_exp{exp.Value:yyyyMMdd}" : "")}_EventLogs.md";
             var path = Path.Combine(dayFolder, fileName);
 
             var nl = Environment.NewLine;

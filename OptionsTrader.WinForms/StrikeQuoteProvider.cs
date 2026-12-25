@@ -47,13 +47,65 @@ internal static class OptionChainHistory
 {
     private const string Folder = @"C:\OptionsData\Trades\Iv";
 
+    // The file of that day. The expiration asked for is today's setting; a past day was recorded with the expiration it had then, so when
+    // that exact file is not there the day's nearest-expiration one is taken (the Simulator picks the same way).
+    private static string? FindFile(string symbol, bool calls, DateOnly day, DateOnly expiration)
+    {
+        var side = calls ? "Call" : "Put";
+        var exact = Path.Combine(Folder, $"{symbol}_{side}_{day:yyyyMMdd}_{expiration:yyyyMMdd}.csv");
+        if (File.Exists(exact)) return exact;
+        try { return Directory.EnumerateFiles(Folder, $"{symbol}_{side}_{day:yyyyMMdd}_*.csv").OrderBy(f => f).FirstOrDefault(); }
+        catch (IOException) { return null; }
+    }
+
+    // Every saved reading of those strikes from the chosen minute on: it starts at the last poll at or before the end of that minute (or the
+    // first one after it when there is none). Times come back as UTC. Empty when there is no file.
+    public static List<(DateTime TimeUtc, decimal Strike, decimal Bid, decimal Ask, decimal Spot)> GetSeries(string symbol, DateOnly expiration, bool calls,
+        DateTime minuteStartUtc, IReadOnlyList<decimal> strikes)
+    {
+        var result = new List<(DateTime, decimal, decimal, decimal, decimal)>();
+        var startLocal = TimeZoneInfo.ConvertTimeFromUtc(minuteStartUtc, TimeZoneInfo.Local);
+        var day = DateOnly.FromDateTime(startLocal);
+        var path = FindFile(symbol, calls, day, expiration);
+        if (strikes.Count == 0 || path == null) return result;
+        var minuteEnd = startLocal.TimeOfDay + TimeSpan.FromSeconds(59);
+        var lowerBound = startLocal.TimeOfDay - TimeSpan.FromMinutes(2);
+        var rows = new List<(TimeSpan Time, decimal Strike, decimal Bid, decimal Ask, decimal Spot)>();
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs);
+            reader.ReadLine(); // header
+            while (reader.ReadLine() is { } line)
+            {
+                var p = line.Split(',');
+                if (p.Length < 5 || !TimeSpan.TryParse(p[0], CultureInfo.InvariantCulture, out var t) || t < lowerBound) continue;
+                if (decimal.TryParse(p[2], NumberStyles.Any, CultureInfo.InvariantCulture, out var k) && strikes.Contains(k) &&
+                    decimal.TryParse(p[3], NumberStyles.Any, CultureInfo.InvariantCulture, out var bid) &&
+                    decimal.TryParse(p[4], NumberStyles.Any, CultureInfo.InvariantCulture, out var ask) && ask > 0)
+                {
+                    decimal.TryParse(p[1], NumberStyles.Any, CultureInfo.InvariantCulture, out var spot);
+                    rows.Add((t, k, bid, ask, spot));
+                }
+            }
+        }
+        catch (IOException) { return result; }
+        var from = rows.Where(r => r.Time <= minuteEnd).Select(r => (TimeSpan?)r.Time).Max() ?? TimeSpan.Zero;
+        foreach (var r in rows.Where(r => r.Time >= from))
+        {
+            var local = DateTime.SpecifyKind(day.ToDateTime(TimeOnly.FromTimeSpan(r.Time)), DateTimeKind.Unspecified);
+            result.Add((TimeZoneInfo.ConvertTimeToUtc(local, TimeZoneInfo.Local), r.Strike, r.Bid, r.Ask, r.Spot));
+        }
+        return result;
+    }
+
     // strikes: when given, exactly those strikes (ITM or not); otherwise the 4 nearest OTM.
     public static StrikeQuoteResult GetAtEndOfMinute(string symbol, DateOnly expiration, bool calls, DateTime minuteStartUtc, IReadOnlyList<decimal>? strikes = null)
     {
         var startLocal = TimeZoneInfo.ConvertTimeFromUtc(minuteStartUtc, TimeZoneInfo.Local);
         var day = DateOnly.FromDateTime(startLocal);
-        var path = Path.Combine(Folder, $"{symbol}_{(calls ? "Call" : "Put")}_{day:yyyyMMdd}_{expiration:yyyyMMdd}.csv");
-        if (!File.Exists(path)) return new StrikeQuoteResult(Array.Empty<StrikeQuote>(), "sin datos de opciones guardados (CSV)");
+        var path = FindFile(symbol, calls, day, expiration);
+        if (path == null) return new StrikeQuoteResult(Array.Empty<StrikeQuote>(), "sin datos de opciones guardados (CSV)");
 
         var cutoff = startLocal.TimeOfDay + TimeSpan.FromSeconds(59);
         var lowerBound = startLocal.TimeOfDay - TimeSpan.FromMinutes(2); // a poll older than this is not "that minute's" data

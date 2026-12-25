@@ -72,6 +72,19 @@
     },
   });
 
+  // Time-axis ticks: with hideAxisHours on (panel 2, 15m RTH only — switched on from C#), the hour ticks ("15:00") are left blank and only
+  // the day tick (the date at the first candle of each day, 9:30) stays; null = the library's default text. The crosshair's own time label
+  // does not go through this formatter, so hovering a candle still shows date AND time.
+  let hideAxisHours = false;
+  function axisTickFormatter(time, tickMarkType) {
+    return hideAxisHours && tickMarkType >= LightweightCharts.TickMarkType.Time ? '' : null;
+  }
+  function setHideAxisHours(on) {
+    hideAxisHours = !!on;
+    chart.timeScale().applyOptions({ tickMarkFormatter: axisTickFormatter });
+  }
+  chart.timeScale().applyOptions({ tickMarkFormatter: axisTickFormatter });
+
   // timeScale().timeToCoordinate(t) can THROW (not just return null) for a time that doesn't land
   // on a loaded bar/business-day boundary — confirmed live (AAPL, Daily tab: a stale saved Rect's
   // time crashed inside the library's own convertHorzItemToInternal). Every custom primitive's
@@ -320,8 +333,8 @@
                 for (let i = 0; i + 1 < self._segments.length; i += 2) {
                   const demand = self._segments[i];
                   const supply = self._segments[i + 1];
-                  const xd = safeTimeToCoordinate(ts, demand.time);
-                  const xs = safeTimeToCoordinate(ts, supply.time);
+                  const xd = zoneSegX(ts, demand);
+                  const xs = zoneSegX(ts, supply);
                   const yd = candleSeries.priceToCoordinate(demand.price);
                   const ys = candleSeries.priceToCoordinate(supply.price);
                   if (xd == null || xs == null || yd == null || ys == null) continue;
@@ -333,10 +346,20 @@
                     ? 'rgba(239, 83, 80, 0.15)'   // supply above demand -> light red
                     : 'rgba(38, 166, 154, 0.15)'; // demand above supply -> light green
                   ctx.fillRect(left, top, scope.bitmapSize.width - left, bottom - top);
+
+                  // Overnight marker: zones drawn where there were no candles yet get a gray box at their start, between the two lines, 15 px wide.
+                  // No text: the box alone says "overnight".
+                  if (demand.ovn && supply.ovn) {
+                    const boxWidth = Math.min(15 * scope.horizontalPixelRatio, scope.bitmapSize.width - left);
+                    if (boxWidth > 0) {
+                      ctx.fillStyle = 'rgba(150, 150, 150, 0.6)';
+                      ctx.fillRect(left, top, boxWidth, bottom - top);
+                    }
+                  }
                 }
 
                 self._segments.forEach(seg => {
-                  const x = safeTimeToCoordinate(ts, seg.time);
+                  const x = zoneSegX(ts, seg);
                   const y = candleSeries.priceToCoordinate(seg.price);
                   if (x == null || y == null) return;
                   ctx.strokeStyle = seg.color;
@@ -368,10 +391,65 @@
 
   const zoneLinesPrimitive = new ZoneLinesPrimitive();
 
+  // x (CSS px) where a DZ/SZ line starts. A line drawn by a click is anchored by its LOGICAL position (the bar index, fractional), which
+  // logicalToCoordinate extrapolates past the last candle — so zones can be drawn in the empty space to the right, where there are no candles.
+  // Lines pushed from C# (the Simulator's mirror) only have a time and use it as before.
+  function zoneSegX(ts, seg) {
+    if (seg.logical != null) {
+      let x = null;
+      try { x = ts.logicalToCoordinate(seg.logical); } catch { x = null; }
+      if (x != null) return x;
+    }
+    return seg.time != null ? safeTimeToCoordinate(ts, seg.time) : null;
+  }
+
+  // Draws the next DZ/SZ line (green = demand, then red = supply, alternating) where the pixel (px, py) is — on a candle or in the empty space.
+  // clickTime is the candle time under the click, or null in the empty space (then the last candle's time is what the Simulator's mirror gets).
+  function addZoneLineFromClick(px, py, clickTime) {
+    const price = candleSeries.coordinateToPrice(py);
+    let logical = chart.timeScale().coordinateToLogical(px);
+    if (price == null || logical == null || allCandles.length === 0) return;
+    const color = dzSzNextIsSupply ? '#ef5350' : '#26a69a';
+    let time = clickTime ?? allCandles[allCandles.length - 1].time;
+
+    // The 2nd line of a pair (red, supply) starts at the same x as the 1st one (green, demand): only the price of the 2nd click counts.
+    const firstOfPair = dzSzNextIsSupply && zoneLinesPrimitive._segments.length > 0 ? zoneLinesPrimitive._segments[zoneLinesPrimitive._segments.length - 1] : null;
+    if (firstOfPair) {
+      if (firstOfPair.logical != null) logical = firstOfPair.logical;
+      if (firstOfPair.time != null) time = firstOfPair.time;
+    }
+    // Overnight zone: the 1st click of the pair landed where there are no candles yet (clickTime is null in the empty space right of the last candle); the
+    // candles will exist once the market opens. Decided once, when drawn — the 2nd line just inherits it. Such a zone gets a gray box at its start.
+    const ovn = firstOfPair ? !!firstOfPair.ovn : clickTime == null;
+
+    zoneLinesPrimitive._segments.push({ time, logical, price, color, selected: false, ovn });
+
+    dzSzAxisLabels.push(candleSeries.createPriceLine({
+      price, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, title: '',
+    }));
+
+    dzSzNextIsSupply = !dzSzNextIsSupply;
+
+    // Simulator only (SimulatorForm mirrors each line onto the 15m RTH chart at the same
+    // price) — harmless on the live chart, nothing listens for it there.
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ type: 'dzsz', time, price, color });
+    }
+    forceRepaint();
+  }
+
   // Toggle: one click on the button turns drawing mode ON — every 2 clicks on the chart from then
   // on draws a new demand+supply pair, forever, until the button is pressed again to turn it OFF.
-  function toggleDzSz() {
+  // discardIncomplete (the Charts tab's 15 s auto-disarm): turning it OFF while a pair is half drawn (only its green line exists) removes that lone
+  // line, so the pairing of the zones drawn afterwards (2i, 2i+1) is not broken. A manual toggle keeps what was drawn, as before.
+  function toggleDzSz(discardIncomplete) {
     if (!dzSzAttached) { candleSeries.attachPrimitive(zoneLinesPrimitive); dzSzAttached = true; }
+    if (discardIncomplete && dzSzArmed && dzSzNextIsSupply && zoneLinesPrimitive._segments.length % 2 === 1) {
+      zoneLinesPrimitive._segments.pop();
+      const lone = dzSzAxisLabels.pop();
+      if (lone) candleSeries.removePriceLine(lone);
+      forceRepaint();
+    }
     dzSzArmed = !dzSzArmed;
     dzSzNextIsSupply = false;
     return dzSzArmed;
@@ -888,14 +966,14 @@
     for (let i = pLinePrimitive._segments.length - 1; i >= 0; i--) {
       const seg = pLinePrimitive._segments[i];
       let snappedTime = seg.time;
-      if (safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
+      if (seg.time != null && safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
         let floor = null;
         for (let j = allCandles.length - 1; j >= 0; j--) {
           if (allCandles[j].time <= seg.time) { floor = allCandles[j].time; break; }
         }
         snappedTime = floor ?? allCandles[0].time;
       }
-      const x = safeTimeToCoordinate(ts, snappedTime);
+      const x = seg.time == null ? 0 : safeTimeToCoordinate(ts, snappedTime);
       const y = candleSeries.priceToCoordinate(seg.price);
       if (x == null || y == null) continue;
       if (distToSegment(px, py, x, y, chart.timeScale().width(), y) <= tolerance) return i;
@@ -910,7 +988,7 @@
     const tolerance = 6;
     for (let i = zoneLinesPrimitive._segments.length - 1; i >= 0; i--) {
       const seg = zoneLinesPrimitive._segments[i];
-      const x = safeTimeToCoordinate(ts, seg.time);
+      const x = zoneSegX(ts, seg);
       const y = candleSeries.priceToCoordinate(seg.price);
       if (x == null || y == null) continue;
       if (distToSegment(px, py, x, y, chart.timeScale().width(), y) <= tolerance) return i;
@@ -1115,9 +1193,10 @@
     const diagArrowIdx = arrowPrimitive._arrows.findIndex(a => a.selected);
     if (diagArrowIdx !== -1) {
       const removedRed = arrowPrimitive._arrows[diagArrowIdx].red;
+      const removedWasLabeled = !!arrowPrimitive._arrows[diagArrowIdx].label; // a "Sal BB Vol" arrow was never counted: nothing to tell C#
       arrowPrimitive._arrows.splice(diagArrowIdx, 1);
       forceRepaint();
-      if (window.chrome && window.chrome.webview) {
+      if (!removedWasLabeled && window.chrome && window.chrome.webview) {
         window.chrome.webview.postMessage({ type: 'diagonal_arrow_deleted', red: removedRed });
       }
       return;
@@ -1188,6 +1267,7 @@
     arrowPrimitive._arrows = [];
     arrowPrimitive._preview = null;
     arrowArmed = false;
+    arrowLabelMode = false;
     arrowPending = null;
 
     textLabelsPrimitive._labels = [];
@@ -1207,6 +1287,17 @@
 
   chart.subscribeClick(param => {
     if (!param.point) return;
+    // "Ask/Bid" button: the next click on a candle asks C# for its strike graph and does nothing else (green candle = calls, red = puts;
+    // a doji says neither, so it stays armed).
+    if (askBidPick) {
+      const picked = param.time == null ? null : allCandles.find(k => k.time === param.time);
+      if (picked && picked.close !== picked.open) {
+        askBidPick = false;
+        if (window.chrome && window.chrome.webview)
+          window.chrome.webview.postMessage({ type: 'askbid_candle', time: picked.time, up: picked.close > picked.open });
+      }
+      return;
+    }
     // Arrow tool handled here, BEFORE the clickTime/price guard below — clickTime falls back to
     // coordinateToTime, which (unlike coordinateToLogical) still returns null in truly empty
     // space (e.g. right of the last candle), which used to make the whole handler return early
@@ -1222,6 +1313,18 @@
       } else {
         const red = arrowPending.price > arrowPrice; // 1st click above (higher price than) 2nd -> red
         const arrowP1 = arrowPending.price;
+        // "Sal BB Vol" arrow (arrowLabelMode): same arrow, plus a label near its end — "waiting for an exit from the Bollinger band with volatility".
+        // Single-shot (disarms itself) and NOT reported as a "diagonal_arrow_placed": it must not count for the red/green size comparison.
+        if (arrowLabelMode) {
+          arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false, label: arrowLabelText, showSide: arrowLabelText !== 'Pot Ent a BB' }); // "Pot Ent a BB" has no (Call)/(Put) line
+          arrowPrimitive._preview = null;
+          arrowPending = null;
+          arrowArmed = false;
+          arrowLabelMode = false;
+          if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage({ type: 'bbvol_arrow_placed', red });
+          forceRepaint();
+          return;
+        }
         arrowPrimitive._arrows.push({ l1: arrowPending.logical, p1: arrowPending.price, l2: logicalX, p2: arrowPrice, red, selected: false });
         arrowPrimitive._preview = null;
         arrowPending = null;
@@ -1328,6 +1431,24 @@
       }
     }
 
+    // DZ/SZ click selection — regardless of whether DZ/SZ drawing is armed, and (unlike most tools) BEFORE the click-time guard below, so a zone
+    // drawn in the empty space right of the last candle (no time under the click) can be selected, and deleted, too.
+    // Delete removes the whole zone (both the demand and supply line of the pair), not just the
+    // one line clicked — see the keydown handler below.
+    if (zoneLinesPrimitive._segments.length > 0) {
+      const hitIdx = findDzSzByClick(param.point.x, param.point.y);
+      if (hitIdx !== -1) {
+        zoneLinesPrimitive._segments.forEach((s, i) => { s.selected = i === hitIdx; });
+        forceRepaint();
+        return;
+      }
+      const hadDzSzSelection = zoneLinesPrimitive._segments.some(s => s.selected);
+      if (hadDzSzSelection) {
+        zoneLinesPrimitive._segments.forEach(s => { s.selected = false; });
+        forceRepaint();
+      }
+    }
+
     // param.time is only set when the click lands exactly on a rendered bar — during the
     // overnight/pre-market session (15m RTH+Overnight panel) real data is sparse, so large
     // stretches of the gray band have no bar under the cursor and param.time comes back
@@ -1335,7 +1456,12 @@
     // to a time via the time scale so every drawing tool (DZ/SZ, T-Line, H-Line, Rect, etc.)
     // works anywhere on the chart, not just where a candle happens to sit.
     const clickTime = param.time !== undefined ? param.time : chart.timeScale().coordinateToTime(param.point.x);
-    if (clickTime == null) return;
+    if (clickTime == null) {
+      // No time under the click (the empty space right of the last candle, or a gap): DZ/SZ still draws, anchored by logical position. The other
+      // tools keep needing a time.
+      if (dzSzArmed) addZoneLineFromClick(param.point.x, param.point.y, null);
+      return;
+    }
     const price = candleSeries.coordinateToPrice(param.point.y);
     if (price == null) return;
 
@@ -1417,23 +1543,6 @@
       }
     }
 
-    // DZ/SZ click selection — same idea as above, regardless of whether DZ/SZ drawing is armed.
-    // Delete removes the whole zone (both the demand and supply line of the pair), not just the
-    // one line clicked — see the keydown handler below.
-    if (zoneLinesPrimitive._segments.length > 0) {
-      const hitIdx = findDzSzByClick(param.point.x, param.point.y);
-      if (hitIdx !== -1) {
-        zoneLinesPrimitive._segments.forEach((s, i) => { s.selected = i === hitIdx; });
-        forceRepaint();
-        return;
-      }
-      const hadDzSzSelection = zoneLinesPrimitive._segments.some(s => s.selected);
-      if (hadDzSzSelection) {
-        zoneLinesPrimitive._segments.forEach(s => { s.selected = false; });
-        forceRepaint();
-      }
-    }
-
     // ΔS label click selection — same idea as above.
     if (deltaSPrimitive._labels.length > 0) {
       const hitIdx = findDeltaSByClick(param.point.x, param.point.y);
@@ -1508,23 +1617,7 @@
       }
     }
 
-    if (dzSzArmed) {
-      const color = dzSzNextIsSupply ? '#ef5350' : '#26a69a';
-
-      zoneLinesPrimitive._segments.push({ time: clickTime, price, color, selected: false });
-
-      dzSzAxisLabels.push(candleSeries.createPriceLine({
-        price, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, title: '',
-      }));
-
-      dzSzNextIsSupply = !dzSzNextIsSupply;
-
-      // Simulator only (SimulatorForm mirrors each line onto the 15m RTH chart at the same
-      // price) — harmless on the live chart, nothing listens for it there.
-      if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage({ type: 'dzsz', time: clickTime, price, color });
-      }
-    }
+    if (dzSzArmed) addZoneLineFromClick(param.point.x, param.point.y, clickTime);
 
     if (rectArmed) {
       if (!rectPending) {
@@ -1927,19 +2020,19 @@
                 const ts = self._chart.timeScale();
                 self._segments.forEach(seg => {
                   let snappedTime = seg.time;
-                  if (safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
+                  if (seg.time != null && safeTimeToCoordinate(ts, snappedTime) == null && allCandles.length > 0) {
                     let floor = null;
                     for (let i = allCandles.length - 1; i >= 0; i--) {
                       if (allCandles[i].time <= seg.time) { floor = allCandles[i].time; break; }
                     }
                     snappedTime = floor ?? allCandles[0].time;
                   }
-                  const x = safeTimeToCoordinate(ts, snappedTime);
+                  const x = seg.time == null ? 0 : safeTimeToCoordinate(ts, snappedTime); // no time: drawn on another chart, full width
                   const y = candleSeries.priceToCoordinate(seg.price);
                   if (x == null || y == null) return;
                   ctx.strokeStyle = '#ba68c8'; // purple, distinct from H-Line's solid red
                   ctx.lineWidth = 2 * scope.horizontalPixelRatio;
-                  ctx.setLineDash([6 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]);
+                  ctx.setLineDash([12 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]); // 12 px dash, 4 px gap (was 6 / 4)
                   ctx.beginPath();
                   ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
                   ctx.lineTo(scope.bitmapSize.width, y * scope.verticalPixelRatio);
@@ -1988,13 +2081,16 @@
   let pLineSingle = false;
   let pLinePlacedAt = -1e9; // when the last P-Line was placed (the 1-minute window ignores that click as a candle click)
   function setPLineSingle(on) { pLineSingle = !!on; }
+  var askBidPick = false; // armed by C#'s "Ask/Bid" button, see subscribeClick
+  function setAskBidPick(on) { askBidPick = !!on; return askBidPick; }
   function clearPLines() { pLinePrimitive._segments = []; forceRepaint(); }
 
   // 1-minute window: the P-Line the fixed spot move (.50 / 1.00) draws by itself — the price the spot has to reach, from the clicked candle
   // to the right. It is the single P-Line (replaces another) and sends no "placed" message to C#; flagged so it can be removed on its own.
   function detailDrawMovePLine(time, price, bullish) {
     if (!pLineAttached) { candleSeries.attachPrimitive(pLinePrimitive); pLineAttached = true; }
-    pLinePrimitive._segments = [{ time, price, direction: bullish ? 'above' : 'below', selected: false, fromMove: true }];
+    pLinePrimitive._segments = pLinePrimitive._segments.filter(s => !s.fromMove)
+      .concat([{ time, price, direction: bullish ? 'above' : 'below', selected: false, fromMove: true }]);
     candleSeries.priceScale().applyOptions({ autoScale: true }); // the axis holds the line
     forceRepaint();
   }
@@ -2002,6 +2098,16 @@
     if (!pLinePrimitive._segments.some(s => s.fromMove)) return;
     pLinePrimitive._segments = pLinePrimitive._segments.filter(s => !s.fromMove);
     candleSeries.priceScale().applyOptions({ autoScale: true });
+    forceRepaint();
+  }
+
+  // The symbol's P-Lines as C# has them ([{ price, direction }]): lines already here keep their anchor, the ones drawn on another chart
+  // go full width, the deleted ones leave. The 1-minute window's own fixed-move line is not part of that list.
+  function syncPLines(list) {
+    if (!pLineAttached) { candleSeries.attachPrimitive(pLinePrimitive); pLineAttached = true; }
+    const own = pLinePrimitive._segments;
+    pLinePrimitive._segments = list.map(l => own.find(s => !s.fromMove && Math.abs(s.price - l.price) < 0.005) ||
+      { time: null, price: l.price, direction: l.direction, selected: false }).concat(own.filter(s => s.fromMove));
     forceRepaint();
   }
 
@@ -2268,11 +2374,12 @@
   // otherwise silently reset a user's "hidden"/"far away" state back to visible.
   let athVisible = true;
   let athNear = false;
-  // Independent force-show, driven by Form1's status-bar "ATH: xxx" label (separate from the
-  // toolbar checkbox above) — per explicit request, this one ignores proximity entirely and just
-  // shows the line regardless of athNear, without touching the checkbox's own on/off state.
-  let athForceVisible = false;
-  function athComputeVisible() { return athForceVisible || (athVisible && athNear); }
+  // Manual mode, driven by Form1's status-bar "ATH: xxx" label (separate from the toolbar checkbox above):
+  //   0 = Auto  - the checkbox + proximity rule above (the default),
+  //   1 = Armed - the line is always shown, ignoring proximity and the checkbox,
+  //   2 = Disarmed - the line is always hidden, even close to the ATH with the checkbox on.
+  let athMode = 0;
+  function athComputeVisible() { return athMode === 1 ? true : athMode === 2 ? false : (athVisible && athNear); }
 
   function markAllTimeHigh(price) {
     if (athPriceLine) candleSeries.removePriceLine(athPriceLine);
@@ -2300,8 +2407,8 @@
     athPriceLine.applyOptions({ lineVisible: visible, axisLabelVisible: visible });
   }
 
-  function setAllTimeHighForceVisible(force) {
-    athForceVisible = force;
+  function setAllTimeHighMode(mode) {
+    athMode = mode;
     if (!athPriceLine) return;
     const visible = athComputeVisible();
     athPriceLine.applyOptions({ lineVisible: visible, axisLabelVisible: visible });
@@ -2686,6 +2793,16 @@
                     ctx.restore();
                   }
 
+                  // Open rayita: the type of the position — "C" (Call, green) or "P" (Put, red), just LEFT of the line's left end, centered on
+                  // the line. (Every call that opens a trade passes isCall; the Close keeps its own white "C" on the right, below.)
+                  if (!l.isClose) {
+                    ctx.fillStyle = l.isCall ? '#00e676' : '#ff5252';
+                    ctx.font = `bold ${9 * scope.verticalPixelRatio}px sans-serif`;
+                    ctx.textAlign = 'right';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(l.isCall ? 'C' : 'P', x1 - 2 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+                  }
+
                   // "C" (close) marker — per explicit request, only on the CLOSE line, never the
                   // open one. Sits just past the line's right end: above for a Call, below for a
                   // Put, same "C" glyph convention PrevDayCloseLinePrimitive already uses.
@@ -2881,13 +2998,14 @@
     // above OR below yesterday's close (prevDayCloseLinePrimitive, the red dashed "C" line) while
     // still inside THIS panel's own Bollinger Band(20,2) — re-evaluated live every tick (moves
     // in/out with the price) until the market opens, same as the premarket line itself.
-    if (rthSlideWindowBars && !potSaltoDismissed) {
-      const closePrice = prevDayCloseLinePrimitive._price;
-      const insideBB = lastBollingerUpper != null && computeBollingerExposedDirection(price) === null;
-      if (closePrice != null && insideBB && price > closePrice) showPotSaltoBanner('Pot Sal BB Vol Alza');
-      else if (closePrice != null && insideBB && price < closePrice) showPotSaltoBanner('Pot Sal BB Vol Baja');
-      else hidePotSaltoBanner();
-    }
+    // DISABLED on request (nothing deleted): the "Pot Sal BB Vol Alza/Baja" label is no longer generated. Uncomment to bring it back.
+    // if (rthSlideWindowBars && !potSaltoDismissed) {
+    //   const closePrice = prevDayCloseLinePrimitive._price;
+    //   const insideBB = lastBollingerUpper != null && computeBollingerExposedDirection(price) === null;
+    //   if (closePrice != null && insideBB && price > closePrice) showPotSaltoBanner('Pot Sal BB Vol Alza');
+    //   else if (closePrice != null && insideBB && price < closePrice) showPotSaltoBanner('Pot Sal BB Vol Baja');
+    //   else hidePotSaltoBanner();
+    // }
   }
 
   // 'above'/'below'/null — whether price has broken outside THIS panel's own Bollinger Band(20,2),
@@ -2956,6 +3074,27 @@
                   ctx.closePath();
                   ctx.fill();
 
+                  // "Sal BB Vol" arrows: yellow label near the arrow's end and, below it, "(Call)" in green for a green arrow / "(Put)" in red for a red
+                  // one. To the right of the end; to its left when that would run off the pane.
+                  if (a.label) {
+                    ctx.save();
+                    const fs = 12 * scope.verticalPixelRatio;
+                    ctx.font = `bold ${fs}px sans-serif`;
+                    ctx.textBaseline = 'middle';
+                    const gap = 8 * scope.horizontalPixelRatio;
+                    const labelWidth = ctx.measureText(a.label).width;
+                    const toTheRight = X2 + gap + labelWidth < scope.bitmapSize.width;
+                    ctx.textAlign = toTheRight ? 'left' : 'right';
+                    const tx = toTheRight ? X2 + gap : X2 - gap;
+                    ctx.fillStyle = '#ffeb3b';
+                    ctx.fillText(a.label, tx, a.showSide ? Y2 - fs * 0.6 : Y2); // alone: centered on the arrow's end
+                    if (a.showSide) {
+                      ctx.fillStyle = a.red ? '#ff5252' : '#00e676';
+                      ctx.fillText(a.red ? '(Put)' : '(Call)', tx, Y2 + fs * 0.7);
+                    }
+                    ctx.restore();
+                  }
+
                   if (a.selected) {
                     ctx.strokeStyle = '#ffeb3b'; // yellow overlay = selected, ready to delete
                     ctx.lineWidth = 1 * scope.horizontalPixelRatio;
@@ -2985,8 +3124,23 @@
   function toggleArrow() {
     if (!arrowAttached) { candleSeries.attachPrimitive(arrowPrimitive); arrowAttached = true; }
     arrowArmed = !arrowArmed;
+    arrowLabelMode = false; // the plain Arrow tool
     arrowPending = null;
     return arrowArmed;
+  }
+
+  // Labeled arrows ("Sal BB Vol" / "Pot Ent a BB"): the same 2-click arrow, with the given label at its end (see the click handler). Pressed again with the
+  // same label while armed it disarms; with another label it just switches to that label.
+  let arrowLabelMode = false;
+  let arrowLabelText = '';
+  function toggleArrowLabeled(text) {
+    if (!arrowAttached) { candleSeries.attachPrimitive(arrowPrimitive); arrowAttached = true; }
+    arrowPending = null;
+    if (arrowArmed && arrowLabelMode && arrowLabelText === text) { arrowArmed = false; arrowLabelMode = false; return false; }
+    arrowArmed = true;
+    arrowLabelMode = true;
+    arrowLabelText = text;
+    return true;
   }
 
   // ---- Vertical arrow tool (1h panel): single click places a fixed-length vertical arrow, tip
@@ -3508,7 +3662,7 @@
 
   // "Spot fuera de BB" — 15m RTH panel only, red text fixed at the top-center of the pane (same
   // fixedTop convention as markExpired). Shown while the live price is currently outside this
-  // panel's own Bollinger(20,2) band, RTH only (see ChartPanel.EvaluateSpotOutsideBollinger) —
+  // panel's own Bollinger(20,2) band, any hour (see ChartPanel.EvaluateSpotOutsideBollinger) —
   // hidden the moment price is back inside. Replace-not-accumulate, same as PM/BB/Δ.
   function updateSpotOutsideBB(show) {
     if (!textLabelsAttached) { candleSeries.attachPrimitive(textLabelsPrimitive); textLabelsAttached = true; }
@@ -3612,26 +3766,40 @@
                   const xRaw = safeTimeToCoordinate(ts, l.time);
                   const x = xRaw == null ? 0 : xRaw;
                   if (y == null) return;
-                  ctx.strokeStyle = '#00c853'; // green
+                  const lineColor = l.color || '#00c853'; // green unless the line has its own colour (a practice: orange)
+                  ctx.strokeStyle = lineColor;
                   ctx.lineWidth = 2 * scope.horizontalPixelRatio;
+                  // dashed (a simulator strike between the ATM and the clicked one): half the length of a solid one, fixed to the right edge
+                  const xStart = x * scope.horizontalPixelRatio;
+                  const x1 = scope.bitmapSize.width;
+                  const x0 = l.dashed ? xStart + (x1 - xStart) / 2 : xStart;
+                  ctx.setLineDash(l.dashed ? [8 * scope.horizontalPixelRatio, 5 * scope.horizontalPixelRatio] : []);
                   ctx.beginPath();
-                  ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
-                  ctx.lineTo(scope.bitmapSize.width, y * scope.verticalPixelRatio);
+                  ctx.moveTo(x0, y * scope.verticalPixelRatio);
+                  ctx.lineTo(x1, y * scope.verticalPixelRatio);
                   ctx.stroke();
+                  ctx.setLineDash([]);
 
                   // Label sits where the line itself starts (its anchor candle), not at the right
                   // edge, per explicit request — stays there as the line extends rightward.
-                  ctx.fillStyle = '#00c853';
-                  ctx.font = `bold ${12 * scope.verticalPixelRatio}px sans-serif`;
+                  ctx.fillStyle = lineColor;
+                  ctx.font = `${l.dashed ? '' : 'bold '}${12 * scope.verticalPixelRatio}px sans-serif`;
                   ctx.textBaseline = 'bottom';
                   ctx.textAlign = 'left';
-                  ctx.fillText(l.label, x * scope.horizontalPixelRatio + 4 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                  ctx.fillText(l.label, x0 + 4 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                  const labelW = ctx.measureText(l.label).width;
+                  if (l.result) {
+                    // at the close of the trade: its entry Ask and its PnL%, just past the label (and the "R"), green / red
+                    const rs = `Ask ${l.result.ask.toFixed(2)} \u00b7 ${l.result.pct > 0 ? '+' : ''}${l.result.pct.toFixed(1)}%`;
+                    ctx.fillStyle = l.result.pct >= 0 ? '#00e676' : '#ff5252';
+                    ctx.fillText(rs, x0 + 4 * scope.horizontalPixelRatio + labelW + (l.reinforced ? 28 : 12) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                    ctx.fillStyle = lineColor;
+                  }
                   if (l.reinforced) {
                     // "R" = a Refuerzo happened at this strike — just past the Stk= label, same baseline.
-                    const labelW = ctx.measureText(l.label).width;
                     ctx.fillStyle = '#ffeb3b';
-                    ctx.fillText('R', x * scope.horizontalPixelRatio + 4 * scope.horizontalPixelRatio + labelW + 8 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
-                    ctx.fillStyle = '#00c853';
+                    ctx.fillText('R', x0 + 4 * scope.horizontalPixelRatio + labelW + 8 * scope.horizontalPixelRatio, y * scope.verticalPixelRatio - 2);
+                    ctx.fillStyle = lineColor;
                   }
 
                   if (l.selected) {
@@ -3640,8 +3808,8 @@
                     ctx.lineWidth = 2 * scope.horizontalPixelRatio;
                     ctx.setLineDash([6 * scope.horizontalPixelRatio, 4 * scope.horizontalPixelRatio]);
                     ctx.beginPath();
-                    ctx.moveTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
-                    ctx.lineTo(scope.bitmapSize.width, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
+                    ctx.moveTo(x0, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
+                    ctx.lineTo(x1, y * scope.verticalPixelRatio + 3 * scope.verticalPixelRatio);
                     ctx.stroke();
                     ctx.restore();
                   }
@@ -3661,16 +3829,23 @@
   // of the left edge — same "current candle to the right edge" convention as the H-Line tool.
   // label is optional — defaults to "Stk={price}"; TimeframeViewerForm's "5 OTM strikes on
   // rebote" feature passes a custom "Stk={price}   Ask={ask}" label instead.
-  function markStrike(price, label) {
+  function markStrike(price, label, dashed, color) {
     if (!strikeLinesAttached) { candleSeries.attachPrimitive(strikeLinesPrimitive); strikeLinesAttached = true; }
     if (allCandles.length === 0) return;
     // A trade-open call (no custom label) at a strike that already has its line — a Refuerzo's 2nd
     // trade and its combined result row all land on the SAME strike — must not stack another line on
     // top of the first; markReinforcement puts an "R" on the existing one instead. Calls WITH a
     // custom label (TimeframeViewerForm's Ask=... lines) are unaffected.
-    if (label == null && strikeLinesPrimitive._lines.some(l => l.price === price)) return;
+    if (label == null) {
+      const existing = strikeLinesPrimitive._lines.find(l => l.price === price);
+      if (existing) {
+        // a solid mark over a dashed one turns it solid; a solid one never turns dashed
+        if (existing.dashed && !dashed) { existing.dashed = false; forceRepaint(); }
+        return;
+      }
+    }
     const anchorTime = allCandles[allCandles.length - 1].time;
-    strikeLinesPrimitive._lines.push({ time: anchorTime, price, label: label || `Stk=${price}`, selected: false });
+    strikeLinesPrimitive._lines.push({ time: anchorTime, price, label: label || `Stk=${price}`, selected: false, dashed: !!dashed, color: color || null });
     forceRepaint();
   }
 
@@ -3684,7 +3859,18 @@
   // Called by C# to remove a Stk line pushed here as the ECHO of a deletion that happened on a
   // SIBLING panel (see the 'strike_delete' postMessage in the keydown handler below) — no
   // postMessage sent back out from here, so the 3 panels don't ping-pong the same delete forever.
-  function removeStrikeLine(price) {
+  // At the close of a trade: its entry Ask and PnL% on the line of that strike (drawn just past its label).
+  function setStrikeResult(price, ask, pct) {
+    strikeLinesPrimitive._lines.forEach(l => { if (l.price === price) l.result = { ask, pct }; });
+    forceRepaint();
+  }
+
+  function removeStrikeLine(price, color) {
+    if (color) { // only that colour's line (a practice's orange one): a Demo trade's green line at the same strike stays
+      strikeLinesPrimitive._lines = strikeLinesPrimitive._lines.filter(l => !(l.price === price && l.color === color));
+      forceRepaint();
+      return;
+    }
     strikeLinesPrimitive._lines = strikeLinesPrimitive._lines.filter(l => l.price !== price);
     // Same cross-removal as the local Delete-key path — matters on this panel if it's the one
     // (15m RTH+Overnight) that actually has a ΔS label for this strike; a no-op elsewhere.
@@ -3711,7 +3897,9 @@
       const x = xRaw == null ? 0 : xRaw;
       const y = candleSeries.priceToCoordinate(l.price);
       if (y == null) continue;
-      if (distToSegment(px, py, x, y, chart.timeScale().width(), y) <= tolerance) return i;
+      const xEnd = chart.timeScale().width();
+      const xFrom = l.dashed ? x + (xEnd - x) / 2 : x; // a dashed line is only its right half
+      if (distToSegment(px, py, xFrom, y, xEnd, y) <= tolerance) return i;
     }
     return -1;
   }
@@ -4485,12 +4673,14 @@
       const diff = days[k].open - days[k - 1].close;
       if (diff === 0) continue;
       const up = diff > 0;
-      if (up === crossUp) {
-        saltoLabelPrimitive._label = {
-          time: days[k - 1].lastTime, price: days[k - 1].close,
-          text: `1er Salto ${up ? '▲' : '▼'} Diff=${Math.abs(diff).toFixed(2)}`,
-        };
-      }
+      // DISABLED (user request): the "1er Salto ▲/▼ Diff=..." label is no longer drawn on panel 1. The Salto detection
+      // below (reportSaltoSetup) is kept because the 15m panel's "Salto en Efecto" depends on it.
+      // if (up === crossUp) {
+      //   saltoLabelPrimitive._label = {
+      //     time: days[k - 1].lastTime, price: days[k - 1].close,
+      //     text: `1er Salto ${up ? '▲' : '▼'} Diff=${Math.abs(diff).toFixed(2)}`,
+      //   };
+      // }
       break; // only the FIRST Salto after the cross counts, matching direction or not
     }
     const saltoDays = [];
@@ -4632,6 +4822,7 @@
     paneViews() {
       const self = this;
       return [{
+        zOrder() { return 'bottom'; }, // behind the candles and lines, so a darker gray does not dull them
         renderer() {
           return {
             draw(target) {
@@ -4659,7 +4850,7 @@
                   }
                   if (!started) return;
                   ctx.closePath();
-                  ctx.fillStyle = 'rgba(150, 150, 150, 0.12)';
+                  ctx.fillStyle = 'rgba(150, 150, 150, 0.26)'; // was 0.12: grayer, so inside vs outside the bands contrasts better
                   ctx.fill();
                 });
               } catch { /* never let a draw failure kill the pane's render loop */ }
@@ -4812,6 +5003,169 @@
     recalculateBollinger();
   }
 
+  // ---- "Saliendo de Bollinger con Volatilidad" (panel 2 of the Charts tab, see enableBbVol): evaluated on the FORMING candle only, on every live update.
+  // ARROW. Up: the spot between the middle band and the upper one (touching it at most) AND both bands opening (upper up, lower down, against the previous
+  // candle) AND the spot above its candle's open and the previous close. Down: the same the other way. The moment the three hold the arrow is drawn
+  // and stays (when the candle closes and while the candle is on the chart) — until the opposite one fires on that same candle: a candle has ONE direction.
+  // DOT (the movement breaks). The price went out of the band (the wick counts: the candle's high over the upper band, its low under the lower one — or
+  // the previous candle did and closed outside) and has retraced 30% of the way from that extreme back to the band: a gray dot above the candle for a
+  // move up, below it for a move down. Also one per candle, the opposite replaces it. Arrows and dots are independent of each other.
+  // Everything is saved by C# (messages 'bbvol' / 'bbvoldot': the last one of a candle wins) so it comes back after a reload.
+  const BBVOL_RETRACE = 0.30;
+  let bbVolEnabled = false, bbVolVisible = true, lastBbBands = null;
+  const bbVolArrows = new Map(); // candle time -> { dir: 'up' | 'down', ts: unix seconds of the instant it fired }
+  const bbVolDots = new Map();   // candle time -> { dir (the direction of the move that broke), ts }
+  function enableBbVol(visible) {
+    bbVolEnabled = true; bbVolVisible = visible !== false;
+    if (!bbVolAttached) { candleSeries.attachPrimitive(bbVolPrimitive); chart.subscribeCrosshairMove(p => bbVolPointer(p.point)); bbVolAttached = true; }
+    forceRepaint();
+  }
+  function setBbVolVisible(visible) { bbVolVisible = visible !== false; if (bbVolEnabled) forceRepaint(); }
+  function setBbVolSignals(list) { // the saved ones, from C# (in the order they were written: the last of a candle wins)
+    for (const s of list || []) (s.kind === 'dot' ? bbVolDots : bbVolArrows).set(s.time, { dir: s.dir, ts: s.ts ?? null });
+    if (bbVolEnabled) forceRepaint();
+  }
+  function fireBbVol(map, type, time, dir) {
+    if (map.get(time)?.dir === dir) return;
+    const ts = bbVolSim ? bbVolSim.now : Math.floor(Date.now() / 1000); // the instant it fired (the Simulator: its own clock)
+    map.set(time, { dir, ts }); // replaces the opposite one of this candle, if any
+    if (!bbVolSim) try { window.chrome.webview.postMessage({ type, time, dir, ts }); } catch { } // a simulation saves nothing
+    forceRepaint();
+  }
+  // hh:mm:ss in New York time (the chart's own clock: 9:30 is the open), no leading zero on the hour
+  const bbVolClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  function bbVolTime(ts) { return ts == null ? '' : bbVolClock.format(new Date(ts * 1000)).replace(/^0/, ''); }
+  // The Simulator has no live updates (it reloads the whole chart at every step), so the replayed ticks are fed here: the same
+  // rules run on candles built from them, with the simulated clock. null on the live charts.
+  let bbVolSim = null; // { candles, bands, now }
+  function bbVolSimReset(prior) { // the candles before the simulated day; drops every mark
+    bbVolSim = { candles: (prior || []).map(c => Object.assign({}, c)), bands: null, now: 0 };
+    bbVolArrows.clear(); bbVolDots.clear();
+    forceRepaint();
+  }
+  function bbVolSimFeed(ticks) { // [candle time, price, unix seconds], in order
+    if (!bbVolSim) return;
+    const list = bbVolSim.candles, period = 20, mult = 2;
+    const bandsAt = end => {
+      let sum = 0; for (let i = end - period; i < end; i++) sum += list[i].close;
+      const m = sum / period;
+      let v = 0; for (let i = end - period; i < end; i++) v += (list[i].close - m) ** 2;
+      const s = Math.sqrt(v / period);
+      return { u: m + mult * s, m, l: m - mult * s };
+    };
+    for (const [time, price, ts] of ticks) {
+      let c = list[list.length - 1];
+      if (!c || c.time !== time) list.push(c = { time, open: price, high: price, low: price, close: price });
+      else { c.high = Math.max(c.high, price); c.low = Math.min(c.low, price); c.close = price; }
+      if (list.length <= period) continue;
+      bbVolSim.bands = { cur: bandsAt(list.length), prev: bandsAt(list.length - 1) };
+      bbVolSim.now = ts;
+      evaluateBbVol();
+    }
+  }
+  function evaluateBbVol() {
+    const list = bbVolSim ? bbVolSim.candles : allCandles, bands = bbVolSim ? bbVolSim.bands : lastBbBands;
+    if (!bbVolEnabled || dailyMode || !bands || list.length < 2) return;
+    const c = list[list.length - 1], p = list[list.length - 2];
+    const { cur, prev } = bands, price = c.close; // the forming candle's close is the live spot
+    if (cur.u > prev.u && cur.l < prev.l) { // both bands opening at the same time
+      // between the middle band and the one on the side of the move, touching it at most
+      const dir = (price >= cur.m && price <= cur.u && price > c.open && price > p.close) ? 'up'
+                : (price <= cur.m && price >= cur.l && price < c.open && price < p.close) ? 'down' : null;
+      if (dir) fireBbVol(bbVolArrows, 'bbvol', c.time, dir);
+    }
+    // the move up: the highest high over the band (this candle's, or the previous one's if it closed outside), and the spot back 30% of the way to the band
+    const upExtremes = [{ ex: c.high, band: cur.u }];
+    if (p.close > prev.u) upExtremes.push({ ex: p.high, band: prev.u });
+    const up = upExtremes.filter(e => e.ex > e.band).sort((a, b) => (b.ex - b.band) - (a.ex - a.band))[0];
+    if (up && price <= up.ex - BBVOL_RETRACE * (up.ex - up.band)) fireBbVol(bbVolDots, 'bbvoldot', c.time, 'up');
+    const dnExtremes = [{ ex: c.low, band: cur.l }];
+    if (p.close < prev.l) dnExtremes.push({ ex: p.low, band: prev.l });
+    const dn = dnExtremes.filter(e => e.ex < e.band).sort((a, b) => (b.band - b.ex) - (a.band - a.ex))[0];
+    if (dn && price >= dn.ex + BBVOL_RETRACE * (dn.band - dn.ex)) fireBbVol(bbVolDots, 'bbvoldot', c.time, 'down');
+  }
+  class BbVolPrimitive {
+    constructor() { this._chart = null; }
+    attached(param) { this._chart = param.chart; }
+    updateAllViews() {}
+    paneViews() {
+      const self = this;
+      return [{
+        zOrder() { return 'top'; },
+        renderer() {
+          return {
+            draw(target) {
+              try {
+                if (!self._chart || !bbVolVisible || (bbVolArrows.size === 0 && bbVolDots.size === 0)) return;
+                target.useBitmapCoordinateSpace(scope => {
+                  const ctx = scope.context, hpr = scope.horizontalPixelRatio, vpr = scope.verticalPixelRatio;
+                  const ts = self._chart.timeScale();
+                  const spacing = ts.options().barSpacing || 8;
+                  const r = Math.max(7, Math.min(9, spacing)) * 2 / 3 * hpr, dotR = r; // arrows and gray dot: the same size
+                  const hits = []; // where each icon ended up (CSS px), to show its time under the mouse
+                  const disc = (cx, cy, radius, color) => {
+                    ctx.fillStyle = 'rgba(8, 16, 22, 0.88)'; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
+                    ctx.lineWidth = 1.5 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.stroke();
+                  };
+                  const spot = (time, above) => { // where an icon goes: over the candle's high or under its low
+                    const candle = allCandles.find(c => c.time === time);
+                    if (!candle) return null; // that candle is not on the chart any more
+                    const x = safeTimeToCoordinate(ts, time), y = candleSeries.priceToCoordinate(above ? candle.high : candle.low);
+                    return x == null || y == null ? null : { x: x * hpr, y: y * vpr };
+                  };
+                  const gap = 6 * vpr;
+                  ctx.font = `600 ${Math.round(10.5 * hpr)}px Segoe UI, sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+                  const label = (key, ts, cx, cy, radius, belowCenter, color) => { // the instant, only for the icon under the mouse
+                    hits.push({ key, x: cx / hpr, y: cy / vpr, r: radius / hpr });
+                    if (key !== bbVolHover) return;
+                    ctx.fillStyle = `rgb(${color})`;
+                    ctx.fillText(bbVolTime(ts), cx - radius - 4 * hpr, cy + (belowCenter ? 1 : -1) * radius * 0.62);
+                  };
+                  for (const [time, sig] of bbVolArrows) { // up: under the candle; down: over it
+                    const up = sig.dir === 'up', pt = spot(time, !up);
+                    if (!pt) continue;
+                    const cx = pt.x, cy = pt.y + (up ? gap + r : -gap - r), color = up ? '25, 230, 180' : '255, 59, 77';
+                    ctx.save();
+                    disc(cx, cy, r, color);
+                    const h = r * 0.6, d = up ? -1 : 1;
+                    ctx.lineWidth = 1.6 * hpr; ctx.strokeStyle = `rgb(${color})`; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+                    ctx.beginPath(); ctx.moveTo(cx, cy - d * h); ctx.lineTo(cx, cy + d * h);                 // the shaft
+                    ctx.moveTo(cx - h * 0.8, cy + d * (h - h * 0.8)); ctx.lineTo(cx, cy + d * h); ctx.lineTo(cx + h * 0.8, cy + d * (h - h * 0.8)); // the head (tip up for 'up')
+                    ctx.stroke();
+                    ctx.restore();
+                    label('a' + time, sig.ts, cx, cy, r, up, color); // up: below-left of the arrow; down: above-left
+                  }
+                  for (const [time, sig] of bbVolDots) { // a move up broke: over the candle; a move down: under it
+                    const up = sig.dir === 'up', pt = spot(time, up);
+                    if (!pt) continue;
+                    let off = gap + dotR;
+                    // the arrow of the opposite direction sits on the same side of this candle: the dot goes beyond it
+                    if (bbVolArrows.get(time)?.dir === (up ? 'down' : 'up')) off += 2 * r + 4 * vpr;
+                    const cx = pt.x, cy = pt.y + (up ? -off : off), color = '154, 160, 166';
+                    ctx.save();
+                    disc(cx, cy, dotR, color);
+                    ctx.fillStyle = `rgb(${color})`; ctx.beginPath(); ctx.arc(cx, cy, dotR * 0.3, 0, Math.PI * 2); ctx.fill();
+                    ctx.restore();
+                    label('d' + time, sig.ts, cx, cy, dotR, !up, color); // a move up (dot over the candle): above-left of the dot; down: below-left
+                  }
+                  bbVolHits = hits;
+                });
+              } catch { /* never let a draw failure kill the pane's render loop */ }
+            }
+          };
+        }
+      }];
+    }
+  }
+  const bbVolPrimitive = new BbVolPrimitive();
+  let bbVolAttached = false;
+  let bbVolHits = [], bbVolHover = null; // the icons drawn and the one under the mouse ('a' or 'd' + candle time)
+  function bbVolPointer(point) {
+    const hit = point && bbVolVisible ? bbVolHits.find(h => Math.hypot(point.x - h.x, point.y - h.y) <= h.r + 2) : null;
+    const key = hit ? hit.key : null;
+    if (key !== bbVolHover) { bbVolHover = key; forceRepaint(); }
+  }
+
   function recalculateBollinger() {
     if (!bollingerConfig || !bollingerSeries) return;
     const { period: p, mult } = bollingerConfig;
@@ -4845,6 +5199,10 @@
     bollingerSeries.lower.setData(lowerData);
     lastBollingerUpper = upperData[upperData.length - 1].value;
     lastBollingerLower = lowerData[lowerData.length - 1].value;
+    lastBbBands = upperData.length >= 2 ? {
+      cur:  { u: upperData[upperData.length - 1].value, m: midData[midData.length - 1].value, l: lowerData[lowerData.length - 1].value },
+      prev: { u: upperData[upperData.length - 2].value, l: lowerData[lowerData.length - 2].value }
+    } : null;
 
     if (bollingerFillEnabled) {
       if (!bollingerFillAttached) { candleSeries.attachPrimitive(bollingerFillPrimitive); bollingerFillAttached = true; }
@@ -5301,6 +5659,7 @@
     if (dailyMode) renderCandles(); else candleSeries.update(candle);
     recalculateSmas();
     recalculateBollinger();
+    evaluateBbVol();
     recalculateOvernightBands();
     recalculateDayDividers();
     // series.update()/setData() can auto-scroll the time scale to keep following the latest bar,
@@ -5318,6 +5677,7 @@
     if (dailyMode) renderCandles(); else candleSeries.update(candle);
     recalculateSmas();
     recalculateBollinger();
+    evaluateBbVol();
     recalculateOvernightBands();
     recalculateDayDividers();
     reapplyVisibleRangeIfLive();
@@ -5387,6 +5747,7 @@
     renderCandles();
     recalculateSmas();
     recalculateBollinger();
+    evaluateBbVol();
     recalculateOvernightBands();
     recalculateDayDividers();
     reapplyVisibleRangeIfLive();
@@ -5634,8 +5995,8 @@
                   const y = candleSeries.priceToCoordinate(t.price);
                   if (x == null || y == null) return;
                   ctx.beginPath();
-                  ctx.moveTo((x - spacing * 0.45) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
-                  ctx.lineTo((x + spacing * 0.45) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+                  ctx.moveTo((x - spacing * 0.8) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+                  ctx.lineTo((x + spacing * 0.8) * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
                   ctx.stroke();
                 });
               });
@@ -5928,6 +6289,31 @@
 
   // Estimates of each strike if the spot reaches the target — a small box at the top left of the window.
   // payload: { header, blocks: [{ label, rows: [{ strike, exitText, contracts, netText, beText, best, ok }] }] }; null clears it.
+  // 1-minute window: the panel of the open practice (the same lines and colors as the tooltip of its orange Ask), top right.
+  // lines: [[{ t: text, c: css color }]]; null removes it.
+  function detailSetPractice(lines) {
+    let el = document.getElementById('detailPractice');
+    if (!lines) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'detailPractice';
+      el.style.cssText = 'position:absolute; right:70px; top:6px; pointer-events:none; z-index:8; padding:5px 8px; ' +
+        'background:#131722; border:1px solid #464c5c; font:12px "Segoe UI", sans-serif; line-height:17px; white-space:pre;';
+      document.body.appendChild(el);
+    }
+    el.textContent = '';
+    lines.forEach(line => {
+      const row = document.createElement('div');
+      line.forEach(seg => {
+        const span = document.createElement('span');
+        span.textContent = seg.t;
+        span.style.color = seg.c;
+        row.appendChild(span);
+      });
+      el.appendChild(row);
+    });
+  }
+
   function detailSetEstimates(payload) {
     let el = document.getElementById('detailEstimate');
     if (!payload || !payload.blocks || payload.blocks.length === 0) { if (el) el.style.display = 'none'; return; }

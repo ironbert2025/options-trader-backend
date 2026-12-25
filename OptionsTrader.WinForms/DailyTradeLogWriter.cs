@@ -21,7 +21,10 @@ internal static class DailyTradeLogWriter
         return $"| | |{nl}|---|---|{nl}| {leftMarkdown} | ![{name}]({new Uri(externalPath).AbsoluteUri}) |";
     }
 
-    public static void AppendTrade(TradeRecord trade, string? openExtPath = null, string? closeExtPath = null)
+    // projectionMd / tradesTableMd: the Open projection table (right under the heading) and the pretend trades table (before the TradeLog).
+    private static string Block(string? md) => string.IsNullOrWhiteSpace(md) ? string.Empty : md.Trim() + Environment.NewLine + Environment.NewLine;
+
+    public static void AppendTrade(TradeRecord trade, string? openExtPath = null, string? closeExtPath = null, string? projectionMd = null, string? tradesTableMd = null)
     {
         var suffix = trade.IsDemo ? "Trades" : "Real_Trades";
         var time = trade.EntryTime.ToString("HH:mm:ss");
@@ -32,9 +35,11 @@ internal static class DailyTradeLogWriter
             : string.Empty;
         var entry =
             $"### {trade.Symbol} ({trade.OptionType}, {time}){nl}{nl}" +
+            Block(projectionMd) +
             reinforcementNote +
             $"**Open**{nl}{WithExternal($"![Open]({trade.EntryImageUrl})", openExtPath, "Open externo")}{nl}{nl}" +
             $"**Close**{nl}{WithExternal($"![Close]({trade.CloseImageUrl})", closeExtPath, "Close externo")}{nl}{nl}" +
+            Block(tradesTableMd) +
             $"**TradeLog**{nl}![TradeLog]({trade.TradeLogImageUrl}){nl}{nl}" +
             $"---{nl}{nl}";
 
@@ -52,7 +57,7 @@ internal static class DailyTradeLogWriter
     // does, instead of an S3 URL.
     public static void AppendSimTrade(string symbol, string optionType, DateTime entryTime,
         string? entryImagePath, string? closeImagePath, string? tradeLogImagePath = null,
-        string? openExtPath = null, string? closeExtPath = null)
+        string? openExtPath = null, string? closeExtPath = null, string? projectionMd = null, string? tradesTableMd = null)
     {
         var time = entryTime.ToString("HH:mm:ss");
         var nl   = Environment.NewLine;
@@ -64,8 +69,10 @@ internal static class DailyTradeLogWriter
         var tradeLogLine = tradeLogImagePath != null ? $"**TradeLog**{nl}![TradeLog]({new Uri(tradeLogImagePath).AbsoluteUri}){nl}{nl}" : string.Empty;
         var entry =
             $"### {symbol} ({optionType}, {time}){nl}{nl}" +
+            Block(projectionMd) +
             openLine +
             closeLine +
+            Block(tradesTableMd) +
             tradeLogLine +
             $"---{nl}{nl}";
 
@@ -80,7 +87,7 @@ internal static class DailyTradeLogWriter
             var dateStr = entryDate.ToString("yyyy_MM_dd");
             var dayFolder = Path.Combine(VaultFolder, dateStr);
             Directory.CreateDirectory(dayFolder);
-            var fileName = $"{dateStr}_{Environment.MachineName}_{suffix}.md";
+            var fileName = $"{dateStr}_{NoteNames.Pc}_{suffix}.md";
             var path = Path.Combine(dayFolder, fileName);
 
             WithRetry(() =>
